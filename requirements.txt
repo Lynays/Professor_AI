@@ -1,0 +1,15 @@
+fastapi
+uvicorn
+crewai
+sqlalchemy
+pydantic
+pydantic-settings
+python-dotenv
+python-multipart
+aiofiles
+loguru
+chromadb
+PyMuPDF
+markdown
+httpx
+openai
