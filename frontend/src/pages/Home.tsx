@@ -31,6 +31,10 @@ export default function Home() {
         {
             name:"deepseek/deepseek-r1",
             icon:"🚀"
+        },
+        {
+            name:"deepseek/deepseek-v4-flash",
+            icon:"🐳"
         }
     ];
 

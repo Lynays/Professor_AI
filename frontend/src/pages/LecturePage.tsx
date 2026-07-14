@@ -56,7 +56,6 @@ export default function LecturePage(){
 
                 <ChatWindow/>
 
-                <ChatInput/>
 
             </aside>
 
