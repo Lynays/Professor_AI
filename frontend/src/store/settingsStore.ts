@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { persist } from "zustand/middleware";
 
 interface Settings {
 
@@ -22,38 +23,50 @@ interface SettingsStore {
 
 }
 
-export const useSettingsStore = create<SettingsStore>((set) => ({
+export const useSettingsStore = create<SettingsStore>()(
 
-    settings: {
+    persist(
 
-        apiKey: "",
+        (set) => ({
 
-        model: "",
+            settings: {
 
-        local: false
+                apiKey: "",
 
-    },
+                model: "",
 
-    update: (
+                local: false
 
-        settings
+            },
 
-    ) =>
+            update: (
 
-        set(
+                settings
 
-            state => ({
+            ) =>
 
-                settings: {
+                set(
 
-                    ...state.settings,
+                    state => ({
 
-                    ...settings
+                        settings: {
 
-                }
+                            ...state.settings,
 
-            })
+                            ...settings
 
-        )
+                        }
 
-}));
+                    })
+
+                )
+
+        }),
+
+        {
+            name: "professorai-settings", // localStorage 的 key 名
+        }
+
+    )
+
+);

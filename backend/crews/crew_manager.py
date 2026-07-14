@@ -5,9 +5,9 @@ from backend.crews.profile_crew import ProfileCrew
 class CrewManager:
 
     @staticmethod
-    def lecture():
+    def lecture(task_callback=None):
 
-        return LectureCrew.build()
+        return LectureCrew.build(task_callback=task_callback)
 
     @staticmethod
     def practice(

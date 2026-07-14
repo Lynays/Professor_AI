@@ -12,6 +12,7 @@ import ChatInput from "../components/chat/ChatInput";
 
 import { usePDFStore } from "../store/pdfStore";
 
+import LectureProgress from "../components/lecture/LectureProgress";
 
 export default function LecturePage(){
 
@@ -35,6 +36,8 @@ export default function LecturePage(){
             <main className="centerPanel">
 
                 <LectureInput/>
+
+                <LectureProgress />
 
                 <div className="viewerArea">
 
