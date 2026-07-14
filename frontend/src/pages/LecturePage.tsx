@@ -12,7 +12,9 @@ import ChatInput from "../components/chat/ChatInput";
 
 import { usePDFStore } from "../store/pdfStore";
 
+
 export default function LecturePage(){
+
 
     const showPDF = usePDFStore(
 

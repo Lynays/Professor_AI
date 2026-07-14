@@ -35,5 +35,14 @@ educational material and never miss important concepts.
     max_iter = 8
 
     tools = [
-        PDFSearchTool()
+        PDFSearchTool(
+            config=dict(
+                embedder=dict(
+                    provider="huggingface",
+                    config=dict(
+                        model="intfloat/multilingual-e5-small",
+                    ),
+                ),
+            )
+        )
     ]

@@ -21,7 +21,11 @@ export default function LectureInput() {
         state => state.loading
     );
 
+    console.log("Lecture settings:", settings);
+
     const startLecture = async () => {
+
+        console.log("Lecture settings:", settings);
 
         if (prompt.trim() === "") return;
 

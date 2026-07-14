@@ -9,6 +9,7 @@ class LectureService {
 
     async start(
 
+
         prompt: string,
 
         pdf: File | undefined,
@@ -19,7 +20,19 @@ class LectureService {
 
         local: boolean
 
+
+
     ) {
+
+        console.log({
+
+            apiKey,
+
+            model,
+
+            local
+
+        });
 
         const lectureStore = useLectureStore.getState();
 

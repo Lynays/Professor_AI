@@ -4,7 +4,7 @@ const api = axios.create({
 
     baseURL: "http://127.0.0.1:8000/api",
 
-    timeout: 1000 * 60 * 10,
+    timeout: 1800000,
 
 });
 

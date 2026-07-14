@@ -20,39 +20,21 @@ export async function startLecture(
 
 ){
 
-    const form=new FormData();
+    const form = new FormData();
 
-    form.append(
+    form.append("prompt", req.prompt);
+    form.append("api_key", req.api_key);
+    form.append("model", req.model);
+    form.append("local", String(req.local));
 
-        "prompt",
+    if (req.pdf) {
+        form.append("pdf", req.pdf);
+    }
 
-        req.prompt
-
-    );
-
-    form.append(
-
-        "api_key",
-
-        req.api_key
-
-    );
-
-    form.append(
-
-        "model",
-
-        req.model
-
-    );
-
-    form.append(
-
-        "local",
-
-        String(req.local)
-
-    );
+    // 打印 FormData 内容
+    for (const [key, value] of form.entries()) {
+        console.log(key, value);
+    }
 
     if(req.pdf){
 

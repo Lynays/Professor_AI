@@ -1,7 +1,7 @@
 import os
 import uuid
 from pathlib import Path
-
+import asyncio
 from sqlalchemy.orm import Session
 
 from backend.crews.crew_manager import CrewManager
@@ -38,14 +38,17 @@ class LectureService:
         cls.UPLOAD_DIR.mkdir(exist_ok=True)
         cls.MARKDOWN_DIR.mkdir(exist_ok=True)
 
-        pdf_path = None
 
         # -----------------------------
         # Save uploaded PDF
         # -----------------------------
 
+        pdf_name = None
+        pdf_path = None
+
         if pdf_file is not None:
             pdf_name = pdf_file.filename
+            ...
 
             filename = (
                 f"{uuid.uuid4()}_"
@@ -102,7 +105,8 @@ class LectureService:
 
         profile_context = ProfileService.get_context(db)
 
-        result = crew.kickoff(
+        result = await asyncio.to_thread(
+            crew.kickoff,
             inputs={
                 "user_request": prompt,
                 "pdf_path": pdf_path,

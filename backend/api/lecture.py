@@ -29,6 +29,14 @@ async def start_lecture(
     db: Session = Depends(get_db)
 
 ):
+    print("==========")
+
+    print(prompt)
+    print(api_key)
+    print(model)
+    print(local)
+
+    print("==========")
 
     return await LectureService.generate(
 
