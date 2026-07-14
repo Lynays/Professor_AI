@@ -5,8 +5,9 @@ from pathlib import Path
 from sqlalchemy.orm import Session
 
 from backend.crews.crew_manager import CrewManager
-
+from backend.core.model_manager import ModelManager
 from backend.database.models import Lecture
+from backend.models.response_models import LectureResponse
 from backend.services.markdown_service import MarkdownService
 
 
@@ -15,12 +16,23 @@ class LectureService:
     UPLOAD_DIR = Path("uploads")
     MARKDOWN_DIR = Path("outputs")
 
+
+
     @classmethod
     async def generate(
-        cls,
-        db: Session,
-        prompt: str,
-        pdf_file=None,
+            cls,
+
+            db: Session,
+
+            prompt: str,
+
+            pdf_file=None,
+
+            api_key: str = "",
+
+            model: str = "",
+
+            use_local_model: bool = False,
     ):
 
         cls.UPLOAD_DIR.mkdir(exist_ok=True)
@@ -33,6 +45,7 @@ class LectureService:
         # -----------------------------
 
         if pdf_file is not None:
+            pdf_name = pdf_file.filename
 
             filename = (
                 f"{uuid.uuid4()}_"
@@ -42,7 +55,6 @@ class LectureService:
             pdf_path = cls.UPLOAD_DIR / filename
 
             with open(pdf_path, "wb") as f:
-
                 f.write(await pdf_file.read())
 
             pdf_path = str(pdf_path)
@@ -53,7 +65,7 @@ class LectureService:
 
         lecture = Lecture(
 
-            title="Untitled",
+            title=prompt[:40].strip(),
 
             prompt=prompt,
 
@@ -72,6 +84,17 @@ class LectureService:
         # -----------------------------
         # Execute Crew
         # -----------------------------
+
+        ModelManager.configure(
+
+            api_key=api_key,
+
+            model=model,
+
+            use_local_model=use_local_model
+
+        )
+
 
         crew = CrewManager.lecture()
 
@@ -94,18 +117,6 @@ class LectureService:
         # -----------------------------
 
         md_path = cls.MARKDOWN_DIR / f"{lecture.id}.md"
-
-        with open(
-
-            md_path,
-
-            "w",
-
-            encoding="utf-8"
-
-        ) as f:
-
-            f.write(markdown)
 
         lecture.markdown_path = str(md_path)
 
@@ -134,10 +145,14 @@ class LectureService:
 
         db.commit()
 
-        return {
-
-            "lecture_id": lecture.id,
-
-            "markdown": markdown
-
-        }
+        return LectureResponse(
+            success=True,
+            message="Lecture generated.",
+            id=lecture.id,
+            title=lecture.title,
+            markdown=markdown,
+            markdown_path=lecture.markdown_path,
+            pdf_path=lecture.pdf_path,
+            pdf_name=pdf_name,
+            created_at=str(lecture.created_at)
+        )

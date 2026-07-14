@@ -72,6 +72,15 @@ class MarkdownService:
         markdown
 
     ):
+        db.query(
+
+            LectureSection
+
+        ).filter(
+
+            LectureSection.lecture_id == lecture_id
+
+        ).delete()
 
         sections = MarkdownService.split_sections(
 

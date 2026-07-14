@@ -14,13 +14,19 @@ router = APIRouter(tags=["Lecture"])
 
 
 @router.post("/lecture")
-async def create_lecture(
+async def start_lecture(
 
     prompt: str = Form(...),
 
+    api_key: str = Form(...),
+
+    model: str = Form(...),
+
+    local: bool = Form(...),
+
     pdf: UploadFile | None = File(None),
 
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_db)
 
 ):
 
@@ -31,5 +37,11 @@ async def create_lecture(
         prompt=prompt,
 
         pdf_file=pdf,
+
+        api_key=api_key,
+
+        model=model,
+
+        use_local_model=local
 
     )

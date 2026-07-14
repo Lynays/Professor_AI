@@ -33,3 +33,16 @@ class ModelManager:
     @classmethod
     def reset(cls):
         cls._llm = None
+    @classmethod
+    def configure(
+        cls,
+        api_key: str,
+        model: str,
+        use_local_model: bool
+    ):
+
+        settings.OPENROUTER_API_KEY = api_key
+        settings.MODEL_NAME = model
+        settings.USE_LOCAL_MODEL = use_local_model
+
+        cls.reset()
