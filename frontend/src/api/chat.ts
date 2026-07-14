@@ -18,7 +18,7 @@ export async function askQuestion(
 
     const res=await api.post(
 
-        "/chat/ask",
+        "/chat",
 
         req
 

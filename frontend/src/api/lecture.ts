@@ -68,7 +68,7 @@ export async function startLecture(
 
     const res=await api.post(
 
-        "/lecture/start",
+        "/lecture",
 
         form,
 
