@@ -45,3 +45,19 @@ class PracticeSubmitRequest(BaseModel):
     practice_id: int
 
     answers: list[PracticeAnswer]
+
+class ProfileUpdateRequest(BaseModel):
+
+    nickname: str
+
+    major: str
+
+    language: str
+
+    difficulty: str
+
+    learning_style: str
+
+    strengths: str
+
+    weaknesses: str

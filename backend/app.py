@@ -4,7 +4,7 @@ from backend.database.models import Base
 from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-
+from backend.api.profile import router as profile_router
 from backend.api.lecture import router as lecture_router
 from backend.api.settings import router as settings_router
 
@@ -28,6 +28,7 @@ app.add_middleware(
 
 app.include_router(settings_router, prefix="/api")
 app.include_router(lecture_router, prefix="/api")
+app.include_router(profile_router,prefix="/api")
 
 
 @app.get("/")
