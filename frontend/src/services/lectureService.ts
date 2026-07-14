@@ -1,4 +1,4 @@
-import { startLecture } from "../api/lecture";
+import { startLecture, subscribeLectureProgress } from "../api/lecture";
 
 import { useLectureStore } from "../store/lectureStore";
 import { usePDFStore } from "../store/pdfStore";
@@ -8,7 +8,6 @@ import { useHistoryStore } from "../store/historyStore";
 class LectureService {
 
     async start(
-
 
         prompt: string,
 
@@ -20,33 +19,20 @@ class LectureService {
 
         local: boolean
 
-
-
     ) {
 
-        console.log({
-
-            apiKey,
-
-            model,
-
-            local
-
-        });
-
         const lectureStore = useLectureStore.getState();
-
         const pdfStore = usePDFStore.getState();
-
         const chatStore = useChatStore.getState();
-
         const historyStore = useHistoryStore.getState();
 
         lectureStore.setLoading(true);
+        lectureStore.resetProgress();
 
         try {
 
-            const result = await startLecture({
+            // 第一步：提交任务，立刻拿到 task_id（这一步很快，不会等 Crew 跑完）
+            const { task_id } = await startLecture({
 
                 prompt,
 
@@ -60,48 +46,59 @@ class LectureService {
 
             });
 
-            lectureStore.setLecture(
+            // 第二步：订阅 SSE 进度流，等真正的结果或错误
+            await new Promise<void>((resolve, reject) => {
 
-                result.id,
+                subscribeLectureProgress(task_id, {
 
-                result.title,
+                    onInit: (steps) => {
+                        lectureStore.setProgressSteps(steps);
+                    },
 
-                result.markdown
+                    onStep: () => {
+                        lectureStore.advanceProgress();
+                    },
 
-            );
+                    onResult: (result) => {
 
-            historyStore.addLecture({
+                        lectureStore.setLecture(
+                            result.id,
+                            result.title,
+                            result.markdown
+                        );
 
-                id: result.id,
+                        historyStore.addLecture({
+                            id: result.id,
+                            title: result.title,
+                            createdAt: result.created_at
+                        });
 
-                title: result.title,
+                        if (result.pdf_path) {
 
-                createdAt: result.created_at
+                            pdfStore.setPDF(result.pdf_path);
+
+                            historyStore.addPDF({
+                                id: result.pdf_id,
+                                filename: result.pdf_name,
+                                path: result.pdf_path
+                            });
+                        }
+
+                        chatStore.clear();
+
+                        resolve();
+                    },
+
+                    onError: (message) => {
+                        lectureStore.setProgressError(message);
+                        reject(new Error(message));
+                    },
+
+                });
 
             });
 
-            if (result.pdf_path) {
-
-                pdfStore.setPDF(
-
-                    result.pdf_path
-
-                );
-                historyStore.addPDF({
-
-                    id: result.pdf_id,
-
-                    filename: result.pdf_name,
-
-                    path: result.pdf_path
-
-                });
-            }
-
-            chatStore.clear();
-
         }
-
         finally {
 
             lectureStore.setLoading(false);
