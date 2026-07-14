@@ -63,6 +63,19 @@ class ProfileService:
 
             }, ensure_ascii=False)
 
+        if lecture and lecture.markdown_path:
+
+            with open(
+                    lecture.markdown_path,
+                    "r",
+                    encoding="utf-8"
+            ) as f:
+                lecture_markdown = f.read()
+
+        else:
+
+            lecture_markdown = ""
+
         crew = CrewManager.profile()
 
         result = crew.kickoff(
@@ -71,7 +84,7 @@ class ProfileService:
 
                 "old_profile": old_profile,
 
-                "lecture": lecture.markdown,
+                "lecture": lecture_markdown,
 
                 "chat_history": str(chats),
 

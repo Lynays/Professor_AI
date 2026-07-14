@@ -1,7 +1,6 @@
 import ReactMarkdown from "react-markdown";
 
 import remarkGfm from "remark-gfm";
-
 import remarkMath from "remark-math";
 
 import rehypeKatex from "rehype-katex";
@@ -9,7 +8,6 @@ import rehypeKatex from "rehype-katex";
 import "katex/dist/katex.min.css";
 
 import MarkdownToolbar from "./MarkdownToolbar";
-
 import MarkdownSection from "./MarkdownSection";
 
 import { useLectureStore } from "../../store/lectureStore";
@@ -17,9 +15,7 @@ import { useLectureStore } from "../../store/lectureStore";
 export default function MarkdownViewer() {
 
     const markdown = useLectureStore(
-
-        (state) => state.markdown
-
+        state => state.markdown
     );
 
     return (
@@ -30,91 +26,63 @@ export default function MarkdownViewer() {
 
             <div className="markdownContent">
 
-                <ReactMarkdown
+                <div className="markdownBody">
 
-                    remarkPlugins={[
+                    <ReactMarkdown
 
-                        remarkGfm,
+                        remarkPlugins={[
+                            remarkGfm,
+                            remarkMath
+                        ]}
 
-                        remarkMath
+                        rehypePlugins={[
+                            rehypeKatex
+                        ]}
 
-                    ]}
+                        components={{
 
-                    rehypePlugins={[
+                            h1(props) {
 
-                        rehypeKatex
+                                return (
+                                    <MarkdownSection level={1}>
+                                        {props.children}
+                                    </MarkdownSection>
+                                );
 
-                    ]}
+                            },
 
-                    components={{
+                            h2(props) {
 
-                        h1({ children }) {
+                                return (
+                                    <MarkdownSection level={2}>
+                                        {props.children}
+                                    </MarkdownSection>
+                                );
 
-                            return (
+                            },
 
-                                <MarkdownSection
+                            h3(props) {
 
-                                    level={1}
+                                return (
+                                    <MarkdownSection level={3}>
+                                        {props.children}
+                                    </MarkdownSection>
+                                );
 
-                                >
+                            }
 
-                                    {children}
+                        }}
 
-                                </MarkdownSection>
+                    >
 
-                            );
-
-                        },
-
-                        h2({ children }) {
-
-                            return (
-
-                                <MarkdownSection
-
-                                    level={2}
-
-                                >
-
-                                    {children}
-
-                                </MarkdownSection>
-
-                            );
-
-                        },
-
-                        h3({ children }) {
-
-                            return (
-
-                                <MarkdownSection
-
-                                    level={3}
-
-                                >
-
-                                    {children}
-
-                                </MarkdownSection>
-
-                            );
-
+                        {
+                            markdown ||
+                            "# Welcome\n\nPlease start a lecture."
                         }
 
-                    }}
+                    </ReactMarkdown>
 
-                >
-
-                    {
-
-                        markdown ||
-
-                        "# Welcome\n\nPlease start a lecture."
-
-                    }
-
-                </ReactMarkdown>
+                </div>
 
             </div>
 

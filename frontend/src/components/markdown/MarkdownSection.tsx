@@ -1,28 +1,41 @@
 import { ReactNode } from "react";
-
 import { usePDFStore } from "../../store/pdfStore";
 
 interface Props {
-
     level: number;
-
     children: ReactNode;
+}
+
+function getText(node: ReactNode): string {
+
+    if (typeof node === "string") return node;
+
+    if (typeof node === "number") return String(node);
+
+    if (Array.isArray(node)) {
+
+        return node.map(getText).join("");
+
+    }
+
+    return "";
 
 }
 
 export default function MarkdownSection({
 
     level,
-
     children
 
 }: Props) {
 
-    const open = usePDFStore((state) => state.open);
+    const open = usePDFStore(state => state.open);
 
-    const setSection = usePDFStore((state) => state.setSection);
+    const setSection = usePDFStore(state => state.setSection);
 
-    const text = String(children);
+    const selected = usePDFStore(state => state.selectedSection);
+
+    const text = getText(children);
 
     const Tag = `h${level}` as keyof JSX.IntrinsicElements;
 
@@ -30,7 +43,17 @@ export default function MarkdownSection({
 
         <Tag
 
-            className="markdownHeading"
+            id={text}
+
+            className={
+
+                selected === text
+
+                    ? `markdownHeading heading${level} activeHeading`
+
+                    : `markdownHeading heading${level}`
+
+            }
 
             onClick={() => {
 

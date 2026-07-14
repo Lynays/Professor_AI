@@ -537,6 +537,11 @@ font-size:13px;
 
 }
 
+/*-----------------*/
+/*    markdown     */
+/*                 */
+/*-----------------*/
+
 .markdownContainer{
 
 display:flex;
@@ -593,37 +598,144 @@ padding-right:12px;
 
 }
 
-.markdownHeading{
 
-cursor:pointer;
 
-transition:.2s;
+.markdownBody pre{
+
+    margin:20px 0;
+
+    padding:18px;
+
+    border-radius:18px;
+
+    background:#f8f7fb;
+
+    border:1px solid rgba(220,220,230,.9);
+
+    overflow-x:auto;
 
 }
 
-.markdownHeading:hover{
+.markdownBody pre code{
 
-color:#60a5fa;
+    background:none;
 
-}
+    color:#2d3748;
 
-.markdownContent pre{
+    font-family:
 
-padding:18px;
+        "JetBrains Mono",
+        "Fira Code",
+        Consolas,
+        monospace;
 
-border-radius:14px;
+    font-size:14px;
 
-background:#1e1f29;
-
-overflow:auto;
+    line-height:1.7;
 
 }
 
 .markdownContent code{
 
-font-family:Consolas, monospace;
+    padding:2px 6px;
+
+    border-radius:6px;
+
+    background:rgba(255,180,210,.18);
+
+    color:#d63384;
+
+    font-family:
+
+        "JetBrains Mono",
+        Consolas,
+        monospace;
 
 }
+
+.markdownBody pre code{
+
+    padding:0;
+
+    border-radius:0;
+
+    background:none;
+
+}
+
+
+.markdownHeading{
+
+    cursor:pointer;
+
+    transition:.25s;
+
+    border-radius:12px;
+
+    color:#3b3b46;
+
+    font-weight:700;
+
+    position:relative;
+
+}
+
+.markdownHeading:hover{
+
+    background:rgba(240,170,220,.12);
+
+    padding-left:10px;
+
+}
+
+.markdownHeading:active{
+
+    transform:scale(.99);
+
+}
+
+.heading1{
+
+    font-size:34px;
+
+    margin:42px 0 22px;
+
+    color:#2d3142;
+
+}
+
+.heading2{
+
+    font-size:28px;
+
+    margin:34px 0 18px;
+
+    color:#374151;
+
+}
+
+.heading3{
+
+    font-size:22px;
+
+    margin:28px 0 14px;
+
+    color:#4b5563;
+
+}
+
+.activeHeading{
+
+    background:rgba(240,170,220,.18);
+
+    padding-left:12px;
+
+    border-left:4px solid #f29ec9;
+
+    color:#d94690;
+
+}
+
 .pdfContainer{
 
 
@@ -1703,5 +1815,139 @@ gap:16px;
         transform:none;
 
     }
+
+}
+
+.markdownBody{
+
+    max-width:900px;
+
+    margin:0 auto;
+
+    color:#404452;
+
+    font-size:16px;
+
+    line-height:1.9;
+
+}
+
+.markdownBody p{
+
+    margin:16px 0;
+
+}
+
+.markdownBody ul,
+.markdownBody ol{
+
+    margin:16px 0 16px 28px;
+
+}
+
+.markdownBody li{
+
+    margin:8px 0;
+
+}
+
+.markdownBody strong{
+
+    color:#20242f;
+
+    font-weight:700;
+
+}
+
+.markdownBody em{
+
+    color:#666;
+
+}
+
+.markdownBody hr{
+
+    margin:32px 0;
+
+    border:none;
+
+    height:1px;
+
+    background:rgba(0,0,0,.08);
+
+}
+.markdownBody a:hover{
+
+    text-decoration:underline;
+
+}
+
+.markdownBody blockquote{
+
+    margin:22px 0;
+
+    padding:14px 18px;
+
+    border-left:4px solid #ef8db8;
+
+    background:rgba(255,220,235,.28);
+
+    border-radius:12px;
+
+    color:#555;
+
+}
+
+.markdownBody table{
+
+    width:100%;
+
+    margin:26px 0;
+
+    border-collapse:collapse;
+
+    overflow:hidden;
+
+    border-radius:16px;
+
+    background:white;
+
+    box-shadow:
+
+        0 8px 24px rgba(0,0,0,.04);
+
+}
+
+.markdownBody th{
+
+    background:#faf6fb;
+
+    color:#3d3d48;
+
+    padding:16px;
+
+    text-align:left;
+
+}
+
+.markdownBody img{
+
+    width:100%;
+
+    border-radius:18px;
+
+    margin:26px 0;
+
+    box-shadow:
+
+        0 12px 40px rgba(0,0,0,.08);
+
+}
+
+.katex-display{
+
+    margin:28px 0;
+
+    overflow-x:auto;
 
 }
