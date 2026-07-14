@@ -22,9 +22,17 @@ export default function PDFList({
 
                 !collapsed &&
 
-                <div className="sidebarTitle">
+                <div className="sidebarTitleWrap">
 
-                    Uploaded PDFs
+                    <div className="sidebarTitleLine"></div>
+
+                    <div className="sidebarTitle">
+
+                        Uploaded PDFs
+
+                    </div>
+
+                    <div className="sidebarTitleLine"></div>
 
                 </div>
 
@@ -34,7 +42,7 @@ export default function PDFList({
 
                 {
 
-                    files.length === 0
+                    files.length===0
 
                     ?
 
@@ -42,7 +50,7 @@ export default function PDFList({
 
                         !collapsed &&
 
-                        <div className="emptyText">
+                        <div className="sidebarEmpty">
 
                             No PDF
 
@@ -52,7 +60,7 @@ export default function PDFList({
 
                     :
 
-                    files.map(file => (
+                    files.map(file=>(
 
                         <div
 
@@ -64,21 +72,17 @@ export default function PDFList({
 
                         >
 
+                            <div className="sidebarIcon">
+
+                                📄
+
+                            </div>
+
                             {
 
-                                collapsed
+                                !collapsed &&
 
-                                ?
-
-                                <div className="sidebarIcon">
-
-                                    📄
-
-                                </div>
-
-                                :
-
-                                <>
+                                <div className="sidebarItemContent">
 
                                     <div className="sidebarItemTitle">
 
@@ -86,7 +90,13 @@ export default function PDFList({
 
                                     </div>
 
-                                </>
+                                    <div className="sidebarItemSubtitle">
+
+                                        PDF Document
+
+                                    </div>
+
+                                </div>
 
                             }
 

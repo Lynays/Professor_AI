@@ -198,122 +198,61 @@ padding:16px 24px;
 }
 
 
-.sidebarContainer{
+/* =======================================
+            Sidebar
+======================================= */
 
-height:100%;
+.leftSidebar{
 
-display:flex;
+    width:280px;
 
-flex-direction:column;
+    display:flex;
 
-gap:24px;
+    flex-direction:column;
 
-overflow:auto;
+    padding:20px;
+
+    overflow:hidden;
+
+    margin-right:18px;
+
+    transition:.35s ease;
+
+    background:rgba(255,255,255,.28);
+
+    backdrop-filter:blur(30px);
+
+    border-right:1px solid rgba(255,255,255,.45);
 
 }
 
-.sidebarSection{
+.leftSidebar.collapsed{
 
-    padding:16px;
+    width:78px;
 
-    border-radius:18px;
-
-    background:rgba(255,255,255,.22);
-
-    backdrop-filter:blur(18px);
-
-    border:1px solid rgba(255,255,255,.35);
+    padding:18px 12px;
 
 }
 
-.sidebarTitle{
+/* =======================================
+            Header
+======================================= */
+
+.sidebarHeader{
 
     display:flex;
 
     align-items:center;
 
-    justify-content:space-between;
+    gap:14px;
 
-    margin-bottom:14px;
-
-    padding-bottom:10px;
-
-    border-bottom:1px solid rgba(255,255,255,.35);
-
-    font-size:13px;
-
-    font-weight:700;
-
-    text-transform:uppercase;
-
-    letter-spacing:1.5px;
-
-    color:#7d6d7d;
+    margin-bottom:26px;
 
 }
 
-.sidebarItem{
-
-padding:12px 14px;
-
-border-radius:14px;
-
-background:rgba(255,255,255,.05);
-
-cursor:pointer;
-
-transition:.2s;
-
-}
-
-.sidebarItem:hover{
-
-    transform:translateX(4px);
-
-    background:rgba(255,255,255,.48);
-
-}
-
-.activeSidebarItem{
-
-background:#2563eb;
-
-}
-
-.sidebarItemTitle{
-
-font-size:15px;
-
-font-weight:500;
-
-}
-
-.sidebarItemTime{
-
-margin-top:4px;
-
-font-size:12px;
-
-opacity:.6;
-
-}
-
-.sidebarEmpty{
-
-opacity:.5;
-
-padding:10px 4px;
-
-}
-.sidebarList{
-
-display:flex;
-
-flex-direction:column;
-
-gap:10px;
-
-}
+/* =======================================
+            Collapse Button
+======================================= */
 
 .collapseButton{
 
@@ -337,11 +276,11 @@ gap:10px;
 
     gap:5px;
 
-    background:rgba(255,255,255,.45);
+    background:rgba(255,255,255,.55);
 
-    backdrop-filter:blur(25px);
+    backdrop-filter:blur(20px);
 
-    border:1px solid rgba(255,255,255,.55);
+    border:1px solid rgba(255,255,255,.75);
 
     transition:.25s;
 
@@ -351,7 +290,7 @@ gap:10px;
 
     transform:translateY(-2px);
 
-    background:rgba(255,255,255,.65);
+    background:rgba(255,255,255,.72);
 
 }
 
@@ -366,6 +305,395 @@ gap:10px;
     background:#555;
 
     transition:.25s;
+
+}
+
+/* 汉堡 -> X */
+
+.collapseButton.collapsed span:nth-child(1){
+
+    transform:
+        rotate(45deg)
+        translateY(7px);
+
+}
+
+.collapseButton.collapsed span:nth-child(2){
+
+    opacity:0;
+
+}
+
+.collapseButton.collapsed span:nth-child(3){
+
+    transform:
+        rotate(-45deg)
+        translateY(-7px);
+
+}
+
+/* =======================================
+            Logo
+======================================= */
+
+.sidebarLogo{
+
+    flex:1;
+
+    display:flex;
+
+    align-items:center;
+
+    gap:12px;
+
+}
+
+.sidebarLogoIcon{
+
+    width:42px;
+
+    height:42px;
+
+    border-radius:14px;
+
+    display:flex;
+
+    justify-content:center;
+
+    align-items:center;
+
+    color:white;
+
+    font-size:18px;
+
+    font-weight:700;
+
+    background:
+
+        linear-gradient(
+
+            135deg,
+
+            #f3a8cb,
+
+            #b9a5ff
+
+        );
+
+}
+
+.sidebarLogoText{
+
+    font-size:18px;
+
+    font-weight:700;
+
+    color:#474747;
+
+}
+
+/* =======================================
+            Body
+======================================= */
+
+.sidebarBody{
+
+    flex:1;
+
+    overflow:auto;
+
+    display:flex;
+
+    flex-direction:column;
+
+    gap:22px;
+
+    padding-right:4px;
+
+}
+
+.sidebarBody::-webkit-scrollbar{
+
+    width:5px;
+
+}
+
+.sidebarBody::-webkit-scrollbar-thumb{
+
+    background:rgba(180,180,180,.35);
+
+    border-radius:999px;
+
+}
+
+/* =======================================
+            Section
+======================================= */
+
+.sidebarSection{
+
+    display:flex;
+
+    flex-direction:column;
+
+    gap:12px;
+
+    padding:16px;
+
+    border-radius:20px;
+
+    background:rgba(255,255,255,.22);
+
+    border:1px solid rgba(255,255,255,.42);
+
+    backdrop-filter:blur(18px);
+
+}
+
+/* =======================================
+          Section Title
+======================================= */
+
+.sidebarTitleWrap{
+
+    display:flex;
+
+    align-items:center;
+
+    gap:10px;
+
+}
+
+.sidebarTitleLine{
+
+    flex:1;
+
+    height:1px;
+
+    background:
+
+        rgba(190,180,200,.45);
+
+}
+
+.sidebarTitle{
+
+    flex-shrink:0;
+
+    font-size:12px;
+
+    font-weight:700;
+
+    letter-spacing:1.6px;
+
+    text-transform:uppercase;
+
+    color:#887988;
+
+}
+
+/* =======================================
+            Empty
+======================================= */
+
+.sidebarEmpty{
+
+    padding:12px 0;
+
+    text-align:center;
+
+    font-size:13px;
+
+    color:#9c9c9c;
+
+}
+
+/* =======================================
+            Item
+======================================= */
+.sidebarList{
+
+    display:flex;
+
+    flex-direction:column;
+
+    gap:10px;
+
+}
+
+.sidebarItem{
+
+    display:flex;
+
+    align-items:center;
+
+    gap:14px;
+
+    padding:14px;
+
+    border-radius:16px;
+
+    cursor:pointer;
+
+    transition:.25s;
+
+}
+
+.sidebarItem:hover{
+
+    transform:translateX(4px);
+
+    background:rgba(255,255,255,.38);
+
+}
+
+/* 当前选中 */
+
+.activeSidebarItem{
+
+    background:
+
+        linear-gradient(
+
+            135deg,
+
+            rgba(246,190,220,.65),
+
+            rgba(210,195,255,.65)
+
+        );
+
+    border:1px solid rgba(255,255,255,.5);
+
+    box-shadow:
+
+        0 8px 20px rgba(220,180,220,.18);
+
+}
+
+/* =======================================
+            Icon
+======================================= */
+
+.sidebarIcon{
+
+    width:42px;
+
+    height:42px;
+
+    border-radius:14px;
+
+    flex-shrink:0;
+
+    display:flex;
+
+    justify-content:center;
+
+    align-items:center;
+
+    font-size:18px;
+
+    background:rgba(255,255,255,.55);
+
+    border:1px solid rgba(255,255,255,.45);
+
+}
+
+.sidebarItemIcon{
+
+    width:40px;
+
+    height:40px;
+
+    border-radius:12px;
+
+    display:flex;
+
+    justify-content:center;
+
+    align-items:center;
+
+    background:rgba(255,255,255,.55);
+
+    font-size:18px;
+
+    flex-shrink:0;
+
+}
+
+/* =======================================
+          Item Content
+======================================= */
+
+.sidebarItemContent{
+
+    flex:1;
+
+    min-width:0;
+
+}
+
+.sidebarItemTitle{
+
+    font-size:15px;
+
+    font-weight:600;
+
+    color:#444;
+
+    overflow:hidden;
+
+    text-overflow:ellipsis;
+
+    white-space:nowrap;
+
+}
+
+.sidebarItemSubtitle{
+
+    margin-top:4px;
+
+    font-size:12px;
+
+    color:#9b9b9b;
+
+}
+
+.sidebarItemTime{
+
+    margin-top:4px;
+
+    font-size:12px;
+
+    color:#9b9b9b;
+
+}
+
+/* =======================================
+        Collapsed
+======================================= */
+
+.leftSidebar.collapsed .sidebarSection{
+
+    padding:10px;
+
+    background:transparent;
+
+    border:none;
+
+}
+
+.leftSidebar.collapsed .sidebarItem{
+
+    justify-content:center;
+
+    padding:10px;
+
+}
+
+.leftSidebar.collapsed .sidebarItem:hover{
+
+    transform:scale(1.08);
 
 }
 
@@ -389,11 +717,15 @@ background:rgba(255,255,255,.12);
 
 }
 
-.emptyText{
+.sidebarEmpty{
 
-opacity:.5;
+    text-align:center;
 
-font-size:13px;
+    padding:18px 0;
+
+    color:#999;
+
+    font-size:13px;
 
 }
 /* ==========================
@@ -613,10 +945,10 @@ font-size:13px;
 
 }
 
-/*-----------------*/
+/*==================*/
 /*    markdown     */
 /*                 */
-/*-----------------*/
+/*=================*/
 
 .markdownContainer{
 
@@ -673,8 +1005,6 @@ line-height:1.9;
 padding-right:12px;
 
 }
-
-
 
 .markdownBody pre{
 
@@ -823,6 +1153,8 @@ height:100%;
 
 }
 
+
+
 .pdfToolbar{
 
 height:54px;
@@ -870,6 +1202,8 @@ opacity:.5;
 font-size:18px;
 
 }
+
+
 
 .chatContainer{
 

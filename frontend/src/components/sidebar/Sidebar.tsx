@@ -22,16 +22,22 @@ export default function Sidebar() {
         <div
             className={
                 collapsed
-                ? "leftSidebar collapsed"
-                : "leftSidebar"
+                    ? "leftSidebar collapsed"
+                    : "leftSidebar"
             }
         >
 
             <div className="sidebarHeader">
 
                 <button
-                    className="collapseButton"
+                    className={
+                        collapsed
+                            ? "collapseButton collapsed"
+                            : "collapseButton"
+                    }
                     onClick={() => setCollapsed(!collapsed)}
+                    aria-label="Toggle sidebar"
+                    type="button"
                 >
                     <span></span>
                     <span></span>
@@ -44,7 +50,13 @@ export default function Sidebar() {
 
                     <div className="sidebarLogo">
 
-                        Professor AI
+                        <div className="sidebarLogoIcon">
+                            P
+                        </div>
+
+                        <div className="sidebarLogoText">
+                            Professor AI
+                        </div>
 
                     </div>
 
@@ -60,9 +72,17 @@ export default function Sidebar() {
 
                         !collapsed &&
 
-                        <div className="sidebarTitle">
+                        <div className="sidebarTitleWrap">
 
-                            Uploaded PDFs
+                            <div className="sidebarTitleLine"></div>
+
+                            <div className="sidebarTitle">
+
+                                Uploaded PDFs
+
+                            </div>
+
+                            <div className="sidebarTitleLine"></div>
 
                         </div>
 
@@ -93,11 +113,8 @@ export default function Sidebar() {
                                 <PDFItem
 
                                     key={pdf.id}
-
                                     pdf={pdf}
-
                                     collapsed={collapsed}
-
                                 />
 
                             ))
@@ -112,9 +129,17 @@ export default function Sidebar() {
 
                         !collapsed &&
 
-                        <div className="sidebarTitle">
+                        <div className="sidebarTitleWrap">
 
-                            Lecture History
+                            <div className="sidebarTitleLine"></div>
+
+                            <div className="sidebarTitle">
+
+                                Lecture History
+
+                            </div>
+
+                            <div className="sidebarTitleLine"></div>
 
                         </div>
 
@@ -145,11 +170,8 @@ export default function Sidebar() {
                                 <LectureItem
 
                                     key={lecture.id}
-
                                     lecture={lecture}
-
                                     collapsed={collapsed}
-
                                 />
 
                             ))
