@@ -2,57 +2,97 @@ interface PDFListProps {
 
     files: string[];
 
+    collapsed: boolean;
+
 }
 
 export default function PDFList({
 
-    files
+    files,
+
+    collapsed
 
 }: PDFListProps) {
 
     return (
 
-        <div>
+        <div className="sidebarSection">
 
-            <h3 className="sidebarTitle">
+            {
 
-                📄 PDF
+                !collapsed &&
 
-            </h3>
+                <div className="sidebarTitle">
+
+                    Uploaded PDFs
+
+                </div>
+
+            }
 
             <div className="sidebarList">
 
                 {
 
-                    files.length === 0 ?
+                    files.length === 0
 
-                        (
+                    ?
 
-                            <div className="emptyText">
+                    (
 
-                                No PDF
+                        !collapsed &&
 
-                            </div>
+                        <div className="emptyText">
 
-                        )
+                            No PDF
 
-                        :
+                        </div>
 
-                        files.map(file => (
+                    )
 
-                            <div
+                    :
 
-                                className="listItem"
+                    files.map(file => (
 
-                                key={file}
+                        <div
 
-                            >
+                            className="sidebarItem"
 
-                                {file}
+                            key={file}
 
-                            </div>
+                            title={file}
 
-                        ))
+                        >
+
+                            {
+
+                                collapsed
+
+                                ?
+
+                                <div className="sidebarIcon">
+
+                                    📄
+
+                                </div>
+
+                                :
+
+                                <>
+
+                                    <div className="sidebarItemTitle">
+
+                                        {file}
+
+                                    </div>
+
+                                </>
+
+                            }
+
+                        </div>
+
+                    ))
 
                 }
 
@@ -60,6 +100,6 @@ export default function PDFList({
 
         </div>
 
-    )
+    );
 
 }

@@ -12,11 +12,15 @@ interface Props {
 
     };
 
+    collapsed: boolean;
+
 }
 
 export default function LectureItem({
 
-    lecture
+    lecture,
+
+    collapsed
 
 }: Props) {
 
@@ -58,17 +62,37 @@ export default function LectureItem({
 
         >
 
-            <div className="sidebarItemTitle">
+            {
 
-                {lecture.title}
+                collapsed
 
-            </div>
+                ?
 
-            <div className="sidebarItemTime">
+                <div className="sidebarIcon">
 
-                {lecture.createdAt}
+                    📚
 
-            </div>
+                </div>
+
+                :
+
+                <>
+
+                    <div className="sidebarItemTitle">
+
+                        {lecture.title}
+
+                    </div>
+
+                    <div className="sidebarItemTime">
+
+                        {lecture.createdAt}
+
+                    </div>
+
+                </>
+
+            }
 
         </div>
 

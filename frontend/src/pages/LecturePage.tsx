@@ -27,11 +27,8 @@ export default function LecturePage(){
 
         <div className="lecturePage">
 
-            <aside className="leftSidebar">
-
                 <Sidebar/>
 
-            </aside>
 
             <main className="centerPanel">
 

@@ -214,21 +214,41 @@ overflow:auto;
 
 .sidebarSection{
 
-display:flex;
+    padding:16px;
 
-flex-direction:column;
+    border-radius:18px;
 
-gap:12px;
+    background:rgba(255,255,255,.22);
+
+    backdrop-filter:blur(18px);
+
+    border:1px solid rgba(255,255,255,.35);
 
 }
 
 .sidebarTitle{
 
-font-size:17px;
+    display:flex;
 
-font-weight:600;
+    align-items:center;
 
-margin-bottom:6px;
+    justify-content:space-between;
+
+    margin-bottom:14px;
+
+    padding-bottom:10px;
+
+    border-bottom:1px solid rgba(255,255,255,.35);
+
+    font-size:13px;
+
+    font-weight:700;
+
+    text-transform:uppercase;
+
+    letter-spacing:1.5px;
+
+    color:#7d6d7d;
 
 }
 
@@ -248,7 +268,9 @@ transition:.2s;
 
 .sidebarItem:hover{
 
-background:rgba(255,255,255,.10);
+    transform:translateX(4px);
+
+    background:rgba(255,255,255,.48);
 
 }
 
@@ -289,7 +311,61 @@ display:flex;
 
 flex-direction:column;
 
-gap:8px;
+gap:10px;
+
+}
+
+.collapseButton{
+
+    width:46px;
+
+    height:46px;
+
+    border:none;
+
+    border-radius:16px;
+
+    cursor:pointer;
+
+    display:flex;
+
+    flex-direction:column;
+
+    justify-content:center;
+
+    align-items:center;
+
+    gap:5px;
+
+    background:rgba(255,255,255,.45);
+
+    backdrop-filter:blur(25px);
+
+    border:1px solid rgba(255,255,255,.55);
+
+    transition:.25s;
+
+}
+
+.collapseButton:hover{
+
+    transform:translateY(-2px);
+
+    background:rgba(255,255,255,.65);
+
+}
+
+.collapseButton span{
+
+    width:18px;
+
+    height:2px;
+
+    border-radius:999px;
+
+    background:#555;
+
+    transition:.25s;
 
 }
 
@@ -1278,9 +1354,8 @@ background:rgba(255,255,255,.2);
 border-radius:999px;
 
 }
-.lectureInputContainer{
 
-order:3;
+.lectureInputWrapper{
 
 height:auto;
 
@@ -1292,100 +1367,271 @@ align-items:center;
 
 gap:18px;
 
-padding:12px 0;
+order : 3;
+
+width :100%;
+
+padding: 20px;
+
+}
+
+.lectureInputCard{
+
+    display:flex;
+
+    flex-direction:column;
+
+    gap:16px;
+
+    width : 100%;
+
+    padding:22px;
+
+    border-radius:28px;
+
+    background:rgba(255,255,255,.38);
+
+    backdrop-filter:blur(30px);
+
+    border:1px solid rgba(255,255,255,.55);
+
+    box-shadow:
+
+        0 12px 35px rgba(0,0,0,.06);
+
+}
+
+.lectureTopBar{
+
+    display:flex;
+
+    align-items:center;
+
+    gap:14px;
+
+}
+
+.selectedPDF{
+
+    padding:8px 16px;
+
+    border-radius:999px;
+
+    background:rgba(255,255,255,.55);
+
+    color:#555;
+
+    font-size:14px;
+
+    max-width:420px;
+
+    overflow:hidden;
+
+    text-overflow:ellipsis;
+
+    white-space:nowrap;
+
+}
+
+.uploadButton{
+
+    width:46px;
+
+    height:46px;
+
+    border:none;
+
+    border-radius:50%;
+
+    cursor:pointer;
+
+    background:
+
+        rgba(255,255,255,.65);
+
+    backdrop-filter:blur(20px);
+
+    font-size:20px;
+
+    transition:.25s;
+
+}
+
+.uploadButton:hover{
+
+    transform:scale(1.08);
 
 }
 
 .lecturePrompt{
 
-flex:1;
+    width:100%;
 
-height:60px;
+    min-height:120px;
 
-resize:none;
+    resize:none;
 
-border:none;
+    border:none;
 
-outline:none;
+    outline:none;
 
-background:rgba(255,255,255,.65);
+    background:rgba(255,255,255,.55);
 
-border-radius:16px;
+    border-radius:22px;
 
-padding:16px;
+    padding:20px;
 
-color:#3d3440;
+    font-size:16px;
 
-font-size:15px;
+    line-height:1.8;
+
+    color:#444;
+
+}
+
+.lecturePrompt::placeholder{
+
+    color:#999;
+
+}
+
+.lecturePrompt:focus{
+
+    background:rgba(255,255,255,.78);
 
 }
 
 .lectureButton{
 
-width:120px;
+    align-self:flex-end;
 
-height:50px;
+    width:58px;
 
-border:none;
+    height:58px;
 
-border-radius:16px;
+    border:none;
 
-background:#2563eb;
+    border-radius:50%;
 
-color:white;
+    cursor:pointer;
 
-font-size:15px;
+    font-size:24px;
 
-cursor:pointer;
+    color:white;
 
-transition:.2s;
+    background:
+
+        linear-gradient(
+
+            135deg,
+
+            #f2a6c9,
+
+            #b9a3ff
+
+        );
+
+    transition:.25s;
 
 }
 
 .lectureButton:hover{
 
-opacity:.9;
+    transform:translateY(-2px);
 
 }
+
+.lectureButton:disabled{
+
+    opacity:.65;
+
+    cursor:not-allowed;
+
+}
+
 .lecturePage{
 
 height:100vh;
 
-display:grid;
+display:flex;
 
-grid-template-columns:280px 1fr 420px;
-
+overflow:hidden;
 
 background:
 
 linear-gradient(
-    135deg,
-    #eee5eb,
-    #e8e3ed
+
+135deg,
+
+#efe8ed,
+
+#ece8f2,
+
+#eef0f5
+
 );
-
-
 overflow:hidden;
 
 }
 
 .leftSidebar{
 
-padding:20px;
+    width:280px;
 
-border-right:1px solid rgba(255,255,255,.06);
+    transition:.3s ease;
 
-overflow:auto;
+    padding:20px;
+
+    overflow:hidden;
+
+    display:flex;
+
+    flex-direction:column;
+
+    background:rgba(255,255,255,.25);
+
+    backdrop-filter:blur(25px);
+
+    border-right:1px solid rgba(255,255,255,.45);
+
+}
+
+.leftSidebar.collapsed{
+
+    width:72px;
+
+    padding:16px 10px;
 
 }
 
 .centerPanel{
+
+flex:1;
 
 display:flex;
 
 flex-direction:column;
 
 overflow:hidden;
+
+}
+
+.centerPanel .viewerArea{
+
+order:1;
+
+flex: 1;
+
+}
+
+.centerPanel .lectureProgress{
+
+order:2;
+
+}
+.centerPanel .lectureInputWrapper{
+
+    order:3;
 
 }
 
@@ -1401,15 +1647,15 @@ overflow:hidden;
 
 .rightSidebar{
 
+width:420px;
+
 display:flex;
 
 flex-direction:column;
 
+overflow:hidden;
+
 padding:20px;
-
-border-left:1px solid rgba(255,255,255,.06);
-
-gap:16px;
 
 }
 
