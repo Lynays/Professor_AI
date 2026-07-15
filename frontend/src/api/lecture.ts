@@ -134,3 +134,17 @@ export function subscribeLectureProgress(
 
     return () => source.close();
 }
+
+export interface LectureDetail {
+    id: number;
+    title: string;
+    markdown: string;
+    pdf_path: string | null;
+    created_at: string;
+    chats: { question: string; answer: string }[];
+}
+
+export async function fetchLectureDetail(id: number): Promise<LectureDetail> {
+    const res = await api.get(`/lecture/${id}`);
+    return res.data;
+}
