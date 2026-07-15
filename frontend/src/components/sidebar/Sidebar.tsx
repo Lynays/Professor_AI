@@ -1,9 +1,10 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 import LectureItem from "./LectureItem";
 import PDFItem from "./PDFItem";
 
 import { useHistoryStore } from "../../store/historyStore";
+import { fetchLectureHistory, fetchPDFHistory } from "../../api/history";
 
 export default function Sidebar() {
 
@@ -16,6 +17,40 @@ export default function Sidebar() {
     const pdfs = useHistoryStore(
         state => state.pdfs
     );
+
+    const setLectures = useHistoryStore(
+        state => state.setLectures
+    );
+
+    const setPDFs = useHistoryStore(
+        state => state.setPDFs
+    );
+
+    useEffect(() => {
+
+        async function loadHistory() {
+
+            try {
+
+                const [lectureData, pdfData] = await Promise.all([
+                    fetchLectureHistory(),
+                    fetchPDFHistory(),
+                ]);
+
+                setLectures(lectureData);
+                setPDFs(pdfData);
+
+            } catch (err) {
+
+                console.error("Failed to load history:", err);
+
+            }
+
+        }
+
+        loadHistory();
+
+    }, []);
 
     return (
 
@@ -66,62 +101,12 @@ export default function Sidebar() {
 
             <div className="sidebarBody">
 
-                <div className="sidebarSection">
+                <PDFItem
 
-                    {
+                    files={pdfs.map(pdf => pdf.filename)}
+                    collapsed={collapsed}
 
-                        !collapsed &&
-
-                        <div className="sidebarTitleWrap">
-
-                            <div className="sidebarTitleLine"></div>
-
-                            <div className="sidebarTitle">
-
-                                Uploaded PDFs
-
-                            </div>
-
-                            <div className="sidebarTitleLine"></div>
-
-                        </div>
-
-                    }
-
-                    {
-
-                        pdfs.length === 0
-
-                            ?
-
-                            (
-
-                                !collapsed &&
-
-                                <div className="sidebarEmpty">
-
-                                    No PDF
-
-                                </div>
-
-                            )
-
-                            :
-
-                            pdfs.map(pdf => (
-
-                                <PDFItem
-
-                                    key={pdf.id}
-                                    pdf={pdf}
-                                    collapsed={collapsed}
-                                />
-
-                            ))
-
-                    }
-
-                </div>
+                />
 
                 <div className="sidebarSection">
 

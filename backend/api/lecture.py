@@ -5,9 +5,14 @@ from fastapi import APIRouter
 from fastapi import UploadFile
 from fastapi import File
 from fastapi import Form
+from fastapi import Depends
+from fastapi import HTTPException
 from fastapi.responses import StreamingResponse
+from sqlalchemy.orm import Session
 
 from backend.core.progress_store import ProgressStore, DONE
+from backend.database.db import get_db
+from backend.database.models import Lecture, ChatHistory
 from backend.services.lecture_service import LectureService
 
 router = APIRouter(tags=["Lecture"])
@@ -47,6 +52,50 @@ async def start_lecture(
     )
 
     return {"task_id": task_id}
+
+
+@router.get("/lecture/{lecture_id}")
+def get_lecture_detail(lecture_id: int, db: Session = Depends(get_db)):
+    """
+    返回某篇课程的完整详情：markdown 正文 + PDF 路径 + 历史问答记录。
+    用于点击侧边栏历史课程时，重新把内容加载回前端各个 store。
+    """
+
+    lecture = db.query(Lecture).get(lecture_id)
+
+    if lecture is None:
+        raise HTTPException(status_code=404, detail="Lecture not found")
+
+    markdown = ""
+
+    if lecture.markdown_path:
+        try:
+            with open(lecture.markdown_path, "r", encoding="utf-8") as f:
+                markdown = f.read()
+        except FileNotFoundError:
+            markdown = ""
+
+    chats = (
+        db.query(ChatHistory)
+        .filter(ChatHistory.lecture_id == lecture_id)
+        .order_by(ChatHistory.created_at.asc())
+        .all()
+    )
+
+    return {
+        "id": lecture.id,
+        "title": lecture.title,
+        "markdown": markdown,
+        "pdf_path": lecture.pdf_path,
+        "created_at": str(lecture.created_at) if lecture.created_at else "",
+        "chats": [
+            {
+                "question": chat.question,
+                "answer": chat.answer,
+            }
+            for chat in chats
+        ],
+    }
 
 
 @router.get("/lecture/stream/{task_id}")

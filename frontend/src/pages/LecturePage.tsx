@@ -1,109 +1,103 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 import Sidebar from "../components/sidebar/Sidebar";
-
 import LectureInput from "../components/lecture/LectureInput";
-
 import MarkdownViewer from "../components/markdown/MarkdownViewer";
-
 import PDFViewer from "../components/pdf/PDFViewer";
-
 import ChatWindow from "../components/chat/ChatWindow";
-
-import { usePDFStore } from "../store/pdfStore";
-
 import LectureProgress from "../components/lecture/LectureProgress";
 
+import { usePDFStore } from "../store/pdfStore";
+import { useHistoryStore } from "../store/historyStore";
+import { useLectureStore } from "../store/lectureStore";
 
-export default function LecturePage(){
+import { fetchLectureDetail } from "../api/lecture";
 
+export default function LecturePage() {
 
     const showPDF = usePDFStore(
-
-        state=>state.showPDF
-
+        state => state.showPDF
     );
 
+    const currentLectureId = useHistoryStore(
+        state => state.currentLectureId
+    );
 
-    const [chatCollapsed,setChatCollapsed] = useState(false);
+    const setLecture = useLectureStore(
+        state => state.setLecture
+    );
 
+    const [chatCollapsed, setChatCollapsed] = useState(false);
 
+    useEffect(() => {
 
-    return(
+        if (currentLectureId === undefined) {
+            return;
+        }
+
+        const loadLecture = async () => {
+
+            try {
+
+                const detail = await fetchLectureDetail(currentLectureId);
+
+                setLecture(
+                    detail.id,
+                    detail.title,
+                    detail.markdown
+                );
+
+            } catch (err) {
+
+                console.error("Failed to load lecture:", err);
+
+            }
+
+        };
+
+        loadLecture();
+
+    }, [currentLectureId, setLecture]);
+
+    return (
 
         <div className="lecturePage">
 
-
-            <Sidebar/>
-
-
+            <Sidebar />
 
             <main className="centerPanel">
 
-
-                <LectureInput/>
-
+                <LectureInput />
 
                 <LectureProgress />
 
-
-
                 <div className="viewerArea">
 
-
                     {
-
-                        showPDF
-
-                        &&
-
-                        <PDFViewer/>
-
+                        showPDF &&
+                        <PDFViewer />
                     }
 
-
-                    <MarkdownViewer/>
-
+                    <MarkdownViewer />
 
                 </div>
 
-
             </main>
 
-
-
-
             <aside
-
                 className={
-
                     chatCollapsed
-
-                    ?
-
-                    "rightSidebar collapsed"
-
-                    :
-
-                    "rightSidebar"
-
+                        ? "rightSidebar collapsed"
+                        : "rightSidebar"
                 }
-
             >
 
-
                 <ChatWindow
-
                     collapsed={chatCollapsed}
-
                     setCollapsed={setChatCollapsed}
-
                 />
 
-
             </aside>
-
-
 
         </div>
 
