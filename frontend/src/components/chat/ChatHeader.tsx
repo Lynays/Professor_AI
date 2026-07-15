@@ -1,7 +1,21 @@
 import { usePDFStore } from "../../store/pdfStore";
 
+interface Props {
 
-export default function ChatHeader(){
+    collapsed:boolean;
+
+    toggle:()=>void;
+
+}
+
+
+export default function ChatHeader({
+
+    collapsed,
+
+    toggle
+
+}:Props){
 
     const section = usePDFStore(
         state=>state.selectedSection
@@ -15,39 +29,86 @@ export default function ChatHeader(){
 
             <div className="chatHeaderLeft">
 
-                <div className="chatTitle">
 
-                    Question & Answer
+                <button
 
-                </div>
+                    className="chatCollapseButton"
+
+                    onClick={toggle}
+
+                    title={
+                        collapsed
+                        ?
+                        "Expand QA"
+                        :
+                        "Collapse QA"
+                    }
+
+                >
+
+                    {
+                        collapsed
+                        ?
+                        "◀"
+                        :
+                        "▶"
+                    }
+
+                </button>
 
 
-                <div className="chatSubtitle">
-
-                    AI Lecture Assistant
-
-                </div>
-
-
-            </div>
-
-
-
-            <div className="chatSection">
 
                 {
-                    section
 
-                    ?
+                    !collapsed &&
 
-                    `Current Section : ${section}`
+                    <>
 
-                    :
+                    <div className="chatTitle">
 
-                    "General Question"
+                        Question & Answer
+
+                    </div>
+
+
+                    <div className="chatSubtitle">
+
+                        AI Lecture Assistant
+
+                    </div>
+
+                    </>
+
                 }
 
+
             </div>
+
+
+
+            {
+
+                !collapsed &&
+
+                <div className="chatSection">
+
+                    {
+
+                        section
+
+                        ?
+
+                        `Current Section : ${section}`
+
+                        :
+
+                        "General Question"
+
+                    }
+
+                </div>
+
+            }
 
 
         </div>

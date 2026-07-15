@@ -4,9 +4,30 @@ import ChatHeader from "./ChatHeader";
 
 import ChatBubble from "./ChatBubble";
 
-import { useChatStore } from "../../store/chatStore";
 import ChatInput from "./ChatInput";
-export default function ChatWindow(){
+
+import { useChatStore } from "../../store/chatStore";
+
+
+interface Props{
+
+    collapsed:boolean;
+
+    setCollapsed:(value:boolean)=>void;
+
+}
+
+
+
+export default function ChatWindow({
+
+    collapsed,
+
+    setCollapsed
+
+}:Props){
+
+
 
     const messages = useChatStore(
 
@@ -14,9 +35,14 @@ export default function ChatWindow(){
 
     );
 
+
+
     const bottomRef = useRef<HTMLDivElement>(null);
 
+
+
     useEffect(()=>{
+
 
         bottomRef.current?.scrollIntoView({
 
@@ -24,57 +50,107 @@ export default function ChatWindow(){
 
         });
 
+
     },[messages]);
+
+
 
     return(
 
-<div className="chatContainer">
 
-<ChatHeader/>
+        <div
 
-<div className="chatMessages">
+            className="chatContainer"
 
-{
+        >
 
-messages.length===0
 
-?
 
-(
+            <ChatHeader
 
-<div className="emptyChat">
+                collapsed={collapsed}
 
-Ask anything about this lecture.
+                toggle={()=>{
 
-</div>
+                    setCollapsed(
 
-)
+                        !collapsed
 
-:
+                    );
 
-messages.map((msg,index)=>(
+                }}
 
-<ChatBubble
+            />
 
-key={index}
 
-role={msg.role}
 
-content={msg.content}
+            {
 
-/>
+                !collapsed &&
 
-))
+                <>
 
-}
 
-<div ref={bottomRef}/>
+                    <div className="chatMessages">
 
-</div>
 
-<ChatInput/>
+                        {
 
-</div>
+                            messages.length===0
+
+                            ?
+
+                            (
+
+                                <div className="emptyChat">
+
+                                    Ask anything about this lecture.
+
+                                </div>
+
+                            )
+
+
+                            :
+
+
+                            messages.map((msg,index)=>(
+
+
+                                <ChatBubble
+
+                                    key={index}
+
+                                    role={msg.role}
+
+                                    content={msg.content}
+
+                                />
+
+
+                            ))
+
+                        }
+
+
+
+                        <div ref={bottomRef}/>
+
+
+                    </div>
+
+
+
+                    <ChatInput/>
+
+
+                </>
+
+            }
+
+
+        </div>
+
 
     );
 

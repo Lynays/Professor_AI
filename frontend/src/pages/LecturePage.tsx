@@ -1,3 +1,5 @@
+import { useState } from "react";
+
 import Sidebar from "../components/sidebar/Sidebar";
 
 import LectureInput from "../components/lecture/LectureInput";
@@ -8,11 +10,10 @@ import PDFViewer from "../components/pdf/PDFViewer";
 
 import ChatWindow from "../components/chat/ChatWindow";
 
-import ChatInput from "../components/chat/ChatInput";
-
 import { usePDFStore } from "../store/pdfStore";
 
 import LectureProgress from "../components/lecture/LectureProgress";
+
 
 export default function LecturePage(){
 
@@ -23,20 +24,32 @@ export default function LecturePage(){
 
     );
 
+
+    const [chatCollapsed,setChatCollapsed] = useState(false);
+
+
+
     return(
 
         <div className="lecturePage">
 
-                <Sidebar/>
+
+            <Sidebar/>
+
 
 
             <main className="centerPanel">
 
+
                 <LectureInput/>
+
 
                 <LectureProgress />
 
+
+
                 <div className="viewerArea">
+
 
                     {
 
@@ -48,18 +61,49 @@ export default function LecturePage(){
 
                     }
 
+
                     <MarkdownViewer/>
+
 
                 </div>
 
+
             </main>
 
-            <aside className="rightSidebar">
 
-                <ChatWindow/>
+
+
+            <aside
+
+                className={
+
+                    chatCollapsed
+
+                    ?
+
+                    "rightSidebar collapsed"
+
+                    :
+
+                    "rightSidebar"
+
+                }
+
+            >
+
+
+                <ChatWindow
+
+                    collapsed={chatCollapsed}
+
+                    setCollapsed={setChatCollapsed}
+
+                />
 
 
             </aside>
+
+
 
         </div>
 
