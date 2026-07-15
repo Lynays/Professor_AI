@@ -31,7 +31,7 @@ class ChatService {
 
                 lecture_id: lecture.id,
 
-                section: pdf.selectedSection,
+                section_id: pdf.selectedSection,
 
                 question
 
@@ -58,6 +58,10 @@ class ChatService {
                 "⚠️ Sorry, something went wrong. Please check your backend connection."
 
             });
+        console.log({
+            lecture: lecture.id,
+            section: pdf.selectedSection
+        });
 
 
         }

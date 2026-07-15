@@ -26,7 +26,7 @@ class ChatRequest(BaseModel):
 
     lecture_id: int
 
-    section: str
+    section_id: str
 
     question: str
 

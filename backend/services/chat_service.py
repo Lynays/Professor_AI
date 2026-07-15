@@ -14,7 +14,7 @@ class ChatService:
 
         lecture_id: int,
 
-        section_id: int,
+        section_id: str,
 
         question: str
 
@@ -25,8 +25,8 @@ class ChatService:
             LectureSection
 
         ).filter(
-
-            LectureSection.id == section_id
+            LectureSection.lecture_id == lecture_id,
+            LectureSection.title == section_id
 
         ).first()
 

@@ -4,7 +4,7 @@ export interface AskRequest{
 
     lecture_id:number;
 
-    section:string;
+    section_id:string;
 
     question:string;
 
