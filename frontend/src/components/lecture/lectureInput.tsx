@@ -61,18 +61,13 @@ export default function LectureInput() {
 
     return (
 
-        <div className="lectureInputContainer">
+        <div className="lectureInputWrapper">
 
             <input
-
                 type="file"
-
                 hidden
-
                 accept=".pdf"
-
                 ref={fileInput}
-
                 onChange={(e) => {
 
                     if (e.target.files?.length) {
@@ -86,87 +81,111 @@ export default function LectureInput() {
                     }
 
                 }}
-
             />
 
-            <button
+            <div className="lectureInputCard">
 
-                className="uploadButton"
+                <div className="lectureTopBar">
 
-                onClick={() => {
+                    <button
 
-                    fileInput.current?.click();
+                        className="uploadButton"
 
-                }}
+                        onClick={() => {
 
-            >
+                            fileInput.current?.click();
 
-                +
+                        }}
 
-            </button>
+                    >
 
-            <textarea
+                        📎
 
-                className="lecturePrompt"
+                    </button>
 
-                placeholder="Describe what you want to learn..."
+                    {
 
-                value={prompt}
+                        pdf &&
 
-                onChange={(e) => {
+                        <div className="selectedPDF">
 
-                    setPrompt(e.target.value);
+                            {pdf.name}
 
-                }}
-
-                onKeyDown={(e) => {
-
-                    if (
-
-                        e.key === "Enter" &&
-
-                        !e.shiftKey
-
-                    ) {
-
-                        e.preventDefault();
-
-                        startLecture();
+                        </div>
 
                     }
 
-                }}
+                </div>
 
-            />
+                <textarea
 
-            <button
+                    className="lecturePrompt"
 
-                className="lectureButton"
+                    placeholder="Describe what you want to learn..."
 
-                disabled={loading}
+                    value={prompt}
 
-                onClick={startLecture}
+                    onChange={(e) => {
 
-            >
+                        setPrompt(
 
-                {
+                            e.target.value
 
-                    loading
+                        );
+
+                    }}
+
+                    onKeyDown={(e) => {
+
+                        if (
+
+                            e.key === "Enter"
+
+                            &&
+
+                            !e.shiftKey
+
+                        ) {
+
+                            e.preventDefault();
+
+                            startLecture();
+
+                        }
+
+                    }}
+
+                />
+
+                <button
+
+                    className="lectureButton"
+
+                    disabled={loading}
+
+                    onClick={startLecture}
+
+                >
+
+                    {
+
+                        loading
 
                         ?
 
-                        "Generating..."
+                        "⟳"
 
                         :
 
-                        "Start"
+                        "➜"
 
-                }
+                    }
 
-            </button>
+                </button>
+
+            </div>
 
         </div>
 
     );
-
 }

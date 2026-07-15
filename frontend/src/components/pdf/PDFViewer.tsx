@@ -9,87 +9,73 @@ import { usePDFStore } from "../../store/pdfStore";
 export default function PDFViewer(){
 
     const file = usePDFStore(
-
-        state=>state.currentPDF
-
+        state => state.currentPDF
     );
 
     const page = usePDFStore(
-
-        state=>state.currentPage
-
+        state => state.currentPage
     );
 
-    const [pages,setPages]=useState(0);
+    const [pages, setPages] = useState(0);
 
     return(
 
-<div className="pdfContainer">
+        <div className="pdfContainer">
 
-<PDFToolbar/>
+            <PDFToolbar/>
 
-<div className="pdfContent">
+            <div className="pdfContent">
 
-{
+                {
+                    file
+                    ?
+                    (
+                        <Document
+                            file={file}
+                            onLoadSuccess={(pdf)=>{
 
-file
+                                setPages(pdf.numPages);
 
-?
+                            }}
+                        >
 
-(
+                            <Page
+                                pageNumber={
+                                    Math.min(
+                                        page,
+                                        pages || 1
+                                    )
+                                }
+                                width={520}
+                            />
 
-<Document
+                        </Document>
+                    )
+                    :
+                    (
+                        <div className="pdfEmpty">
 
-file={file}
+                            <div className="pdfEmptyIcon">
+                                📄
+                            </div>
 
-onLoadSuccess={(pdf)=>{
+                            <div className="pdfEmptyTitle">
+                                No PDF Uploaded
+                            </div>
 
-setPages(pdf.numPages);
+                            <div className="pdfEmptyDescription">
+                                Upload a PDF and click a lecture section
+                                to preview the corresponding page.
+                            </div>
 
-}}
+                        </div>
+                    )
+                }
 
->
+            </div>
 
-<Page
+        </div>
 
-pageNumber={
-
-Math.min(
-
-page,
-
-pages||1
-
-)
-
-}
-
-width={520}
-
-/>
-
-</Document>
-
-)
-
-:
-
-(
-
-<div className="pdfEmpty">
-
-No PDF Uploaded
-
-</div>
-
-)
-
-}
-
-</div>
-
-</div>
-
-    )
+    );
 
 }

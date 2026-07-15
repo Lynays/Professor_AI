@@ -1,108 +1,184 @@
-import LectureItem from "./LectureItem";
+import { useState } from "react";
 
+import LectureItem from "./LectureItem";
 import PDFItem from "./PDFItem";
 
 import { useHistoryStore } from "../../store/historyStore";
 
 export default function Sidebar() {
 
+    const [collapsed, setCollapsed] = useState(false);
+
     const lectures = useHistoryStore(
-
         state => state.lectures
-
     );
 
     const pdfs = useHistoryStore(
-
         state => state.pdfs
-
     );
 
     return (
 
-        <div className="sidebarContainer">
+        <div
+            className={
+                collapsed
+                    ? "leftSidebar collapsed"
+                    : "leftSidebar"
+            }
+        >
 
-            <div className="sidebarSection">
+            <div className="sidebarHeader">
 
-                <div className="sidebarTitle">
-
-                    Uploaded PDFs
-
-                </div>
+                <button
+                    className={
+                        collapsed
+                            ? "collapseButton collapsed"
+                            : "collapseButton"
+                    }
+                    onClick={() => setCollapsed(!collapsed)}
+                    aria-label="Toggle sidebar"
+                    type="button"
+                >
+                    <span></span>
+                    <span></span>
+                    <span></span>
+                </button>
 
                 {
 
-                    pdfs.length === 0
+                    !collapsed &&
 
-                        ?
+                    <div className="sidebarLogo">
 
-                        (
+                        <div className="sidebarLogoIcon">
+                            P
+                        </div>
 
-                            <div className="sidebarEmpty">
+                        <div className="sidebarLogoText">
+                            Professor AI
+                        </div>
 
-                                No PDF
-
-                            </div>
-
-                        )
-
-                        :
-
-                        pdfs.map(pdf => (
-
-                            <PDFItem
-
-                                key={pdf.id}
-
-                                pdf={pdf}
-
-                            />
-
-                        ))
+                    </div>
 
                 }
 
             </div>
 
-            <div className="sidebarSection">
+            <div className="sidebarBody">
 
-                <div className="sidebarTitle">
+                <div className="sidebarSection">
 
-                    Lecture History
+                    {
 
-                </div>
+                        !collapsed &&
 
-                {
+                        <div className="sidebarTitleWrap">
 
-                    lectures.length === 0
+                            <div className="sidebarTitleLine"></div>
 
-                        ?
+                            <div className="sidebarTitle">
 
-                        (
-
-                            <div className="sidebarEmpty">
-
-                                No Lecture
+                                Uploaded PDFs
 
                             </div>
 
-                        )
+                            <div className="sidebarTitleLine"></div>
 
-                        :
+                        </div>
 
-                        lectures.map(lecture => (
+                    }
 
-                            <LectureItem
+                    {
 
-                                key={lecture.id}
+                        pdfs.length === 0
 
-                                lecture={lecture}
+                            ?
 
-                            />
+                            (
 
-                        ))
+                                !collapsed &&
 
-                }
+                                <div className="sidebarEmpty">
+
+                                    No PDF
+
+                                </div>
+
+                            )
+
+                            :
+
+                            pdfs.map(pdf => (
+
+                                <PDFItem
+
+                                    key={pdf.id}
+                                    pdf={pdf}
+                                    collapsed={collapsed}
+                                />
+
+                            ))
+
+                    }
+
+                </div>
+
+                <div className="sidebarSection">
+
+                    {
+
+                        !collapsed &&
+
+                        <div className="sidebarTitleWrap">
+
+                            <div className="sidebarTitleLine"></div>
+
+                            <div className="sidebarTitle">
+
+                                Lecture History
+
+                            </div>
+
+                            <div className="sidebarTitleLine"></div>
+
+                        </div>
+
+                    }
+
+                    {
+
+                        lectures.length === 0
+
+                            ?
+
+                            (
+
+                                !collapsed &&
+
+                                <div className="sidebarEmpty">
+
+                                    No Lecture
+
+                                </div>
+
+                            )
+
+                            :
+
+                            lectures.map(lecture => (
+
+                                <LectureItem
+
+                                    key={lecture.id}
+                                    lecture={lecture}
+                                    collapsed={collapsed}
+                                />
+
+                            ))
+
+                    }
+
+                </div>
 
             </div>
 

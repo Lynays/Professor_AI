@@ -13,3 +13,4 @@ PyMuPDF
 markdown
 httpx
 openai
+crewai_tools
