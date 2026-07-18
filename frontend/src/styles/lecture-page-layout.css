@@ -1,0 +1,121 @@
+.lecturePage{
+
+height:100vh;
+
+display:flex;
+
+overflow:hidden;
+
+background:
+
+linear-gradient(
+
+135deg,
+
+#efe8ed,
+
+#ece8f2,
+
+#eef0f5
+
+);
+overflow:hidden;
+
+}
+
+.leftSidebar{
+
+    width:280px;
+
+    transition:.3s ease;
+
+    padding:20px;
+
+    overflow:hidden;
+
+    display:flex;
+
+    flex-direction:column;
+
+    background:rgba(255,255,255,.25);
+
+    backdrop-filter:blur(25px);
+
+    border-right:1px solid rgba(255,255,255,.45);
+
+}
+
+.leftSidebar.collapsed{
+
+    width:72px;
+
+    padding:16px 10px;
+
+}
+
+.centerPanel{
+
+flex:1;
+
+display:flex;
+
+flex-direction:column;
+
+overflow:hidden;
+
+grid-column:2;
+
+grid-row:1;
+
+gap:18px;
+
+}
+
+.centerPanel .viewerArea{
+
+order:1;
+
+flex: 1;
+
+}
+
+.centerPanel .lectureProgress{
+
+order:2;
+
+}
+.centerPanel .lectureInputWrapper{
+
+    order:3;
+
+}
+
+.viewerArea{
+
+flex:1;
+
+display:flex;
+
+overflow:hidden;
+
+gap:24px;
+
+padding : 22px;
+
+}
+
+.rightSidebar{
+
+width:420px;
+
+display:flex;
+
+flex-direction:column;
+
+overflow:hidden;
+
+padding:20px;
+
+}
+
+

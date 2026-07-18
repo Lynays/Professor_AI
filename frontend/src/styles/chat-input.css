@@ -1,0 +1,187 @@
+/* ==========================
+        Chat Input
+========================== */
+.chatInputContainer{
+
+
+    display:flex;
+
+    align-items:flex-end;
+
+    gap:12px;
+
+
+    padding:
+
+    18px 22px;
+
+
+    background:
+
+    rgba(255,255,255,.35);
+
+
+    backdrop-filter:
+
+    blur(25px);
+
+
+    border-top:
+
+    1px solid rgba(255,255,255,.45);
+
+
+}
+
+/* textarea */
+.promptInput{
+
+
+    flex:1;
+
+
+    resize:none;
+
+
+    min-height:52px;
+
+    max-height:160px;
+
+
+    padding:
+
+    15px 20px;
+
+
+    padding-right:60px;
+
+
+    border-radius:
+
+    24px;
+
+
+    border:
+
+    1px solid rgba(255,255,255,.7);
+
+
+    outline:none;
+
+
+    background:
+
+    rgba(255,255,255,.55);
+
+
+    backdrop-filter:
+
+    blur(15px);
+
+
+    color:#333;
+
+
+    font-size:15px;
+
+
+    line-height:1.5;
+
+
+    box-shadow:
+
+    inset 0 1px 3px rgba(255,255,255,.8);
+
+
+    transition:.25s;
+
+}
+
+.promptInput::placeholder{
+
+    color:#999;
+
+}
+
+.promptInput:focus{
+    background:
+
+    rgba(255,255,255,.8);
+
+
+    border-color:
+
+    rgba(240,170,220,.8);
+
+
+    box-shadow:
+
+    0 0 0 4px rgba(240,170,220,.18);
+
+}
+/* send button */
+.sendButton{
+
+    width:52px;
+
+    height:52px;
+
+    border-radius:50%;
+
+    border:none;
+
+    cursor:pointer;
+
+    font-size:24px;
+
+    color:white;
+
+    background:
+
+    linear-gradient(
+
+        135deg,
+
+        #e8a8d8,
+
+        #aaa8ff
+
+    );
+
+    box-shadow:
+
+    0 8px 20px rgba(200,140,220,.35);
+
+    transition:.25s;
+}
+
+.sendButton:hover{
+
+
+    transform:
+
+    translateY(-3px);
+
+
+    box-shadow:
+
+
+    0 12px 30px rgba(200,140,220,.45);
+
+
+}
+
+.sendButton:active{
+
+
+    transform:
+
+    scale(.92);
+
+
+}
+/*==================*/
+/*    markdown     */
+/*                 */
+/*=================*/
+

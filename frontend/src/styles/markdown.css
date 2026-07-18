@@ -1,0 +1,339 @@
+.markdownContainer{
+
+flex:1;
+
+min-width : 0;
+
+display:flex;
+
+flex-direction:column;
+
+height:100%;
+
+}
+
+.markdownToolbar{
+
+    height:70px;
+
+
+    display:flex;
+
+    justify-content:space-between;
+
+    align-items:center;
+
+
+    padding:0 24px 0 3px;
+
+    padding-right:10px;
+
+
+    border-bottom:
+
+    1px solid rgba(255,255,255,.12);
+
+
+    margin-bottom:18px;
+
+}
+
+.toolbarTitle{
+
+    font-family:
+
+    "Cormorant Garamond",
+    "Playfair Display",
+    serif;
+
+
+    font-size:24px;
+
+
+    font-weight:600;
+
+
+    letter-spacing:.4px;
+
+
+    color:#3d3440;
+
+        padding:
+
+    8px 22px;
+
+
+    border-radius:18px;
+
+
+    background:
+
+    rgba(255,255,255,.35);
+
+
+    backdrop-filter:
+
+    blur(15px);
+
+
+    border:
+
+    1px solid rgba(255,255,255,.55);
+
+
+    box-shadow:
+
+    0 8px 25px rgba(0,0,0,.05);
+
+}
+
+.toolbarRight{
+
+opacity:.6;
+
+font-size:14px;
+
+}
+
+.toolbarTitleWrapper{
+
+    display:flex;
+
+    align-items:center;
+
+    flex-direction:column;
+
+    gap:2px;
+
+}
+
+
+.toolbarSubtitle{
+
+    font-size:13px;
+
+    color:#8d7f8c;
+
+    letter-spacing:.3px;
+
+}
+
+.markdownContent{
+
+    flex:1;
+
+    overflow:auto;
+
+    line-height:1.9;
+
+    padding:
+
+    7px 16px 17px 20px;
+
+    padding-left:28px;
+
+}
+
+.markdownBody pre{
+
+    margin:20px 0;
+
+    padding:18px;
+
+    border-radius:18px;
+
+    background:#f8f7fb;
+
+    border:1px solid rgba(220,220,230,.9);
+
+    overflow-x:auto;
+
+}
+
+.markdownBody pre code{
+
+    background:none;
+
+    color:#2d3748;
+
+    font-family:
+
+        "JetBrains Mono",
+        "Fira Code",
+        Consolas,
+        monospace;
+
+    font-size:14px;
+
+    line-height:1.7;
+
+}
+
+.markdownContent code{
+
+    padding:2px 6px;
+
+    border-radius:6px;
+
+    background:rgba(255,180,210,.18);
+
+    color:#d63384;
+
+    font-family:
+
+        "JetBrains Mono",
+        Consolas,
+        monospace;
+
+}
+
+.markdownBody pre code{
+
+    padding:0;
+
+    border-radius:0;
+
+    background:none;
+
+}
+
+
+.markdownHeading{
+
+    cursor:pointer;
+
+    transition:.25s;
+
+    border-radius:12px;
+
+    color:#3b3b46;
+
+    font-weight:700;
+
+    position:relative;
+
+}
+
+.markdownHeading:hover{
+
+    background:rgba(240,170,220,.12);
+
+    padding-left:10px;
+
+}
+
+.markdownHeading:active{
+
+    transform:scale(.99);
+
+}
+
+.heading1{
+
+    font-size:34px;
+
+    margin:42px 0 22px;
+
+    color:#2d3142;
+
+}
+
+.heading2{
+
+    font-size:28px;
+
+    margin:34px 0 18px;
+
+    color:#374151;
+
+}
+
+.heading3{
+
+    font-size:22px;
+
+    margin:28px 0 14px;
+
+    color:#4b5563;
+
+}
+
+.activeHeading{
+
+    background:rgba(240,170,220,.18);
+
+    padding-left:12px;
+
+    border-left:4px solid #f29ec9;
+
+    color:#d94690;
+
+}
+
+.markdownContent h1{
+
+
+    font-family:
+
+    "Cormorant Garamond",
+    serif;
+
+
+    font-size:32px;
+
+
+    font-weight:500;
+
+
+    letter-spacing:1px;
+
+
+    color:#332c38;
+
+
+    margin-bottom:20px;
+
+    background:
+
+    linear-gradient(
+        135deg,
+        #667eea,
+        #764ba2
+    );
+
+    -webkit-background-clip:text;
+
+    -webkit-text-fill-color:transparent;
+
+    color:transparent;
+
+    transition:.3s ease;
+
+
+}
+
+.markdownContent h1:hover{
+
+    background:
+
+    linear-gradient(
+        135deg,
+        #ff9fc4,
+        #c084fc
+    );
+
+    -webkit-background-clip:text;
+
+    -webkit-text-fill-color:transparent;
+
+}
+
+.markdownContent p{
+
+    font-size:17px;
+
+    color:#716875;
+
+    line-height:2;
+
+}
