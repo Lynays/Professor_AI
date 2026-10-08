@@ -1,12 +1,7 @@
-"""Assessment phases run independently across the student's submission boundary."""
-from backend.crews.interaction_crew import InteractionCrew
+"""Compatibility adapter for practice Skills."""
+from backend.runtime.agent_manager import AgentManager
 
 
 class PracticeCrew:
-    @staticmethod
-    def generate():
-        return InteractionCrew.generate()
-
-    @staticmethod
-    def evaluate():
-        return InteractionCrew.evaluate()
+    generate = staticmethod(AgentManager.practice)
+    evaluate = staticmethod(AgentManager.evaluate)

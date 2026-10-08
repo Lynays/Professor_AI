@@ -2,7 +2,7 @@ import json
 from fastapi import HTTPException
 from backend.core.model_manager import ModelManager
 from backend.core.structured_output import parse_output
-from backend.crews.crew_manager import CrewManager
+from backend.runtime.agent_manager import AgentManager
 from backend.database.models import Lecture, Practice, PracticeQuestion
 from backend.models.ai_models import GeneratedPractice, Evaluation
 from backend.services.content_service import read_markdown
@@ -16,7 +16,7 @@ class PracticeService:
             raise HTTPException(404, "课程不存在")
         markdown = read_markdown(lecture)
         ModelManager.configure_saved(db)
-        output = parse_output(CrewManager.practice().kickoff(
+        output = parse_output(AgentManager.practice().kickoff(
             inputs={"lecture_markdown": markdown}), GeneratedPractice)
         practice = Practice(lecture_id=lecture_id)
         db.add(practice)
@@ -56,7 +56,7 @@ class PracticeService:
                          "reference_answer": q.reference_answer, "answer": answers[q.id]}
                         for q in questions]
             ModelManager.configure_saved(db)
-            output = parse_output(CrewManager.evaluate().kickoff(inputs={
+            output = parse_output(AgentManager.evaluate().kickoff(inputs={
                 "student_answers": json.dumps(evidence, ensure_ascii=False)}), Evaluation)
             grades = {g.question_id: g for g in output.questions}
             if len(grades) != len(output.questions) or set(grades) != set(ids):

@@ -1,0 +1,91 @@
+"""Stable progress phases with conditional model calls and durable typed results."""
+from crewai.flow.flow import Flow, start, listen
+from pydantic import PrivateAttr
+from backend.runtime.agent_runtime import AgentRuntime
+from backend.workflows.models import (
+    LectureState, TeachingRequest, MaterialAnalysis, Dependencies, TeachingOutline, OutlineReview,
+)
+
+
+class LectureFlow(Flow[LectureState]):
+    # CrewAI 1.14.7 auto-creates embedding memory unless explicitly opted out.
+    # Teaching context/checkpoints are owned by this application, as in the old Crew(memory=False).
+    _skip_auto_memory: bool = PrivateAttr(default=True)
+    _runner: object = PrivateAttr(default=None)
+    _task_callback: object = PrivateAttr(default=None)
+    _checkpoint: object = PrivateAttr(default=None)
+    _restored: dict = PrivateAttr(default_factory=dict)
+
+    @classmethod
+    def build(cls, task_callback=None, runner=None):
+        flow = cls(tracing=False, suppress_flow_events=True)
+        flow._runner = runner or AgentRuntime()
+        flow._task_callback = task_callback
+        return flow
+
+    def restore(self, state=None, checkpoint=None):
+        self._restored = LectureState.model_validate(state).model_dump() if state else {}
+        self._checkpoint = checkpoint
+        return self
+
+    def kickoff(self, inputs=None, **kwargs):
+        return super().kickoff(inputs={**(inputs or {}), **self._restored}, **kwargs)
+
+    async def _execute(self, field, skill_name, schema, context):
+        if field in self.state.completed:
+            return getattr(self.state, field)
+        value = await self._runner.arun(skill_name, self.state.model_dump(), context=context, schema=schema)
+        if schema:
+            from backend.core.structured_output import parse_output
+            value = parse_output(value, schema)
+        elif not isinstance(value, str) or not value.strip():
+            raise ValueError("Empty lecture output")
+        return self._complete(field, value)
+
+    def _complete(self, field, value):
+        setattr(self.state, field, value)
+        self.state.completed.append(field)
+        if self._checkpoint:
+            self._checkpoint(self.state.model_dump(mode="json"))
+        if self._task_callback:
+            self._task_callback(value)
+        return value
+
+    @start()
+    async def understand_request(self):
+        return await self._execute("request", "understand-request", TeachingRequest, {})
+
+    @listen(understand_request)
+    async def analyze_material(self):
+        if "material" not in self.state.completed and not self.state.pdf_path:
+            return self._complete("material", MaterialAnalysis())
+        return await self._execute("material", "analyze-material", MaterialAnalysis, {})
+
+    @listen(analyze_material)
+    async def analyze_dependencies(self):
+        return await self._execute("dependencies", "analyze-dependencies", Dependencies,
+                                   {"request": self.state.request, "material": self.state.material})
+
+    @listen(analyze_dependencies)
+    async def build_outline(self):
+        return await self._execute("outline", "build-outline", TeachingOutline, {
+            "request": self.state.request, "material": self.state.material,
+            "dependencies": self.state.dependencies})
+
+    @listen(build_outline)
+    async def check_outline(self):
+        return await self._execute("review", "check-outline", OutlineReview,
+                                   {"outline": self.state.outline, "material": self.state.material})
+
+    @listen(check_outline)
+    async def repair_outline(self):
+        if "repaired_outline" not in self.state.completed and not self.state.review.repair_needed:
+            return self._complete("repaired_outline", self.state.outline.model_copy(deep=True))
+        return await self._execute("repaired_outline", "repair-outline", TeachingOutline,
+                                   {"outline": self.state.outline, "review": self.state.review})
+
+    @listen(repair_outline)
+    async def write_lecture(self):
+        return await self._execute("markdown", "write-lecture", None, {
+            "request": self.state.request, "outline": self.state.repaired_outline,
+            "material": self.state.material})

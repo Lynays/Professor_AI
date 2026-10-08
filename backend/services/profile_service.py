@@ -4,7 +4,7 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 from backend.core.model_manager import ModelManager
 from backend.core.structured_output import parse_output
-from backend.crews.crew_manager import CrewManager
+from backend.runtime.agent_manager import AgentManager
 from backend.database.db import SessionLocal
 from backend.database.models import StudentProfile, Profile, Lecture, ChatHistory, Practice, PracticeQuestion
 from backend.models.ai_models import LearningProfile
@@ -47,7 +47,7 @@ class ProfileService:
                                       "score": q.score, "knowledge_point": q.knowledge_point,
                                       "explanation": q.explanation} for q in questions]}
             ModelManager.configure_saved(db)
-            data = parse_output(CrewManager.profile().kickoff(inputs={
+            data = parse_output(AgentManager.profile().kickoff(inputs={
                 "evidence": json.dumps(evidence, ensure_ascii=False)}), LearningProfile)
             if profile is None:
                 profile = StudentProfile()

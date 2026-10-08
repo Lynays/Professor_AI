@@ -12,15 +12,13 @@ from backend.api.practice import router as practice_router
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     from backend.database.init_db import init_database
-    from backend.database.db import SessionLocal
-    from backend.database.models import GenerationTask, Lecture, Practice
+    from backend.services.lecture_service import LectureService
     init_database()
-    with SessionLocal() as db:
-        db.query(GenerationTask).filter(GenerationTask.status.in_(["queued", "running"])).update({"status": "failed", "error": "服务重启，任务已中断"})
-        db.query(Lecture).filter_by(status="generating").update({"status": "failed", "error": "服务重启，任务已中断"})
-        db.query(Practice).filter_by(status="grading").update({"status": "generated"})
-        db.commit()
-    yield
+    await LectureService.recover()
+    try:
+        yield
+    finally:
+        await LectureService.drain()
 
 app = FastAPI(
     title="ProfessorAI",

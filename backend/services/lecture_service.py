@@ -1,25 +1,40 @@
+"""Durable lecture admission, execution, recovery and business-data delivery."""
 import asyncio
 import threading
 import uuid
 from pathlib import Path
+
 from fastapi import HTTPException
+
 from backend.config import settings
-from backend.crews.crew_manager import CrewManager
+from backend.runtime.agent_manager import AgentManager
+from backend.runtime.task_store import TaskStore
 from backend.core.model_manager import ModelManager
 from backend.core.progress_store import ProgressStore
 from backend.database.db import SessionLocal
-from backend.database.models import Lecture, GenerationTask
+from backend.database.models import Lecture, GenerationTask, Practice
 from backend.services.markdown_service import MarkdownService
-from backend.services.content_service import pdf_url
+from backend.services.content_service import pdf_url, read_markdown
 from backend.services.profile_service import ProfileService
+from backend.workflows.models import STEP_LABELS, LectureState
 
-STEP_LABELS = ["理解学习需求", "分析教材内容（无 PDF 时跳过教材）", "分析知识点依赖",
-               "构建课程大纲", "检查大纲质量", "修订课程大纲", "生成讲义"]
 _slots = threading.BoundedSemaphore(settings.MAX_GENERATION_CONCURRENCY)
 _background = set()
 
 
 class LectureService:
+    @staticmethod
+    def _launch(task_id, acquired=False):
+        async def execute():
+            if not acquired:
+                # Recovery backlog waits for a slot; new requests retain the existing 429 rule.
+                while not _slots.acquire(blocking=False):
+                    await asyncio.sleep(0.1)
+            await asyncio.to_thread(LectureService._run_sync, task_id)
+        task = asyncio.create_task(execute())
+        _background.add(task)
+        task.add_done_callback(_background.discard)
+
     @classmethod
     async def generate_stream(cls, prompt, pdf_file=None, api_key="", model="", use_local_model=False):
         if not prompt.strip() or not model.strip():
@@ -28,8 +43,9 @@ class LectureService:
             raise HTTPException(422, "云端模型需要 API Key")
         if not _slots.acquire(blocking=False):
             raise HTTPException(429, "课程生成任务已满，请稍后重试")
+        pdf_path, journal, task_id = None, None, str(uuid.uuid4())
         try:
-            pdf_name, pdf_bytes = None, None
+            pdf_name = None
             if pdf_file:
                 pdf_name = Path(pdf_file.filename or "material.pdf").name
                 pdf_bytes = await pdf_file.read(settings.MAX_UPLOAD_BYTES + 1)
@@ -37,56 +53,96 @@ class LectureService:
                     raise HTTPException(413, "PDF 超过上传大小限制")
                 if not pdf_name.lower().endswith(".pdf") or not pdf_bytes.startswith(b"%PDF-"):
                     raise HTTPException(422, "请上传有效 PDF 文件")
-            task_id = str(uuid.uuid4())
-            with SessionLocal() as db:
-                db.add(GenerationTask(id=task_id, status="queued"))
-                db.commit()
-            ProgressStore.create(task_id)
-            task = asyncio.create_task(asyncio.to_thread(cls._run_sync, task_id, prompt,
-                                                        pdf_bytes, pdf_name, api_key, model, use_local_model))
-            _background.add(task)
-            task.add_done_callback(_background.discard)
-            return task_id
-        except Exception:
-            _slots.release()
-            raise
-
-    @classmethod
-    def _run_sync(cls, task_id, prompt, pdf_bytes, pdf_name, api_key, model, use_local_model):
-        db = SessionLocal()
-        lecture_id = None
-        md_path = None
-        completed = False
-        pdf_path = None
-        try:
-            pdf_path, pdf_content = None, "未提供 PDF，请围绕学生需求设计课程，不要虚构教材。"
-            if pdf_bytes is not None:
-                import pymupdf
-                try:
-                    with pymupdf.open(stream=pdf_bytes, filetype="pdf") as document:
-                        if document.needs_pass:
-                            raise ValueError("PDF requires a password")
-                        texts = [page.get_text() for page in document]
-                        pdf_content = "\n".join(f"[Page {i + 1}]\n{text}" for i, text in enumerate(texts))
-                        if not any(text.strip() for text in texts):
-                            raise ValueError("No extractable text")
-                        if len(pdf_content) > settings.MAX_PDF_TEXT_CHARS:
-                            raise ValueError("PDF text exceeds context limit")
-                except Exception as exc:
-                    raise HTTPException(422, "PDF 无法解析、需要密码或文本超过限制") from exc
                 settings.UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
                 pdf_path = settings.UPLOAD_DIR / f"{uuid.uuid4()}_{pdf_name}"
                 pdf_path.write_bytes(pdf_bytes)
-            lecture = Lecture(title=prompt[:40].strip(), prompt=prompt, status="generating",
-                              pdf_path=str(pdf_path) if pdf_path else None, markdown_path="")
-            db.add(lecture)
-            db.flush()
-            lecture_id = lecture.id
+            journal = TaskStore.for_sessions(SessionLocal)
+            with SessionLocal() as db:
+                # Inputs and uploaded bytes are durable before the task ID is returned.
+                payload = {"prompt": prompt, "pdf_path": str(pdf_path) if pdf_path else "",
+                           "pdf_name": pdf_name, "model": model, "local": use_local_model,
+                           "student_profile": ProfileService.get_context(db)}
+                journal.create(task_id, payload, api_key)
+                db.add(GenerationTask(id=task_id, status="queued"))
+                db.commit()
+            ProgressStore.create(task_id, journal=journal)
+            cls._launch(task_id, acquired=True)
+            return task_id
+        except BaseException:
+            if journal:
+                journal.delete(task_id)
+            if pdf_path:
+                pdf_path.unlink(missing_ok=True)
+            _slots.release()
+            raise
+
+    @staticmethod
+    def _extract_pdf(path):
+        if not path:
+            return "未提供 PDF，请围绕学生需求设计课程，不要虚构教材。"
+        import pymupdf
+        try:
+            with pymupdf.open(path) as document:
+                if document.needs_pass:
+                    raise ValueError("PDF requires a password")
+                texts = [page.get_text() for page in document]
+                content = "\n".join(f"[Page {i + 1}]\n{text}" for i, text in enumerate(texts))
+                if not any(text.strip() for text in texts) or len(content) > settings.MAX_PDF_TEXT_CHARS:
+                    raise ValueError("Missing or excessive PDF text")
+                return content
+        except Exception as exc:
+            raise HTTPException(422, "PDF 无法解析、需要密码或文本超过限制") from exc
+
+    @staticmethod
+    def _result(lecture, markdown, pdf_name):
+        return {"type": "result", "data": {
+            "success": True, "id": lecture.id, "title": lecture.title,
+            "markdown": markdown, "markdown_path": lecture.markdown_path,
+            "pdf_path": pdf_url(lecture), "pdf_name": pdf_name,
+            "created_at": str(lecture.created_at)}}
+
+    @classmethod
+    def _run_sync(cls, task_id):
+        db = SessionLocal()
+        journal, lecture_id, md_path, completed = None, None, None, False
+        terminal_recorded = False
+        try:
+            journal = TaskStore.for_sessions(SessionLocal)
+            saved = journal.get(task_id)
+            if saved is None:
+                raise ValueError("Task journal missing")
+            payload = saved["payload"]
             job = db.get(GenerationTask, task_id)
-            job.lecture_id, job.status = lecture_id, "running"
+            if job is None:
+                journal.delete(task_id)
+                return
+            lecture_id = job.lecture_id
+            lecture = db.get(Lecture, lecture_id) if lecture_id else None
+            if job.status == "completed" and lecture and lecture.status == "completed":
+                # A crash between the business commit and SSE commit must preserve section IDs.
+                ProgressStore.push(task_id, cls._result(lecture, read_markdown(lecture), payload["pdf_name"]))
+                terminal_recorded = True
+                return
+            if job.status == "failed":
+                ProgressStore.push(task_id, {"type": "error", "message": job.error or "课程生成失败，请重试"})
+                terminal_recorded = True
+                return
+            state = LectureState.model_validate(saved["state"]) if saved["state"] else None
+            if "pdf_content" not in payload:
+                payload["pdf_content"] = cls._extract_pdf(payload["pdf_path"])
+                journal.update_payload(task_id, payload)
+            if lecture is None:
+                lecture = Lecture(title=payload["prompt"][:40].strip(), prompt=payload["prompt"],
+                                  status="generating", pdf_path=payload["pdf_path"] or None, markdown_path="")
+                db.add(lecture)
+                db.flush()
+                lecture_id = job.lecture_id = lecture.id
+            job.status, job.error = "running", None
+            lecture.status, lecture.error = "generating", None
             db.commit()
-            ModelManager.configure(api_key, model, use_local_model)
-            count = 0
+            count = len(state.completed) if state else 0
+            credential = journal.credential(task_id) if count < len(STEP_LABELS) else ""
+            ModelManager.configure(credential, payload["model"], payload["local"])
             def on_task_complete(output):
                 nonlocal count
                 if count < len(STEP_LABELS):
@@ -94,9 +150,12 @@ class LectureService:
                                                 "total": len(STEP_LABELS), "label": STEP_LABELS[count]})
                 count += 1
             ProgressStore.push(task_id, {"type": "init", "steps": STEP_LABELS})
-            result = CrewManager.lecture(task_callback=on_task_complete).kickoff(inputs={
-                "user_request": prompt, "pdf_path": str(pdf_path) if pdf_path else "",
-                "pdf_content": pdf_content, "student_profile": ProfileService.get_context(db)})
+            workflow = AgentManager.lecture(task_callback=on_task_complete)
+            if hasattr(workflow, "restore"):
+                workflow.restore(saved["state"], checkpoint=lambda snapshot: journal.checkpoint(task_id, snapshot, STEP_LABELS))
+            result = workflow.kickoff(inputs={
+                "user_request": payload["prompt"], "pdf_path": payload["pdf_path"],
+                "pdf_content": payload["pdf_content"], "student_profile": payload["student_profile"]})
             markdown = str(result).strip()
             if not markdown:
                 raise ValueError("Empty lecture")
@@ -104,32 +163,82 @@ class LectureService:
             MarkdownService.save_markdown(md_path, markdown)
             lecture.markdown_path = str(md_path)
             MarkdownService.save_sections(db, lecture_id, markdown)
-            lecture.status = "completed"
-            job.status = "completed"
+            lecture.status, job.status = "completed", "completed"
             db.commit()
             completed = True
-            ProgressStore.push(task_id, {"type": "result", "data": {
-                "success": True, "id": lecture.id, "title": lecture.title,
-                "markdown": markdown, "markdown_path": lecture.markdown_path,
-                "pdf_path": pdf_url(lecture), "pdf_name": pdf_name,
-                "created_at": str(lecture.created_at)}})
-            # No mastery update here: lecture generation is not learning evidence.
+            ProgressStore.push(task_id, cls._result(lecture, markdown, payload["pdf_name"]))
+            terminal_recorded = True
+            # Generating a lecture remains insufficient evidence of mastery.
         except Exception as exc:
             db.rollback()
             if md_path and not completed:
                 md_path.unlink(missing_ok=True)
             message = exc.detail if isinstance(exc, HTTPException) else "课程生成失败，请检查模型配置并重试"
             job = db.get(GenerationTask, task_id)
+            # Do not turn a committed course into a failure if event publication failed.
+            if job and job.status == "completed":
+                return
             if job:
                 job.status, job.error = "failed", message
             lecture = db.get(Lecture, lecture_id) if lecture_id else None
             if lecture:
                 lecture.status, lecture.error = "failed", message
-            elif pdf_path:
-                pdf_path.unlink(missing_ok=True)
+            elif journal:
+                saved = journal.get(task_id)
+                if saved and saved["payload"]["pdf_path"]:
+                    Path(saved["payload"]["pdf_path"]).unlink(missing_ok=True)
             db.commit()
             ProgressStore.push(task_id, {"type": "error", "message": message})
+            terminal_recorded = True
         finally:
-            ProgressStore.push_done(task_id)
-            db.close()
-            _slots.release()
+            # Interrupted execution/publication leaves an unfinished journal for recovery.
+            try:
+                if terminal_recorded:
+                    ProgressStore.push_done(task_id)
+            finally:
+                ModelManager.reset()
+                db.close()
+                _slots.release()
+
+    @classmethod
+    async def recover(cls):
+        journal = TaskStore.for_sessions(SessionLocal)
+        journal.prune()
+        resumable = []
+        with SessionLocal() as db:
+            tasks = db.query(GenerationTask).filter(GenerationTask.status.in_(["queued", "running"])).all()
+            for job in tasks:
+                saved = journal.get(job.id)
+                lecture = db.get(Lecture, job.lecture_id) if job.lecture_id else None
+                if saved and not saved["done"]:
+                    # Validation and credential loading happen inside the isolated worker.
+                    resumable.append(job.id)
+                else:
+                    job.status, job.error = "failed", "服务重启，任务已中断"
+                    if lecture:
+                        lecture.status, lecture.error = "failed", job.error
+            # Legacy orphan courses have no task/checkpoint to recover.
+            active_lectures = {job.lecture_id for job in tasks if job.id in resumable}
+            for lecture in db.query(Lecture).filter_by(status="generating"):
+                if lecture.id not in active_lectures:
+                    lecture.status, lecture.error = "failed", "服务重启，任务已中断"
+            db.query(Practice).filter_by(status="grading").update({"status": "generated"})
+            db.commit()
+            # Reconcile a completed DB transaction whose terminal event was interrupted.
+            for task_id in journal.unfinished_ids():
+                if task_id in resumable:
+                    continue
+                job = db.get(GenerationTask, task_id)
+                if job is None:
+                    journal.delete(task_id)
+                elif job.status in ("completed", "failed"):
+                    resumable.append(task_id)
+        for task_id in resumable:
+            ProgressStore.create(task_id, journal=journal)
+            cls._launch(task_id)
+
+    @staticmethod
+    async def drain():
+        # Graceful shutdown waits for admitted work. Forced exit relies on checkpoints.
+        if _background:
+            await asyncio.gather(*list(_background), return_exceptions=True)

@@ -12,3 +12,5 @@ PyMuPDF==1.28.2
 markdown-it-py==4.2.0
 httpx==0.28.1
 pytest==9.1.1
+cryptography==48.0.1
+PyYAML==6.0.3

@@ -1,6 +1,6 @@
 fastapi
 uvicorn
-crewai
+crewai==1.14.7
 sqlalchemy
 pydantic
 pydantic-settings
@@ -10,3 +10,5 @@ loguru
 PyMuPDF
 markdown-it-py>=3,<5
 httpx
+cryptography>=43,<49
+PyYAML>=6,<7

@@ -5,6 +5,7 @@ __pycache__/
 *.py[cod]
 backend/storage/
 backend/database/*.db
+backend/database/*.workflow/
 uploads/
 outputs/
 logs/

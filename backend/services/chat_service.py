@@ -1,7 +1,7 @@
 import json
 from fastapi import HTTPException
 from backend.database.models import Lecture, LectureSection, ChatHistory
-from backend.crews.crew_manager import CrewManager
+from backend.runtime.agent_manager import AgentManager
 from backend.core.model_manager import ModelManager
 from backend.services.content_service import read_markdown
 
@@ -31,7 +31,7 @@ class ChatService:
             content, title = "\n".join(selected), section.title
         history = db.query(ChatHistory).filter_by(lecture_id=lecture_id).order_by(ChatHistory.id.desc()).limit(10).all()
         ModelManager.configure_saved(db)
-        result = CrewManager.qa().kickoff(inputs={
+        result = AgentManager.qa().kickoff(inputs={
             "lecture_content": content, "section_title": title, "question": question,
             "chat_history": json.dumps([{"question": h.question, "answer": h.answer}
                                         for h in reversed(history)], ensure_ascii=False)})

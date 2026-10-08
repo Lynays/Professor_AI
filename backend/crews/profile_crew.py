@@ -1,33 +1,6 @@
-from crewai import Crew
-from crewai import Process
-
-from backend.agents.student_modeler import StudentModelerAgent
-from backend.tasks.student_profile_task import StudentProfileTask
+"""Compatibility adapter for the evidence-based profile Skill."""
+from backend.runtime.agent_manager import AgentManager
 
 
 class ProfileCrew:
-
-    @staticmethod
-    def build():
-
-        agent = StudentModelerAgent.build()
-
-        task = StudentProfileTask.build(agent)
-
-        return Crew(
-
-            agents=[
-                agent
-            ],
-
-            tasks=[
-                task
-            ],
-
-            process=Process.sequential,
-
-            memory=False,
-
-            verbose=False
-
-        )
+    build = staticmethod(AgentManager.profile)

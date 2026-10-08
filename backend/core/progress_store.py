@@ -9,26 +9,32 @@ class ProgressStore:
     _lock = threading.Lock()
 
     @classmethod
-    def create(cls, task_id):
+    def create(cls, task_id, journal=None):
         with cls._lock:
             now = time.monotonic()
             cls._tasks = {key: value for key, value in cls._tasks.items()
                           if not value["done"] or now - value["updated"] < settings.TASK_TTL_SECONDS}
-            cls._tasks[task_id] = {"events": [], "done": False, "updated": now}
+            cls._tasks[task_id] = {"events": [], "done": False, "updated": now, "journal": journal}
 
     @classmethod
     def push(cls, task_id, event):
         with cls._lock:
             task = cls._tasks.get(task_id)
             if task:
-                task["events"].append(event)
-                task["events"] = task["events"][-100:]
+                if task.get("journal"):
+                    task["journal"].push(task_id, event)
+                else:
+                    task["events"].append(event)
+                    task["events"] = task["events"][-100:]
                 task["updated"] = time.monotonic()
 
     @classmethod
     def push_done(cls, task_id):
         with cls._lock:
             if task_id in cls._tasks:
+                journal = cls._tasks[task_id].get("journal")
+                if journal:
+                    journal.finish(task_id)
                 cls._tasks[task_id]["done"] = True
                 cls._tasks[task_id]["updated"] = time.monotonic()
 
@@ -36,9 +42,12 @@ class ProgressStore:
     def read(cls, task_id, cursor=0):
         with cls._lock:
             task = cls._tasks.get(task_id)
+            if task and task.get("journal"):
+                return task["journal"].progress(task_id, cursor)
             if task and task["done"] and time.monotonic() - task["updated"] >= settings.TASK_TTL_SECONDS:
                 cls._tasks.pop(task_id)
                 task = None
             if not task:
-                return None
+                from backend.runtime.task_store import TaskStore
+                return TaskStore.for_sessions().progress(task_id, cursor)
             return list(task["events"][cursor:]), len(task["events"]), task["done"]
