@@ -87,6 +87,7 @@ html[data-theme="scholar"] {
   --shadow: 0 8px 32px rgba(66, 61, 44, 0.055), 0 1px 3px rgba(66, 61, 44, 0.025);
   --paper: #fdfbf6;
   --paper-line: rgba(144, 124, 82, 0.18);
+  --wood-grain: url("../assets/wood-grain.svg");
   --reading-font: "Songti SC", "STSong", "Noto Serif CJK SC", "Source Han Serif SC", "SimSun", Georgia, serif;
   color-scheme: light;
 }
@@ -98,9 +99,9 @@ html[data-theme="scholar"] body {
 }
 html[data-theme="scholar"] .homeContainer {
   background:
-    radial-gradient(ellipse at 25% 10%, #fcf9ee 0%, transparent 52%),
-    radial-gradient(ellipse at 90% 85%, #dce5d9 0%, transparent 48%),
-    #efeee6;
+    radial-gradient(ellipse at 25% 10%, rgba(252, 249, 238, 0.88), transparent 65%),
+    linear-gradient(125deg, rgba(248, 241, 224, 0.45), rgba(222, 228, 212, 0.65)),
+    var(--wood-grain);
 }
 html[data-theme="scholar"] .homeCard {
   background: rgba(253, 251, 246, 0.88);
@@ -166,7 +167,9 @@ html[data-theme="scholar"] .themeSwitcher button[aria-pressed="true"] {
   box-shadow: 0 1px 4px rgba(65, 69, 47, 0.1);
 }
 html[data-theme="scholar"] .leftSidebar {
-  background: rgba(243, 245, 235, 0.62);
+  background:
+    linear-gradient(135deg, rgba(253, 248, 235, 0.50), rgba(245, 238, 220, 0.24)),
+    var(--wood-grain);
   border-color: rgba(255, 254, 247, 0.8);
 }
 html[data-theme="scholar"] .sidebarLogoText {
@@ -196,7 +199,9 @@ html[data-theme="scholar"] .markdownContainer {
   box-shadow: var(--shadow);
 }
 html[data-theme="scholar"] .markdownToolbar {
-  background: rgba(249, 248, 240, 0.85);
+  background:
+    linear-gradient(rgba(253, 249, 239, 0.73), rgba(253, 249, 239, 0.73)),
+    var(--wood-grain);
   border-bottom-color: var(--paper-line);
 }
 html[data-theme="scholar"] :is(.toolbarTitle, .pageHeading h1, .emptyState h2, .practiceSummary h2, .chatTitle, .cardHeading h2) {
@@ -284,7 +289,9 @@ html[data-theme="scholar"] :is(.smallIcon, .emptyIcon, .pageIcon) {
   border-color: rgba(255, 254, 244, 0.9);
 }
 html[data-theme="scholar"] .lectureInputCard {
-  background: rgba(249, 249, 241, 0.86);
+  background:
+    linear-gradient(rgba(253, 249, 239, 0.68), rgba(253, 249, 239, 0.68)),
+    var(--wood-grain);
   border-color: rgba(255, 255, 247, 0.9);
   box-shadow: 0 4px 20px rgba(72, 76, 51, 0.04);
 }
@@ -307,7 +314,9 @@ html[data-theme="scholar"] .chatContainer {
   border-color: rgba(255, 254, 247, 0.9);
 }
 html[data-theme="scholar"] .chatHeader {
-  background: rgba(245, 247, 234, 0.62);
+  background:
+    linear-gradient(rgba(251, 248, 236, 0.70), rgba(251, 248, 236, 0.70)),
+    var(--wood-grain);
 }
 html[data-theme="scholar"] .aiBubble {
   color: #3f4b3d;
@@ -320,7 +329,9 @@ html[data-theme="scholar"] .userBubble {
   border: 1px solid rgba(117, 144, 98, 0.15);
 }
 html[data-theme="scholar"] .chatComposer {
-  background: rgba(247, 248, 237, 0.58);
+  background:
+    linear-gradient(rgba(251, 248, 236, 0.78), rgba(251, 248, 236, 0.78)),
+    var(--wood-grain);
 }
 html[data-theme="scholar"] .scopeRow .iconButton {
   background: #e4ead9;
@@ -334,7 +345,9 @@ html[data-theme="scholar"] .pdfContainer {
   border-color: rgba(255, 254, 247, 0.9);
 }
 html[data-theme="scholar"] .pdfToolbar {
-  background: rgba(252, 250, 244, 0.76);
+  background:
+    linear-gradient(rgba(253, 249, 239, 0.73), rgba(253, 249, 239, 0.73)),
+    var(--wood-grain);
 }
 html[data-theme="scholar"] .pdfFileName {
   color: var(--ink);

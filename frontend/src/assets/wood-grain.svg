@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="320" height="640" viewBox="0 0 320 640">
+  <defs>
+    <filter id="grain" x="-20%" y="-10%" width="140%" height="120%">
+      <feTurbulence type="fractalNoise" baseFrequency=".018 .004" numOctaves="2" seed="8" stitchTiles="stitch" result="noise"/>
+      <feDisplacementMap in="SourceGraphic" in2="noise" scale="13" xChannelSelector="R" yChannelSelector="G"/>
+    </filter>
+    <pattern id="fibers" width="320" height="640" patternUnits="userSpaceOnUse">
+      <rect width="320" height="640" fill="#e5d4b8"/>
+      <g fill="none" stroke="#9d774c" filter="url(#grain)">
+        <path opacity=".14" stroke-width="1.2" d="M9 0C-4 110 25 208 12 320S0 533 9 640M44 0C61 122 30 185 41 320S56 540 44 640M75 0C60 150 97 225 79 320S64 548 75 640M107 0C123 138 89 188 103 320S122 541 107 640M145 0C126 141 148 201 141 320S131 540 145 640M173 0C190 160 163 239 177 320S185 526 173 640M212 0C201 103 230 206 214 320S199 540 212 640M243 0C262 149 230 198 239 320S253 518 243 640M278 0C261 140 301 216 283 320S265 541 278 640M309 0C322 111 297 211 306 320S321 536 309 640"/>
+        <path opacity=".08" stroke-width=".7" d="M22 0C10 109 39 206 24 320S13 533 22 640M30 0C46 143 18 205 28 320S43 540 30 640M59 0C74 113 50 217 61 320S68 540 59 640M88 0C77 146 110 223 91 320S78 548 88 640M123 0C138 139 111 203 121 320S134 541 123 640M158 0C145 141 169 228 160 320S149 540 158 640M191 0C207 160 184 232 195 320S203 526 191 640M225 0C214 125 244 201 230 320S214 540 225 640M260 0C276 149 248 220 257 320S272 518 260 640M294 0C283 130 314 225 297 320S284 541 294 640"/>
+      </g>
+      <path fill="none" stroke="#fffaf0" stroke-opacity=".22" stroke-width="2" d="M53 0C69 155 42 235 55 320S65 526 53 640M151 0C139 149 160 232 154 320S142 555 151 640M250 0C267 130 238 198 246 320S264 528 250 640"/>
+    </pattern>
+  </defs>
+  <rect width="320" height="640" fill="url(#fibers)"/>
+</svg>
