@@ -1,3 +1,4 @@
+from backend.models.response_models import SettingsResponse
 from fastapi import APIRouter
 from fastapi import Depends
 
@@ -41,7 +42,7 @@ def save_settings(
     }
 
 
-@router.get("/settings")
+@router.get("/settings", response_model=SettingsResponse, response_model_exclude_none=True)
 
 def get_settings(
 

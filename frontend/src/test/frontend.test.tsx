@@ -1,0 +1,292 @@
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { MemoryRouter } from "react-router-dom";
+import Home from "../pages/Home";
+import LectureService from "../services/lectureService";
+import { fetchLectureDetail } from "../api/lecture";
+import type { LectureDetail } from "../api/lecture";
+import ProfilePage from "../pages/ProfilePage";
+import ChatInput from "../components/chat/ChatInput";
+import LectureInput from "../components/lecture/lectureInput";
+import ChatService from "../services/chatService";
+import SettingsService from "../services/settingsService";
+import { useChatStore } from "../store/chatStore";
+import { useLectureStore } from "../store/lectureStore";
+import { useSettingsStore } from "../store/settingsStore";
+import { usePracticeStore } from "../store/practiceStore";
+import { useProfileStore } from "../store/profileStore";
+import { useHistoryStore } from "../store/historyStore";
+import { askQuestion } from "../api/chat";
+import { generatePractice, submitPractice } from "../api/practice";
+import { getProfile, getLearningProfile } from "../api/profile";
+vi.mock("../api/lecture", () => ({
+  fetchLectureDetail: vi.fn(),
+  startLecture: vi.fn(),
+  subscribeLectureProgress: vi.fn(),
+}));
+vi.mock("../api/chat", () => ({ askQuestion: vi.fn() }));
+vi.mock("../api/practice", () => ({
+  generatePractice: vi.fn(),
+  submitPractice: vi.fn(),
+}));
+vi.mock("../api/profile", () => ({
+  getProfile: vi.fn(),
+  getLearningProfile: vi.fn(),
+  updateProfile: vi.fn(),
+}));
+vi.mock("../services/settingsService", () => ({
+  default: { load: vi.fn(), save: vi.fn() },
+}));
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (error: Error) => void;
+  const promise = new Promise<T>((yes, no) => {
+    resolve = yes;
+    reject = no;
+  });
+  return { promise, resolve, reject };
+}
+const practice = {
+  practice_id: 11,
+  questions: [
+    { id: 1, question: "问题", difficulty: "easy", knowledge_point: "概率" },
+  ],
+};
+beforeEach(() => {
+  vi.resetAllMocks();
+  useLectureStore.getState().clear();
+  useLectureStore.getState().setLecture(1, "课程 A", "正文");
+  useChatStore.getState().clear();
+  usePracticeStore.setState({ sessions: {} });
+  useHistoryStore.getState().clear();
+  useSettingsStore.getState().update({ apiKey: "", model: "", local: false });
+  useProfileStore.getState().clear();
+});
+describe("问答请求", () => {
+  it("失败保留问题且不把网络错误保存为 AI 回答", async () => {
+    vi.mocked(askQuestion).mockRejectedValue(new Error("连接失败"));
+    render(<ChatInput />);
+    fireEvent.change(screen.getByLabelText("课程问题"), {
+      target: { value: "如何理解先验？" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "发送问题" }));
+    await screen.findByRole("alert");
+    expect(
+      (screen.getByLabelText("课程问题") as HTMLTextAreaElement).value,
+    ).toBe("如何理解先验？");
+    expect(useChatStore.getState().messages).toEqual([]);
+  });
+  it("离开再回到同一课程不接收旧会话回复", async () => {
+    const pending = deferred<{ answer: string }>();
+    vi.mocked(askQuestion).mockReturnValue(pending.promise);
+    const request = ChatService.ask("旧问题");
+    useChatStore.getState().clear();
+    useLectureStore.getState().setLecture(2, "B", "B");
+    useLectureStore.getState().setLecture(1, "A", "A");
+    pending.resolve({ answer: "旧回答" });
+    await request;
+    expect(useChatStore.getState().messages).toEqual([]);
+  });
+  it("未完成课程不能发起问答", async () => {
+    useLectureStore.getState().setLecture(1, "失败", "", [], "failed");
+    await expect(ChatService.ask("问题")).rejects.toThrow("已完成");
+    expect(askQuestion).not.toHaveBeenCalled();
+  });
+});
+describe("练习会话", () => {
+  it("答案按课程保留，生成中的响应不覆盖另一课程", async () => {
+    vi.mocked(generatePractice).mockResolvedValueOnce(practice);
+    await usePracticeStore.getState().generate(1);
+    usePracticeStore.getState().answer(1, 1, "A 的答案");
+    const pending = deferred<typeof practice>();
+    vi.mocked(generatePractice).mockReturnValueOnce(pending.promise);
+    const request = usePracticeStore.getState().generate(2);
+    expect(usePracticeStore.getState().sessions[1].answers[1]).toBe("A 的答案");
+    pending.resolve({ ...practice, practice_id: 22 });
+    await request;
+    expect(usePracticeStore.getState().sessions[1].practice?.practice_id).toBe(
+      11,
+    );
+    expect(usePracticeStore.getState().sessions[2].practice?.practice_id).toBe(
+      22,
+    );
+  });
+  it("连续提交只批改一次，失败保留答案可重试", async () => {
+    vi.mocked(generatePractice).mockResolvedValue(practice);
+    await usePracticeStore.getState().generate(1);
+    usePracticeStore.getState().answer(1, 1, "答案");
+    const pending = deferred<never>();
+    vi.mocked(submitPractice).mockReturnValue(pending.promise);
+    const request = usePracticeStore.getState().submit(1);
+    await usePracticeStore.getState().submit(1);
+    expect(submitPractice).toHaveBeenCalledTimes(1);
+    pending.reject(new Error("网络异常"));
+    await request;
+    expect(usePracticeStore.getState().sessions[1].answers[1]).toBe("答案");
+    expect(usePracticeStore.getState().sessions[1].busy).toBe(null);
+  });
+});
+describe("设置", () => {
+  it("晚到的设置不覆盖用户输入", async () => {
+    const pending = deferred<{
+      apiKey: string;
+      model: string;
+      local: boolean;
+    }>();
+    vi.mocked(SettingsService.load).mockReturnValue(pending.promise);
+    render(
+      <MemoryRouter>
+        <Home />
+      </MemoryRouter>,
+    );
+    fireEvent.change(screen.getByLabelText("OpenRouter 模型名称"), {
+      target: { value: "my/model" },
+    });
+    await act(async () =>
+      pending.resolve({
+        apiKey: "server-key",
+        model: "old/model",
+        local: false,
+      }),
+    );
+    expect(useSettingsStore.getState().settings.model).toBe("my/model");
+  });
+  it("本地与云端模型草稿分别保留", async () => {
+    vi.mocked(SettingsService.load).mockResolvedValue(null);
+    render(
+      <MemoryRouter>
+        <Home />
+      </MemoryRouter>,
+    );
+    await waitFor(() => expect(screen.queryByRole("status")).toBe(null));
+    fireEvent.change(screen.getByLabelText("OpenRouter 模型名称"), {
+      target: { value: "my/cloud" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "本地 Ollama" }));
+    expect(
+      (screen.getByLabelText("Ollama 模型名称") as HTMLInputElement).value,
+    ).toBe("");
+    fireEvent.change(screen.getByLabelText("Ollama 模型名称"), {
+      target: { value: "llama3.2" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "云端模型" }));
+    expect(useSettingsStore.getState().settings.model).toBe("my/cloud");
+    fireEvent.click(screen.getByRole("button", { name: "本地 Ollama" }));
+    expect(useSettingsStore.getState().settings.model).toBe("llama3.2");
+  });
+});
+it("画像接口失败不阻塞手工偏好", async () => {
+  vi.mocked(getProfile).mockResolvedValue({
+    nickname: "同学",
+    major: "",
+    language: "中文",
+    difficulty: "",
+    learning_style: "",
+    strengths: "",
+    weaknesses: "",
+  });
+  vi.mocked(getLearningProfile).mockRejectedValue(new Error("画像不可用"));
+  render(
+    <MemoryRouter>
+      <ProfilePage />
+    </MemoryRouter>,
+  );
+  await screen.findByRole("alert");
+  expect((screen.getByLabelText("昵称") as HTMLInputElement).value).toBe(
+    "同学",
+  );
+  expect(
+    (screen.getByRole("button", { name: "保存学习偏好" }) as HTMLButtonElement)
+      .disabled,
+  ).toBe(false);
+});
+it("上传教材可移除并重新选择同一文件", () => {
+  render(
+    <MemoryRouter>
+      <LectureInput />
+    </MemoryRouter>,
+  );
+  const file = new File(["%PDF-test"], "教材.pdf", { type: "application/pdf" });
+  const input = screen.getByLabelText("选择 PDF 教材");
+  fireEvent.change(input, { target: { files: [file] } });
+  expect(screen.getByText("教材.pdf")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "移除教材" }));
+  expect(screen.queryByText("教材.pdf")).toBe(null);
+  fireEvent.change(input, { target: { files: [file] } });
+  expect(screen.getByText("教材.pdf")).toBeTruthy();
+});
+it("历史列表合并避免重复条目", () => {
+  const item = { id: 1, title: "A", createdAt: "2026-10-07" };
+  useHistoryStore.getState().addLecture(item);
+  useHistoryStore.getState().addLecture(item);
+  useHistoryStore.getState().setLectures([item]);
+  expect(useHistoryStore.getState().lectures).toHaveLength(1);
+});
+it("拒绝过大的教材但保留已有合法文件", () => {
+  render(
+    <MemoryRouter>
+      <LectureInput />
+    </MemoryRouter>,
+  );
+  const input = screen.getByLabelText("选择 PDF 教材");
+  fireEvent.change(input, {
+    target: { files: [new File(["%PDF"], "已有.pdf")] },
+  });
+  const oversized = new File(["%PDF"], "超大.pdf");
+  Object.defineProperty(oversized, "size", { value: 21 * 1024 * 1024 });
+  fireEvent.change(input, { target: { files: [oversized] } });
+  expect(screen.getByRole("alert").textContent).toContain("20MB");
+  expect(screen.getByText("已有.pdf")).toBeTruthy();
+});
+it("生成请求互斥，失败保留上一轮练习及答案", async () => {
+  vi.mocked(generatePractice).mockResolvedValueOnce(practice);
+  await usePracticeStore.getState().generate(1);
+  usePracticeStore.getState().answer(1, 1, "保留答案");
+  const pending = deferred<typeof practice>();
+  vi.mocked(generatePractice).mockReturnValue(pending.promise);
+  const request = usePracticeStore.getState().generate(1);
+  await usePracticeStore.getState().generate(1);
+  expect(generatePractice).toHaveBeenCalledTimes(2);
+  pending.reject(new Error("服务暂不可用"));
+  await request;
+  expect(usePracticeStore.getState().sessions[1].practice?.practice_id).toBe(
+    11,
+  );
+  expect(usePracticeStore.getState().sessions[1].answers[1]).toBe("保留答案");
+});
+
+it("较早课程请求完成时不能覆盖新课程或关闭新课程加载状态", async () => {
+  const older = deferred<LectureDetail>();
+  const newer = deferred<LectureDetail>();
+  vi.mocked(fetchLectureDetail)
+    .mockReturnValueOnce(older.promise)
+    .mockReturnValueOnce(newer.promise);
+  const first = LectureService.load(1);
+  const second = LectureService.load(2);
+  const detail: LectureDetail = {
+    id: 1,
+    title: "A",
+    markdown: "A",
+    sections: [],
+    chats: [],
+    status: "completed",
+    error: null,
+    pdf_path: null,
+    pdf_name: null,
+    created_at: "2026-10-07",
+  };
+  older.resolve(detail);
+  await first;
+  expect(useLectureStore.getState().id).toBe(0);
+  expect(useLectureStore.getState().detailLoading).toBe(true);
+  newer.resolve({ ...detail, id: 2, title: "B" });
+  await second;
+  expect(useLectureStore.getState().id).toBe(2);
+  expect(useLectureStore.getState().detailLoading).toBe(false);
+});

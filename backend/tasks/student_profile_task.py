@@ -1,4 +1,5 @@
 from crewai import Task
+from backend.models.ai_models import LearningProfile
 
 
 class StudentProfileTask:
@@ -10,6 +11,13 @@ class StudentProfileTask:
 
             description="""
 Build or update the student's learning profile.
+
+Evidence (JSON):
+{evidence}
+
+Do not infer mastery from seeing or generating a lecture. Mark mastered only
+when supported by correct student answers. Preserve previous evidence-backed
+mastery; use the supplied questions, answers and scores. Do not invent evidence.
 
 Available information:
 
@@ -52,6 +60,7 @@ Return JSON only.
 }
 """,
 
+            output_pydantic=LearningProfile,
             agent=agent
 
         )

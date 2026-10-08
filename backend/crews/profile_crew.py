@@ -28,6 +28,6 @@ class ProfileCrew:
 
             memory=False,
 
-            verbose=True
+            verbose=False
 
         )

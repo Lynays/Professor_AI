@@ -9,11 +9,11 @@ class PdfReaderTask:
         return Task(
 
             description="""
-Analyze the uploaded PDF.
+Analyze the supplied PDF text. If none was supplied, return empty arrays; do not invent a document.
 
 PDF Path:
 
-{pdf_path}
+{pdf_content}
 
 Extract:
 

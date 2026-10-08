@@ -1,106 +1,80 @@
-import { useEffect, useState } from "react";
-
+import { lazy, Suspense, useEffect, useState } from "react";
+import { Link } from "react-router-dom";
+import { Settings, Target, UserRound, FileText } from "lucide-react";
 import Sidebar from "../components/sidebar/Sidebar";
-import LectureInput from "../components/lecture/LectureInput";
+import LectureInput from "../components/lecture/lectureInput";
 import MarkdownViewer from "../components/markdown/MarkdownViewer";
-import PDFViewer from "../components/pdf/PDFViewer";
+const PDFViewer = lazy(() => import("../components/pdf/PDFViewer"));
 import ChatWindow from "../components/chat/ChatWindow";
 import LectureProgress from "../components/lecture/LectureProgress";
-
 import { usePDFStore } from "../store/pdfStore";
 import { useHistoryStore } from "../store/historyStore";
 import { useLectureStore } from "../store/lectureStore";
-
-import { fetchLectureDetail } from "../api/lecture";
-
+import LectureService from "../services/lectureService";
 export default function LecturePage() {
-
-    const showPDF = usePDFStore(
-        state => state.showPDF
-    );
-
-    const currentLectureId = useHistoryStore(
-        state => state.currentLectureId
-    );
-
-    const setLecture = useLectureStore(
-        state => state.setLecture
-    );
-
-    const [chatCollapsed, setChatCollapsed] = useState(false);
-
-    useEffect(() => {
-
-        if (currentLectureId === undefined) {
-            return;
-        }
-
-        const loadLecture = async () => {
-
-            try {
-
-                const detail = await fetchLectureDetail(currentLectureId);
-
-                setLecture(
-                    detail.id,
-                    detail.title,
-                    detail.markdown
-                );
-
-            } catch (err) {
-
-                console.error("Failed to load lecture:", err);
-
-            }
-
-        };
-
-        loadLecture();
-
-    }, [currentLectureId, setLecture]);
-
-    return (
-
-        <div className="lecturePage">
-
-            <Sidebar />
-
-            <main className="centerPanel">
-
-                <LectureInput />
-
-                <LectureProgress />
-
-                <div className="viewerArea">
-
-                    {
-                        showPDF &&
-                        <PDFViewer />
-                    }
-
-                    <MarkdownViewer />
-
-                </div>
-
-            </main>
-
-            <aside
-                className={
-                    chatCollapsed
-                        ? "rightSidebar collapsed"
-                        : "rightSidebar"
+  const showPDF = usePDFStore((state) => state.showPDF);
+  const pdf = usePDFStore((state) => state.currentPDF);
+  const currentLectureId = useHistoryStore((state) => state.currentLectureId);
+  const [chatCollapsed, setChatCollapsed] = useState(false);
+  useEffect(() => {
+    if (currentLectureId && useLectureStore.getState().id !== currentLectureId)
+      void LectureService.load(currentLectureId);
+    return () => LectureService.cancelLoad();
+  }, [currentLectureId]);
+  return (
+    <div className="lecturePage">
+      <Sidebar />
+      <main className="centerPanel">
+        <nav className="courseNav" aria-label="学习导航">
+          <span className="workspaceLabel">我的课堂</span>
+          <div className="navActions">
+            {pdf && (
+              <button
+                className="navButton"
+                aria-pressed={showPDF}
+                onClick={() =>
+                  showPDF
+                    ? usePDFStore.getState().close()
+                    : usePDFStore.getState().open()
                 }
+              >
+                <FileText size={16} />
+                <span>{showPDF ? "收起教材" : "查看教材"}</span>
+              </button>
+            )}
+            <Link to="/practice">
+              <Target size={16} />
+              <span>课后练习</span>
+            </Link>
+            <Link to="/profile">
+              <UserRound size={16} />
+              <span>学习资料</span>
+            </Link>
+            <Link to="/" aria-label="模型设置">
+              <Settings size={17} />
+            </Link>
+          </div>
+        </nav>
+        <LectureInput />
+        <LectureProgress />
+        <div className={`viewerArea${showPDF ? " withPDF" : ""}`}>
+          {showPDF && (
+            <Suspense
+              fallback={
+                <div className="pdfContainer emptyState" role="status">
+                  正在打开教材…
+                </div>
+              }
             >
-
-                <ChatWindow
-                    collapsed={chatCollapsed}
-                    setCollapsed={setChatCollapsed}
-                />
-
-            </aside>
-
+              <PDFViewer />
+            </Suspense>
+          )}
+          <MarkdownViewer />
         </div>
-
-    );
-
+      </main>
+      <aside className={`rightSidebar${chatCollapsed ? " collapsed" : ""}`}>
+        <ChatWindow collapsed={chatCollapsed} setCollapsed={setChatCollapsed} />
+      </aside>
+    </div>
+  );
 }

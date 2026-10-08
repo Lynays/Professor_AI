@@ -4,6 +4,7 @@ from sqlalchemy.orm import Session
 
 from backend.database.db import get_db
 from backend.database.models import Lecture
+from backend.services.content_service import pdf_url
 
 router = APIRouter(tags=["History"])
 
@@ -21,6 +22,7 @@ def get_lecture_history(db: Session = Depends(get_db)):
         {
             "id": lecture.id,
             "title": lecture.title,
+            "status": lecture.status,
             "createdAt": str(lecture.created_at) if lecture.created_at else "",
         }
         for lecture in lectures
@@ -51,7 +53,7 @@ def get_pdf_history(db: Session = Depends(get_db)):
         result.append({
             "id": lecture.id,
             "filename": filename,
-            "path": lecture.pdf_path,
+            "path": pdf_url(lecture),
         })
 
     return result

@@ -1,125 +1,99 @@
-import { useState, useRef } from "react";
-
+import { useEffect, useRef, useState } from "react";
+import { Send, LoaderCircle, X, BookOpen } from "lucide-react";
 import ChatService from "../../services/chatService";
-
-
+import { useLectureStore } from "../../store/lectureStore";
+import { usePDFStore } from "../../store/pdfStore";
+import { errorMessage } from "../../api/axios";
 export default function ChatInput() {
-
-    const [prompt, setPrompt] = useState("");
-
-    const textareaRef = useRef<HTMLTextAreaElement>(null);
-
-
-    const send = async () => {
-
-        if (prompt.trim() === "") return;
-
-
-        try {
-
-            await ChatService.ask(
-                prompt
-            );
-
-
-            setPrompt("");
-
-
-            if(textareaRef.current){
-
-                textareaRef.current.style.height="auto";
-
-            }
-
-        }
-
-        catch(err){
-
-            console.error(err);
-
-        }
-
+  const [prompt, setPrompt] = useState("");
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState("");
+  const id = useLectureStore((state) => state.id);
+  const status = useLectureStore((state) => state.status);
+  const loading = useLectureStore((state) => state.detailLoading);
+  const section = usePDFStore((state) => state.selectedSection);
+  const alive = useRef(false);
+  const lock = useRef(false);
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
     };
-
-
-    return (
-
-        <div className="chatInputContainer">
-
-
-            <textarea
-
-                ref={textareaRef}
-
-                className="promptInput"
-
-                placeholder="Ask anything about this lecture..."
-
-                value={prompt}
-
-
-                onChange={(e)=>{
-
-
-                    setPrompt(
-                        e.target.value
-                    );
-
-
-                    e.target.style.height="auto";
-
-
-                    e.target.style.height =
-                        Math.min(
-                            e.target.scrollHeight,
-                            160
-                        )
-                        +"px";
-
-
-                }}
-
-
-                onKeyDown={(e)=>{
-
-
-                    if(
-
-                        e.key==="Enter"
-
-                        &&
-
-                        !e.shiftKey
-
-                    ){
-
-                        e.preventDefault();
-
-                        send();
-
-                    }
-
-
-                }}
-
-            />
-
-
-            <button
-
-                className="sendButton"
-
-                onClick={send}
-
-            >
-
-                ↑
-
-            </button>
-
-
-        </div>
-
-    );
-
+  }, []);
+  const ready = Boolean(id && status === "completed" && !loading);
+  async function send() {
+    if (lock.current || !ready || !prompt.trim()) return;
+    lock.current = true;
+    setSending(true);
+    setError("");
+    try {
+      await ChatService.ask(prompt.trim());
+      if (alive.current) setPrompt("");
+    } catch (error) {
+      if (alive.current) setError(errorMessage(error));
+    } finally {
+      lock.current = false;
+      if (alive.current) setSending(false);
+    }
+  }
+  return (
+    <div className="chatComposer">
+      <div className="scopeRow">
+        <BookOpen size={14} />
+        <span title={section || "全课问答"}>{section || "全课问答"}</span>
+        {section && (
+          <button
+            className="iconButton"
+            aria-label="切换为全课问答"
+            disabled={sending}
+            onClick={() => usePDFStore.getState().setSection(null, "")}
+          >
+            <X size={14} />
+          </button>
+        )}
+      </div>
+      {error && (
+        <p className="notice error" role="alert">
+          {error}，问题已保留，可重试。
+        </p>
+      )}
+      <div className="chatInputContainer">
+        <textarea
+          aria-label="课程问题"
+          className="promptInput"
+          placeholder={
+            ready ? "有什么想进一步理解的？" : "请先加载一节已完成的课程"
+          }
+          value={prompt}
+          disabled={!ready || sending}
+          onChange={(e) => setPrompt(e.target.value)}
+          onKeyDown={(e) => {
+            if (
+              e.key === "Enter" &&
+              !e.shiftKey &&
+              !e.nativeEvent.isComposing
+            ) {
+              e.preventDefault();
+              void send();
+            }
+          }}
+        />
+        <button
+          className="sendButton"
+          aria-label={sending ? "正在发送问题" : "发送问题"}
+          disabled={!ready || sending || !prompt.trim()}
+          onClick={() => void send()}
+        >
+          {sending ? (
+            <LoaderCircle className="spin" size={18} />
+          ) : (
+            <Send size={18} />
+          )}
+        </button>
+      </div>
+      <p className="composerHint">
+        {sending ? "老师正在组织回答…" : "Enter 发送 · Shift + Enter 换行"}
+      </p>
+    </div>
+  );
 }

@@ -1,3 +1,4 @@
+import type { PracticeSubmission } from "../api/practice";
 import {
 
     generatePractice,
@@ -24,7 +25,7 @@ class PracticeService {
 
     async submit(
 
-        data: any
+        data: PracticeSubmission
 
     ) {
 

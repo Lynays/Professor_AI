@@ -1,118 +1,34 @@
-import { usePDFStore } from "../../store/pdfStore";
-
-interface Props {
-
-    collapsed:boolean;
-
-    toggle:()=>void;
-
-}
-
-
+import { ChevronLeft, ChevronRight, MessageCircle } from "lucide-react";
 export default function ChatHeader({
-
-    collapsed,
-
-    toggle
-
-}:Props){
-
-    const section = usePDFStore(
-        state=>state.selectedSection
-    );
-
-
-    return(
-
-        <div className="chatHeader">
-
-
-            <div className="chatHeaderLeft">
-
-
-                <button
-
-                    className="chatCollapseButton"
-
-                    onClick={toggle}
-
-                    title={
-                        collapsed
-                        ?
-                        "Expand QA"
-                        :
-                        "Collapse QA"
-                    }
-
-                >
-
-                    {
-                        collapsed
-                        ?
-                        "◀"
-                        :
-                        "▶"
-                    }
-
-                </button>
-
-
-
-                {
-
-                    !collapsed &&
-
-                    <>
-
-                    <div className="chatTitle">
-
-                        Question & Answer
-
-                    </div>
-
-
-                    <div className="chatSubtitle">
-
-                        AI Lecture Assistant
-
-                    </div>
-
-                    </>
-
-                }
-
-
+  collapsed,
+  toggle,
+}: {
+  collapsed: boolean;
+  toggle: () => void;
+}) {
+  return (
+    <header className="chatHeader">
+      <div className="chatHeaderLeft">
+        {!collapsed && (
+          <>
+            <span className="smallIcon">
+              <MessageCircle size={20} />
+            </span>
+            <div>
+              <h2 className="chatTitle">随堂问答</h2>
+              <p className="chatSubtitle">把不懂的地方，聊明白</p>
             </div>
-
-
-
-            {
-
-                !collapsed &&
-
-                <div className="chatSection">
-
-                    {
-
-                        section
-
-                        ?
-
-                        `Current Section : ${section}`
-
-                        :
-
-                        "General Question"
-
-                    }
-
-                </div>
-
-            }
-
-
-        </div>
-
-    )
-
+          </>
+        )}
+        <button
+          className="iconButton"
+          onClick={toggle}
+          aria-label={collapsed ? "展开问答" : "收起问答"}
+          aria-expanded={!collapsed}
+        >
+          {collapsed ? <ChevronLeft size={18} /> : <ChevronRight size={18} />}
+        </button>
+      </div>
+    </header>
+  );
 }

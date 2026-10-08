@@ -30,7 +30,7 @@ class BaseProfessorAgent:
 
             tools=cls.tools,
 
-            verbose=True,
+            verbose=False,
 
             max_iter=cls.max_iter,
 

@@ -6,12 +6,7 @@ pydantic
 pydantic-settings
 python-dotenv
 python-multipart
-aiofiles
 loguru
-chromadb
 PyMuPDF
-markdown
+markdown-it-py>=3,<5
 httpx
-openai
-crewai_tools
-sentence-transformers

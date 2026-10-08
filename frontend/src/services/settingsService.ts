@@ -1,3 +1,4 @@
+import type { Settings } from "../store/settingsStore";
 import {
 
     loadSettings,
@@ -16,7 +17,7 @@ class SettingsService {
 
     async save(
 
-        settings: any
+        settings: Settings
 
     ) {
 

@@ -21,8 +21,7 @@ class LecturerTask:
 {student_profile}
 
     IMPORTANT:
-    The entire lesson MUST be written in CHINESE.
-    Do NOT use any other language unless explicitly required.
+    Use the language explicitly requested by the user or user preferences; default to CHINESE.
     Requirements:
 
     - Explain step by step.

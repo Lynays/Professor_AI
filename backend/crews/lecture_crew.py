@@ -118,7 +118,7 @@ class LectureCrew:
 
             memory=False,
 
-            verbose=True,
+            verbose=False,
 
             # CrewAI 会在每个 Task 完成时自动调用这个回调，
             # 传入该 Task 的 TaskOutput。我们用它来上报进度。

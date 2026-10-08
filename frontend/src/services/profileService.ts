@@ -1,3 +1,4 @@
+import type { Profile } from "../api/profile";
 import {
 
     getProfile,
@@ -16,7 +17,7 @@ class ProfileService {
 
     async save(
 
-        profile: any
+        profile: Profile
 
     ) {
 
