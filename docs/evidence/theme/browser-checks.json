@@ -1,0 +1,22 @@
+{
+  "date": "2026-10-08",
+  "environment": "isolated local database with deterministic model provider",
+  "routes_checked": ["/", "/lecture", "/practice", "/profile"],
+  "viewports_checked": ["1280x720", "390x844", "320x568 (settings)"],
+  "horizontal_overflow_390px": false,
+  "horizontal_overflow_settings_320px": false,
+  "settings_top_reachable_320px": true,
+  "theme_reload_persistence": true,
+  "keyboard_space_theme_switch": true,
+  "course_draft_survives_theme_switch": true,
+  "model_draft_survives_theme_switch": true,
+  "practice_answer_survives_theme_switch": true,
+  "qa_response_rendered": true,
+  "pdf_canvas_rendered": true,
+  "math_font": "KaTeX_Main, math, Times New Roman, serif",
+  "code_font": "SFMono-Regular, Consolas, Liberation Mono, monospace",
+  "long_lecture_scroll_checked": true,
+  "console_warn_error": [],
+  "external_model_requests": false,
+  "daily_data_modified": false
+}

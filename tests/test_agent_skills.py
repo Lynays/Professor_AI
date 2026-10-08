@@ -255,13 +255,15 @@ def test_new_job_routes_through_real_flow_and_keeps_contract(system, monkeypatch
     assert len(runner.calls) == 5
 
 
-def test_openapi_and_frontend_sources_match_frozen_baseline():
+def test_openapi_and_frontend_api_sources_match_frozen_baseline():
     root = Path(__file__).resolve().parents[1]
     assert app.openapi() == json.loads((root / "docs/evidence/refactor/openapi-baseline.json").read_text())
     baseline = json.loads((root / "docs/evidence/refactor/frontend-baseline.json").read_text())
+    # UI changes are now explicitly authorized; protect the API contracts instead.
+    expected = {name: sha for name, sha in baseline.items() if name.startswith("frontend/src/api/")}
     actual = {str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest()
-              for p in sorted((root / "frontend/src").rglob("*")) if p.is_file()}
-    assert actual == baseline
+              for p in sorted((root / "frontend/src/api").rglob("*")) if p.is_file()}
+    assert actual == expected
 
 
 def test_all_http_capabilities_use_selected_skills(system, monkeypatch):

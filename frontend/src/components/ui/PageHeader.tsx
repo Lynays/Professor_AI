@@ -1,6 +1,7 @@
 import { Link } from "react-router-dom";
 import { ArrowLeft, Sparkles } from "lucide-react";
 import type { ReactNode } from "react";
+import ThemeSwitcher from "./ThemeSwitcher";
 export default function PageHeader({
   title,
   description,
@@ -12,10 +13,13 @@ export default function PageHeader({
 }) {
   return (
     <header className="pageHeader">
-      <Link className="backLink" to="/lecture">
-        <ArrowLeft size={16} />
-        返回课程
-      </Link>
+      <div className="pageTopBar">
+        <Link className="backLink" to="/lecture">
+          <ArrowLeft size={16} />
+          返回课程
+        </Link>
+        <ThemeSwitcher />
+      </div>
       <div className="pageHeading">
         <div>
           <span className="eyebrow">

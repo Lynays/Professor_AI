@@ -6,13 +6,17 @@ import {
   ArrowRight,
   Sparkles,
   LoaderCircle,
+  BookOpen,
 } from "lucide-react";
 import { useSettingsStore } from "../store/settingsStore";
 import type { Settings } from "../store/settingsStore";
 import SettingsService from "../services/settingsService";
 import { errorMessage } from "../api/axios";
+import ThemeSwitcher from "../components/ui/ThemeSwitcher";
+import { useAppearanceStore } from "../store/appearanceStore";
 export default function Home() {
   const navigate = useNavigate();
+  const scholar = useAppearanceStore((state) => state.theme === "scholar");
   const settings = useSettingsStore((state) => state.settings);
   const update = useSettingsStore((state) => state.update);
   const [error, setError] = useState("");
@@ -79,15 +83,19 @@ export default function Home() {
   return (
     <main className="homeContainer">
       <section className="homeCard">
-        <div className="brandMark">
-          <Sparkles size={26} />
+        <div className="homeAppearance">
+          <span>选择你的学习氛围</span>
+          <ThemeSwitcher />
         </div>
-        <span className="eyebrow">PERSONALIZED LEARNING</span>
+        <div className="brandMark">
+          {scholar ? <BookOpen size={26} /> : <Sparkles size={26} />}
+        </div>
+        <span className="eyebrow">{scholar ? "THE READING ROOM" : "PERSONALIZED LEARNING"}</span>
         <h1>Professor AI</h1>
         <p className="homeIntro">
-          让每一次学习，都有适合你的讲解。
+          {scholar ? "读有所思，学有所获。" : "让每一次学习，都有适合你的讲解。"}
           <br />
-          配置模型，开启你的专属课堂。
+          {scholar ? "为你的好奇心，留一间安静的书斋。" : "配置模型，开启你的专属课堂。"}
         </p>
         <div className="modeSwitch" role="group" aria-label="模型运行模式">
           <button

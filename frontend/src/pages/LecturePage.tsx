@@ -11,6 +11,7 @@ import { usePDFStore } from "../store/pdfStore";
 import { useHistoryStore } from "../store/historyStore";
 import { useLectureStore } from "../store/lectureStore";
 import LectureService from "../services/lectureService";
+import ThemeSwitcher from "../components/ui/ThemeSwitcher";
 export default function LecturePage() {
   const showPDF = usePDFStore((state) => state.showPDF);
   const pdf = usePDFStore((state) => state.currentPDF);
@@ -28,6 +29,7 @@ export default function LecturePage() {
         <nav className="courseNav" aria-label="学习导航">
           <span className="workspaceLabel">我的课堂</span>
           <div className="navActions">
+            <ThemeSwitcher />
             {pdf && (
               <button
                 className="navButton"

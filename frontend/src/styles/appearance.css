@@ -1,0 +1,394 @@
+/* Shared appearance controls. The classic palette remains in refinements.css. */
+.themeSwitcher {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+  padding: 3px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.38);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+}
+.themeSwitcher button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 30px;
+  padding: 6px 9px;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 550;
+  white-space: nowrap;
+  transition: color 0.18s, background-color 0.18s, box-shadow 0.18s;
+}
+.themeSwitcher button:hover {
+  color: var(--ink);
+  background: rgba(255, 255, 255, 0.45);
+}
+.themeSwitcher button[aria-pressed="true"] {
+  color: var(--accent);
+  background: rgba(255, 255, 255, 0.88);
+  border-color: rgba(255, 255, 255, 0.9);
+  box-shadow: 0 1px 4px rgba(40, 32, 58, 0.08);
+}
+.homeAppearance,
+.pageTopBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.homeAppearance {
+  margin-bottom: 7px;
+}
+.homeAppearance > span {
+  color: var(--muted);
+  font-size: 10px;
+  letter-spacing: 0.3px;
+}
+.pageTopBar {
+  margin-bottom: 25px;
+}
+.pageTopBar .backLink {
+  margin-bottom: 0;
+}
+.navActions > .themeSwitcher {
+  margin-right: 6px;
+}
+/* Keep a taller settings card reachable on short screens. */
+.homeContainer {
+  align-items: safe center;
+}
+.courseNav {
+  height: auto;
+  min-height: 42px;
+  flex-wrap: wrap;
+}
+.navActions {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  row-gap: 6px;
+}
+
+/* Scholarly appearance: paper, ink and quiet Apple-style chrome. */
+html[data-theme="scholar"] {
+  --ink: #343d36;
+  --muted: #697266;
+  --accent: #476353;
+  --line: rgba(100, 105, 82, 0.17);
+  --glass: rgba(253, 251, 246, 0.84);
+  --gradient: linear-gradient(145deg, #637c68, #415d4e);
+  --shadow: 0 8px 32px rgba(66, 61, 44, 0.055), 0 1px 3px rgba(66, 61, 44, 0.025);
+  --paper: #fdfbf6;
+  --paper-line: rgba(144, 124, 82, 0.18);
+  --reading-font: "Songti SC", "STSong", "Noto Serif CJK SC", "Source Han Serif SC", "SimSun", Georgia, serif;
+  color-scheme: light;
+}
+html[data-theme="scholar"] body {
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Microsoft YaHei", sans-serif;
+  background:
+    radial-gradient(ellipse at 20% 0%, rgba(255, 253, 246, 0.88), transparent 55%),
+    linear-gradient(135deg, #eeece3, #e9ece5 85%);
+}
+html[data-theme="scholar"] .homeContainer {
+  background:
+    radial-gradient(ellipse at 25% 10%, #fcf9ee 0%, transparent 52%),
+    radial-gradient(ellipse at 90% 85%, #dce5d9 0%, transparent 48%),
+    #efeee6;
+}
+html[data-theme="scholar"] .homeCard {
+  background: rgba(253, 251, 246, 0.88);
+  border-color: rgba(255, 254, 247, 0.96);
+  box-shadow: 0 20px 70px rgba(75, 77, 55, 0.08), 0 2px 8px rgba(75, 77, 55, 0.04);
+}
+html[data-theme="scholar"] .homeCard h1 {
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: 38px;
+  font-weight: 500;
+  letter-spacing: -1.1px;
+}
+html[data-theme="scholar"] .homeIntro {
+  font-family: var(--reading-font);
+}
+html[data-theme="scholar"] .homeCard label,
+html[data-theme="scholar"] .homeCard p {
+  color: var(--muted);
+}
+html[data-theme="scholar"] .homeCard .homeIntro {
+  font-size: 15px;
+  line-height: 1.95;
+}
+html[data-theme="scholar"] .brandMark,
+html[data-theme="scholar"] .sidebarLogoIcon {
+  box-shadow: 0 3px 10px rgba(51, 81, 60, 0.13);
+}
+html[data-theme="scholar"] .eyebrow {
+  color: #826f46;
+  letter-spacing: 2px;
+  font-weight: 600;
+}
+html[data-theme="scholar"] :is(button, a, input, textarea, select, summary):focus-visible {
+  outline-color: #849d81;
+}
+html[data-theme="scholar"] :is(input, textarea)::placeholder {
+  color: #7b8074;
+}
+html[data-theme="scholar"] :is(input, textarea):focus {
+  border-color: #91a28a;
+  box-shadow: 0 0 0 3px rgba(117, 146, 110, 0.12);
+  background: #fffdf9;
+}
+html[data-theme="scholar"] .primaryButton {
+  box-shadow: 0 4px 12px rgba(52, 78, 58, 0.12);
+}
+html[data-theme="scholar"] .primaryButton:hover:not(:disabled) {
+  box-shadow: 0 5px 16px rgba(52, 78, 58, 0.19);
+}
+html[data-theme="scholar"] .modeSwitch {
+  background: #e8eade;
+}
+html[data-theme="scholar"] .modeSwitch button[aria-pressed="true"] {
+  background: #fdfbf7;
+  box-shadow: 0 1px 4px rgba(65, 69, 47, 0.08);
+}
+html[data-theme="scholar"] .themeSwitcher {
+  background: rgba(225, 229, 216, 0.68);
+}
+html[data-theme="scholar"] .themeSwitcher button[aria-pressed="true"] {
+  background: #fffdf8;
+  border-color: #fffefa;
+  box-shadow: 0 1px 4px rgba(65, 69, 47, 0.1);
+}
+html[data-theme="scholar"] .leftSidebar {
+  background: rgba(243, 245, 235, 0.62);
+  border-color: rgba(255, 254, 247, 0.8);
+}
+html[data-theme="scholar"] .sidebarLogoText {
+  font-family: Georgia, "Times New Roman", serif;
+  font-weight: 500;
+  font-size: 16px;
+  letter-spacing: -0.3px;
+  color: var(--ink);
+}
+html[data-theme="scholar"] .sidebarItem:hover {
+  background: rgba(253, 251, 245, 0.68);
+}
+html[data-theme="scholar"] .activeSidebarItem {
+  border-color: rgba(122, 144, 107, 0.25);
+  background: #fbfaf3;
+  box-shadow: 0 2px 7px rgba(89, 99, 66, 0.04);
+}
+html[data-theme="scholar"] :is(.sidebarItemTime, .sidebarEmpty, .sidebarFooter, .sidebarSectionHeading span, .chatHint, .emptySteps) {
+  color: #717b6b;
+}
+html[data-theme="scholar"] .statusDot {
+  background: #8a9b76;
+}
+html[data-theme="scholar"] .markdownContainer {
+  background: var(--paper);
+  border-color: rgba(255, 255, 252, 0.95);
+  box-shadow: var(--shadow);
+}
+html[data-theme="scholar"] .markdownToolbar {
+  background: rgba(249, 248, 240, 0.85);
+  border-bottom-color: var(--paper-line);
+}
+html[data-theme="scholar"] :is(.toolbarTitle, .pageHeading h1, .emptyState h2, .practiceSummary h2, .chatTitle, .cardHeading h2) {
+  font-family: var(--reading-font);
+  font-weight: 600;
+  letter-spacing: 0.03em;
+}
+html[data-theme="scholar"] .markdownContent {
+  padding: 24px 32px 36px;
+  scrollbar-color: #ced2c0 transparent;
+}
+html[data-theme="scholar"] .markdownBody {
+  font-family: var(--reading-font);
+  max-width: 780px;
+  color: var(--ink);
+  font-size: 16px;
+  line-height: 2;
+}
+html[data-theme="scholar"] .markdownBody p {
+  font-size: 16px;
+  line-height: 2.05;
+  color: #424a3f;
+  margin: 20px 0;
+}
+html[data-theme="scholar"] .markdownBody :is(h1, h2, h3, h4, h5, h6) {
+  font-family: var(--reading-font);
+  color: var(--ink);
+  letter-spacing: 0.035em;
+}
+html[data-theme="scholar"] .markdownContent h1 {
+  font-family: var(--reading-font);
+  font-weight: 600;
+}
+html[data-theme="scholar"] .markdownBody h2 {
+  border-bottom: 1px solid var(--paper-line);
+  padding-bottom: 6px;
+}
+html[data-theme="scholar"] .markdownBody strong {
+  color: #263d2d;
+}
+html[data-theme="scholar"] .markdownHeading:hover {
+  background: #e8edde80;
+}
+html[data-theme="scholar"] .activeHeading {
+  border-left-color: #8b9d76;
+}
+html[data-theme="scholar"] .markdownBody blockquote {
+  background: #eeefdf;
+  border-left: 3px solid #a89970;
+  color: #5c644e;
+  border-radius: 0 12px 12px 0;
+}
+html[data-theme="scholar"] .markdownBody blockquote p {
+  color: #5c644e;
+}
+html[data-theme="scholar"] :is(.markdownBody th, .markdownBody table) {
+  background: #f3f2e8;
+  color: var(--ink);
+}
+html[data-theme="scholar"] .markdownBody td {
+  border-color: var(--paper-line);
+}
+html[data-theme="scholar"] :is(.markdownBody code, .richText code, .bubble code) {
+  font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+  font-size: 0.86em;
+  background: #ebeddf;
+  color: #40563d;
+}
+html[data-theme="scholar"] :is(.markdownBody pre, .richText pre, .bubble pre) {
+  background: #ecefe5;
+  border: 1px solid rgba(128, 147, 112, 0.15);
+}
+html[data-theme="scholar"] :is(.markdownBody pre code, .richText pre code, .bubble pre code) {
+  background: transparent;
+  line-height: 1.75;
+}
+html[data-theme="scholar"] .markdownContent .emptyState p {
+  font-family: var(--reading-font);
+  font-size: 15px;
+  color: var(--muted);
+}
+html[data-theme="scholar"] :is(.smallIcon, .emptyIcon, .pageIcon) {
+  color: #607557;
+  background: linear-gradient(145deg, #eef0df, #e0e8d7);
+  border-color: rgba(255, 254, 244, 0.9);
+}
+html[data-theme="scholar"] .lectureInputCard {
+  background: rgba(249, 249, 241, 0.86);
+  border-color: rgba(255, 255, 247, 0.9);
+  box-shadow: 0 4px 20px rgba(72, 76, 51, 0.04);
+}
+html[data-theme="scholar"] .lecturePrompt {
+  background: rgba(255, 253, 249, 0.86);
+  color: var(--ink);
+}
+html[data-theme="scholar"] .attachment {
+  background: #e6ebdd;
+}
+html[data-theme="scholar"] .lectureProgress {
+  background: rgba(248, 248, 237, 0.8);
+  border-color: rgba(255, 254, 247, 0.9);
+}
+html[data-theme="scholar"] .lectureProgress progress {
+  accent-color: #718d66;
+}
+html[data-theme="scholar"] .chatContainer {
+  background: rgba(249, 250, 240, 0.73);
+  border-color: rgba(255, 254, 247, 0.9);
+}
+html[data-theme="scholar"] .chatHeader {
+  background: rgba(245, 247, 234, 0.62);
+}
+html[data-theme="scholar"] .aiBubble {
+  color: #3f4b3d;
+  background: #fdfbf5;
+  border: 1px solid var(--paper-line);
+}
+html[data-theme="scholar"] .userBubble {
+  background: #dfe9d6;
+  color: #354d31;
+  border: 1px solid rgba(117, 144, 98, 0.15);
+}
+html[data-theme="scholar"] .chatComposer {
+  background: rgba(247, 248, 237, 0.58);
+}
+html[data-theme="scholar"] .scopeRow .iconButton {
+  background: #e4ead9;
+}
+html[data-theme="scholar"] .promptInput {
+  background: #fffdf8;
+  color: var(--ink);
+}
+html[data-theme="scholar"] .pdfContainer {
+  background: rgba(245, 246, 236, 0.8);
+  border-color: rgba(255, 254, 247, 0.9);
+}
+html[data-theme="scholar"] .pdfToolbar {
+  background: rgba(252, 250, 244, 0.76);
+}
+html[data-theme="scholar"] .pdfFileName {
+  color: var(--ink);
+}
+html[data-theme="scholar"] .glassCard {
+  border-color: rgba(255, 254, 247, 0.94);
+}
+html[data-theme="scholar"] .questionNumber {
+  color: #8b845f;
+  font-family: Georgia, serif;
+  font-weight: 500;
+}
+html[data-theme="scholar"] .richText {
+  font-family: var(--reading-font);
+  color: #424a3f;
+  font-size: 16px;
+}
+html[data-theme="scholar"] .tag {
+  background: #e9eddf;
+  color: #5b714f;
+}
+html[data-theme="scholar"] .difficulty-easy {
+  background: #e2edde;
+  color: #426237;
+}
+html[data-theme="scholar"] .difficulty-medium {
+  background: #eeecd6;
+  color: #746235;
+}
+html[data-theme="scholar"] .difficulty-hard {
+  background: #f0e6dc;
+  color: #875d40;
+}
+html[data-theme="scholar"] .scoreValue {
+  font-family: Georgia, serif;
+  font-weight: 500;
+}
+@media (max-width: 700px) {
+  .navActions > .themeSwitcher {
+    margin-right: 2px;
+  }
+  .themeSwitcher button {
+    min-height: 34px;
+    padding: 6px 8px;
+  }
+  html[data-theme="scholar"] .markdownContent {
+    padding: 20px 22px 28px;
+  }
+  html[data-theme="scholar"] .homeCard h1 {
+    font-size: 34px;
+  }
+}
+@media (pointer: coarse) {
+  .themeSwitcher button {
+    min-height: 40px;
+  }
+}
