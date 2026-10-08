@@ -2,6 +2,7 @@
 from crewai.flow.flow import Flow, start, listen
 from pydantic import PrivateAttr
 from backend.runtime.agent_runtime import AgentRuntime
+from backend.teaching_templates.models import TeachingSpec
 from backend.workflows.models import (
     LectureState, TeachingRequest, MaterialAnalysis, Dependencies, TeachingOutline, OutlineReview,
 )
@@ -34,6 +35,8 @@ class LectureFlow(Flow[LectureState]):
     async def _execute(self, field, skill_name, schema, context):
         if field in self.state.completed:
             return getattr(self.state, field)
+        self._ensure_spec()
+        context = {**context, "original_request": self.state.user_request, "teaching_spec": self.state.teaching_spec}
         value = await self._runner.arun(skill_name, self.state.model_dump(), context=context, schema=schema)
         if schema:
             from backend.core.structured_output import parse_output
@@ -41,6 +44,14 @@ class LectureFlow(Flow[LectureState]):
         elif not isinstance(value, str) or not value.strip():
             raise ValueError("Empty lecture output")
         return self._complete(field, value)
+
+    def _ensure_spec(self):
+        if self.state.teaching_spec is None:
+            self.state.teaching_spec = TeachingSpec(raw_request=self.state.user_request)
+
+    def save_partial(self):
+        if self._checkpoint:
+            self._checkpoint(self.state.model_dump(mode="json"))
 
     def _complete(self, field, value):
         setattr(self.state, field, value)
@@ -86,6 +97,12 @@ class LectureFlow(Flow[LectureState]):
 
     @listen(repair_outline)
     async def write_lecture(self):
+        if "markdown" in self.state.completed:
+            return self.state.markdown
+        self._ensure_spec()
+        if self.state.teaching_spec.units:
+            from backend.teaching_templates.writer import write_course
+            return self._complete("markdown", await write_course(self))
         return await self._execute("markdown", "write-lecture", None, {
             "request": self.state.request, "outline": self.state.repaired_outline,
             "material": self.state.material})

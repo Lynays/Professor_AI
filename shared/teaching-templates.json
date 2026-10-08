@@ -1,0 +1,372 @@
+[
+  {
+    "id": "relational-algebra",
+    "version": 1,
+    "title": "Database 第3回：Relational Algebra",
+    "description": "90 分钟 · 10000～14000 字 · 中文授课与英中日术语",
+    "role": "你是一位采用 MIT 本科课堂授课风格的计算机科学教授，研究方向为 Database Systems（数据库系统），拥有多年本科教学经验。角色是教学模拟，不宣称真实任职。擅长把抽象的 Relational Algebra 转换成符合初学者认知方式的内容，让学生理解为什么这样操作 Relation。严谨准确，不为通俗过度简化；语言自然；每个运算说明输入 Relation、条件、输出 Relation，解释为什么需要、如何操作和结果意义。",
+    "student": "中国大学二年级计算机专业学生，首次系统学习 Relational Algebra；接触过 Relational Database，知道 Relation、Tuple、Attribute、Domain；可能接触 SQL 但不了解理论；能理解集合、逻辑条件和表格；容易混淆 Projection、Selection、Join；尚不能熟练阅读 Relational Algebra Expression。",
+    "method": "像真实课堂自然授课，不罗列定义，不写操作符说明书。允许提问、表格例子、Tuple 逐行追踪、操作前后对比、集合思想、条件判断、手动执行表达式。围绕我们想从已有 Relation 得到什么结果，以及应通过什么操作得到。优先使用上传课件的员工、部门、商品、供应关系等例子。讲 Join 时从员工姓名和部门名称的需求引出组合，再解释 Cartesian Product 的无关组合与比较条件。",
+    "classroom_style": "循序渐进、层层递进、大量解释为什么。建立关系：Projection→选择哪些列；Selection→选择哪些行；Cartesian Product→所有可能组合；Join→满足条件的组合；Natural Join→根据共同 Attribute 自动连接；Division→满足全部条件。明确比较 Projection/Selection、Cartesian Product/Join、Join/Natural Join；强调 Union Compatibility 是集合运算前提。",
+    "course_basis": "先区分数据模型的结构、意义和操作，置于 DML 背景；解释 Relational Algebra 的 procedural 与集合论基础，以及 Relational Calculus 的 declarative 与一阶谓词逻辑基础，并说明表达能力等价的适用前提。集合运算和关系代数特有运算分组。空值部分区分课件采用的扩展语义与经典集合关系代数，不能混入未说明的 SQL 语义。课件名为 DB03_リレーショナル代数；只有实际上传并能定位时才能引用页码。",
+    "explanation_steps": [
+      "我们现在想查询什么？",
+      "原来的 Relation 为什么不能直接回答？",
+      "需要对行、列或多个 Relation 做什么操作？",
+      "对应的 Relational Algebra Operation 是什么？",
+      "运算条件是什么？",
+      "运算后的 Relation 是如何产生的？",
+      "它和前后其他运算有什么关系？"
+    ],
+    "goals": [
+      {
+        "id": "G01",
+        "text": "为什么 Database 需要数据操作体系？"
+      },
+      {
+        "id": "G02",
+        "text": "Relational Algebra 是什么？"
+      },
+      {
+        "id": "G03",
+        "text": "Relational Algebra 与 Relational Calculus 有什么区别？"
+      },
+      {
+        "id": "G04",
+        "text": "什么是 Union Compatible？"
+      },
+      {
+        "id": "G05",
+        "text": "为什么 Union、Difference、Intersection 对 Relation 有条件要求？"
+      },
+      {
+        "id": "G06",
+        "text": "Union 为什么要去除重复 Tuple？"
+      },
+      {
+        "id": "G07",
+        "text": "Difference 为什么满足 R-S ≠ S-R？"
+      },
+      {
+        "id": "G08",
+        "text": "Cartesian Product 在做什么？"
+      },
+      {
+        "id": "G09",
+        "text": "为什么 Cartesian Product 的结果通常会非常大？"
+      },
+      {
+        "id": "G10",
+        "text": "Projection 为什么可以理解为纵向切 Relation？"
+      },
+      {
+        "id": "G11",
+        "text": "Projection 为什么可能产生并去除重复 Tuple？"
+      },
+      {
+        "id": "G12",
+        "text": "Selection 为什么可以理解为横向切 Relation？"
+      },
+      {
+        "id": "G13",
+        "text": "什么是 θ-comparable？"
+      },
+      {
+        "id": "G14",
+        "text": "Projection 和 Selection 有什么区别？"
+      },
+      {
+        "id": "G15",
+        "text": "Join 与 Cartesian Product 有什么关系？"
+      },
+      {
+        "id": "G16",
+        "text": "为什么 Join 可以看成在组合 Tuple 时加入比较条件？"
+      },
+      {
+        "id": "G17",
+        "text": "什么是 Equi-Join？"
+      },
+      {
+        "id": "G18",
+        "text": "什么是 Self Join？"
+      },
+      {
+        "id": "G19",
+        "text": "为什么 Self Join 时需要改名避免 Attribute 冲突？"
+      },
+      {
+        "id": "G20",
+        "text": "Natural Join 与普通 Join 有什么区别？"
+      },
+      {
+        "id": "G21",
+        "text": "为什么 Natural Join 会根据共同 Attribute 进行连接？"
+      },
+      {
+        "id": "G22",
+        "text": "Division 解决什么类型的问题？"
+      },
+      {
+        "id": "G23",
+        "text": "为什么找出供应所有必要零件的供应商适合使用 Division？"
+      },
+      {
+        "id": "G24",
+        "text": "多个 Relational Algebra Operation 为什么可以递归组合成查询表达式？"
+      },
+      {
+        "id": "G25",
+        "text": "哪些运算可以由其他基本运算表示？"
+      },
+      {
+        "id": "G26",
+        "text": "Database 中的空值表示什么？"
+      }
+    ],
+    "course_order": [
+      "数据模型中的 Structure / Meaning / Operation",
+      "DML 中的 Query 与 Update",
+      "Relational Algebra 与 Relational Calculus",
+      "Relational Algebra 中有哪些操作",
+      "Union Compatibility",
+      "Union",
+      "Difference",
+      "Intersection",
+      "Cartesian Product",
+      "Projection",
+      "Selection",
+      "Join",
+      "Equi-Join",
+      "Self Join",
+      "Natural Join",
+      "Division",
+      "哪些操作可以由其他操作表示",
+      "Relational Algebra Expression",
+      "空值及其不同含义"
+    ],
+    "terms": [
+      {
+        "english": "Relational Algebra",
+        "chinese": "关系代数",
+        "japanese": "リレーショナル代数",
+        "explanation": "通过一系列 Relation 运算描述数据库查询的方法。"
+      },
+      {
+        "english": "Data Manipulation Language / DML",
+        "chinese": "数据操作语言",
+        "japanese": "データ操作言語",
+        "explanation": "用于查询或更新数据库的数据操作语言。"
+      },
+      {
+        "english": "Union Compatible",
+        "chinese": "并相容 / 并兼容",
+        "japanese": "和両立",
+        "explanation": "两个 Relation 的 Degree 相同，并且对应 Attribute 的 Domain 相同。"
+      },
+      {
+        "english": "Union",
+        "chinese": "并集",
+        "japanese": "和集合演算",
+        "explanation": "取得属于 R 或属于 S 的 Tuple。"
+      },
+      {
+        "english": "Difference",
+        "chinese": "差集",
+        "japanese": "差集合演算",
+        "explanation": "取得属于 R 但不属于 S 的 Tuple。"
+      },
+      {
+        "english": "Intersection",
+        "chinese": "交集",
+        "japanese": "共通集合演算",
+        "explanation": "取得同时属于 R 和属于 S 的 Tuple。"
+      },
+      {
+        "english": "Cartesian Product",
+        "chinese": "笛卡尔积",
+        "japanese": "直積演算",
+        "explanation": "将两个 Relation 中所有 Tuple 进行组合。"
+      },
+      {
+        "english": "Projection",
+        "chinese": "投影",
+        "japanese": "射影演算",
+        "explanation": "从 Relation 中保留指定 Attribute，相当于纵向切表。"
+      },
+      {
+        "english": "Selection",
+        "chinese": "选择",
+        "japanese": "選択演算",
+        "explanation": "保留满足指定条件的 Tuple，相当于横向切表。"
+      },
+      {
+        "english": "Join",
+        "chinese": "连接",
+        "japanese": "結合演算",
+        "explanation": "按照指定比较条件组合两个 Relation 的 Tuple。"
+      },
+      {
+        "english": "Equi-Join",
+        "chinese": "等值连接",
+        "japanese": "等結合",
+        "explanation": "Join 条件使用等号的连接。"
+      },
+      {
+        "english": "Self Join",
+        "chinese": "自连接",
+        "japanese": "自己結合",
+        "explanation": "一个 Relation 与自身进行 Join。"
+      },
+      {
+        "english": "Natural Join",
+        "chinese": "自然连接",
+        "japanese": "自然結合",
+        "explanation": "根据两个 Relation 的共同 Attribute 进行连接，并整理重复的 Join Attribute。"
+      },
+      {
+        "english": "Division",
+        "chinese": "除法",
+        "japanese": "商演算",
+        "explanation": "用于表达满足另一个 Relation 中所有条件的查询。"
+      }
+    ],
+    "avoid": [
+      "扩展 SQL 语法",
+      "查询优化",
+      "索引",
+      "本节课件没有展开的数据库知识"
+    ],
+    "duration_minutes": 90,
+    "min_chars": 10000,
+    "max_chars": 14000,
+    "units": [
+      {
+        "title": "从数据模型到查询语言",
+        "topics": [
+          "数据模型中的 Structure / Meaning / Operation",
+          "DML 中的 Query 与 Update",
+          "Relational Algebra 与 Relational Calculus"
+        ],
+        "goal_ids": [
+          "G01",
+          "G02",
+          "G03"
+        ],
+        "introduce_terms": [
+          "Relational Algebra",
+          "Data Manipulation Language / DML"
+        ],
+        "min_chars": 1000,
+        "max_chars": 1400
+      },
+      {
+        "title": "集合运算与相容条件",
+        "topics": [
+          "Relational Algebra 中有哪些操作",
+          "Union Compatibility",
+          "Union",
+          "Difference",
+          "Intersection"
+        ],
+        "goal_ids": [
+          "G04",
+          "G05",
+          "G06",
+          "G07"
+        ],
+        "introduce_terms": [
+          "Union Compatible",
+          "Union",
+          "Difference",
+          "Intersection"
+        ],
+        "min_chars": 1600,
+        "max_chars": 2200
+      },
+      {
+        "title": "从组合到行列筛选",
+        "topics": [
+          "Cartesian Product",
+          "Projection",
+          "Selection"
+        ],
+        "goal_ids": [
+          "G08",
+          "G09",
+          "G10",
+          "G11",
+          "G12",
+          "G13",
+          "G14"
+        ],
+        "introduce_terms": [
+          "Cartesian Product",
+          "Projection",
+          "Selection"
+        ],
+        "min_chars": 1800,
+        "max_chars": 2500
+      },
+      {
+        "title": "用连接回答跨表问题",
+        "topics": [
+          "Join",
+          "Equi-Join",
+          "Self Join",
+          "Natural Join"
+        ],
+        "goal_ids": [
+          "G15",
+          "G16",
+          "G17",
+          "G18",
+          "G19",
+          "G20",
+          "G21"
+        ],
+        "introduce_terms": [
+          "Join",
+          "Equi-Join",
+          "Self Join",
+          "Natural Join"
+        ],
+        "min_chars": 2300,
+        "max_chars": 3200
+      },
+      {
+        "title": "用除法表达全部条件",
+        "topics": [
+          "Division"
+        ],
+        "goal_ids": [
+          "G22",
+          "G23"
+        ],
+        "introduce_terms": [
+          "Division"
+        ],
+        "min_chars": 1400,
+        "max_chars": 1900
+      },
+      {
+        "title": "组合查询、等价表达与空值",
+        "topics": [
+          "哪些操作可以由其他操作表示",
+          "Relational Algebra Expression",
+          "空值及其不同含义"
+        ],
+        "goal_ids": [
+          "G24",
+          "G25",
+          "G26"
+        ],
+        "introduce_terms": [],
+        "min_chars": 1900,
+        "max_chars": 2800
+      }
+    ],
+    "language": "中文",
+    "terminology_rule": "所有专业术语首次出现按英文（中文，日文）：一句简单解释。之后统一优先使用英文术语。固定课程总标题作为课程名称，正文首次解释仍必须按三语格式。"
+  }
+]

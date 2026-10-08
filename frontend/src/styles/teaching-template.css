@@ -1,0 +1,59 @@
+.teachingTemplateRow {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0 0 10px;
+}
+.teachingTemplateRow label {
+  flex-shrink: 0;
+  font-size: 11px;
+  color: var(--muted);
+}
+.teachingTemplateRow select {
+  min-width: 0;
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--glass);
+  color: var(--ink);
+  font: inherit;
+  font-size: 12px;
+}
+.teachingTemplatePreview {
+  margin-bottom: 8px;
+  font-size: 11px;
+  color: var(--muted);
+}
+.teachingTemplatePreview summary {
+  cursor: pointer;
+  line-height: 1.7;
+}
+.teachingTemplateDetails {
+  max-height: 230px;
+  overflow: auto;
+  margin-top: 8px;
+  padding: 12px 16px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--paper, rgba(255, 255, 255, 0.75));
+  color: var(--ink);
+  line-height: 1.85;
+}
+.teachingTemplateDetails h3 { font-size: 12px; margin: 10px 0 4px; }
+.teachingTemplateDetails p { margin: 0 0 8px; }
+.teachingTemplateDetails ol, .teachingTemplateDetails ul { padding-left: 20px; }
+.teachingTemplateHint { margin: 0 0 10px; color: var(--muted); font-size: 10px; line-height: 1.7; }
+.markdownContent .emptyState {
+  height: auto;
+  justify-content: safe center;
+}
+@media (min-width: 1101px) {
+  .centerPanel .lectureInputWrapper {
+    max-height: 50dvh;
+    overflow: auto;
+    align-items: flex-start;
+    border-radius: 22px;
+    scrollbar-width: thin;
+  }
+}

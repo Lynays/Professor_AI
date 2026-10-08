@@ -4,6 +4,7 @@ from backend.database.models import Lecture, LectureSection, ChatHistory
 from backend.runtime.agent_manager import AgentManager
 from backend.core.model_manager import ModelManager
 from backend.services.content_service import read_markdown
+from backend.teaching_templates.registry import course_spec
 
 
 class ChatService:
@@ -34,7 +35,8 @@ class ChatService:
         result = AgentManager.qa().kickoff(inputs={
             "lecture_content": content, "section_title": title, "question": question,
             "chat_history": json.dumps([{"question": h.question, "answer": h.answer}
-                                        for h in reversed(history)], ensure_ascii=False)})
+                                        for h in reversed(history)], ensure_ascii=False),
+            "teaching_spec": course_spec(lecture.prompt).model_dump()})
         answer = str(result).strip()
         if not answer:
             raise HTTPException(502, "AI 未返回有效回复")

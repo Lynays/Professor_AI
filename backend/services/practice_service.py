@@ -6,6 +6,7 @@ from backend.runtime.agent_manager import AgentManager
 from backend.database.models import Lecture, Practice, PracticeQuestion
 from backend.models.ai_models import GeneratedPractice, Evaluation
 from backend.services.content_service import read_markdown
+from backend.teaching_templates.registry import course_spec
 
 
 class PracticeService:
@@ -17,7 +18,7 @@ class PracticeService:
         markdown = read_markdown(lecture)
         ModelManager.configure_saved(db)
         output = parse_output(AgentManager.practice().kickoff(
-            inputs={"lecture_markdown": markdown}), GeneratedPractice)
+            inputs={"lecture_markdown": markdown, "teaching_spec": course_spec(lecture.prompt).model_dump()}), GeneratedPractice)
         practice = Practice(lecture_id=lecture_id)
         db.add(practice)
         db.flush()
@@ -56,8 +57,10 @@ class PracticeService:
                          "reference_answer": q.reference_answer, "answer": answers[q.id]}
                         for q in questions]
             ModelManager.configure_saved(db)
+            lecture = db.get(Lecture, practice.lecture_id)
             output = parse_output(AgentManager.evaluate().kickoff(inputs={
-                "student_answers": json.dumps(evidence, ensure_ascii=False)}), Evaluation)
+                "student_answers": json.dumps(evidence, ensure_ascii=False),
+                "teaching_spec": course_spec(lecture.prompt).model_dump()}), Evaluation)
             grades = {g.question_id: g for g in output.questions}
             if len(grades) != len(output.questions) or set(grades) != set(ids):
                 raise HTTPException(502, "AI 评分题目与本次练习不一致")

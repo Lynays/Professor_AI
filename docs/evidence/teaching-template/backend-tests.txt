@@ -1,0 +1,49 @@
+........................................................................ [100%]
+=============================== warnings summary ===============================
+../../../../../../Library/Frameworks/Python.framework/Versions/3.13/lib/python3.13/site-packages/fastapi/testclient.py:1
+  /Library/Frameworks/Python.framework/Versions/3.13/lib/python3.13/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
+    from starlette.testclient import TestClient as TestClient  # noqa
+
+tests/test_agent_skills.py::test_startup_recovers_same_course_and_sse_cursor[True]
+tests/test_agent_skills.py::test_startup_recovers_same_course_and_sse_cursor[True]
+  <frozen importlib._bootstrap>:488: DeprecationWarning: builtin type SwigPyPacked has no __module__ attribute
+
+tests/test_agent_skills.py::test_startup_recovers_same_course_and_sse_cursor[True]
+tests/test_agent_skills.py::test_startup_recovers_same_course_and_sse_cursor[True]
+  <frozen importlib._bootstrap>:488: DeprecationWarning: builtin type SwigPyObject has no __module__ attribute
+
+tests/test_agent_skills.py::test_startup_recovers_same_course_and_sse_cursor[True]
+  <frozen importlib._bootstrap>:488: DeprecationWarning: builtin type swigvarlink has no __module__ attribute
+
+tests/test_agent_skills.py::test_real_crewai_agent_executor_without_provider_network
+tests/test_agent_skills.py::test_real_crewai_agent_executor_without_provider_network
+tests/test_agent_skills.py::test_real_crewai_agent_executor_without_provider_network
+tests/test_agent_skills.py::test_real_crewai_agent_executor_without_provider_network
+tests/test_agent_skills.py::test_real_crewai_agent_executor_without_provider_network
+  /Library/Frameworks/Python.framework/Versions/3.13/lib/python3.13/site-packages/crewai/agent/core.py:358: DeprecationWarning: function_calling_llm is deprecated and will be removed in a future release.
+    if self.function_calling_llm and not isinstance(
+
+tests/test_agent_skills.py::test_real_crewai_agent_executor_without_provider_network
+tests/test_agent_skills.py::test_real_crewai_agent_executor_without_provider_network
+tests/test_agent_skills.py::test_real_crewai_agent_executor_without_provider_network
+tests/test_agent_skills.py::test_real_crewai_agent_executor_without_provider_network
+tests/test_agent_skills.py::test_real_crewai_agent_executor_without_provider_network
+  /Library/Frameworks/Python.framework/Versions/3.13/lib/python3.13/site-packages/crewai/agent/core.py:366: DeprecationWarning: deprecated
+    if self.allow_code_execution:
+
+tests/test_agent_skills.py::test_real_crewai_agent_executor_without_provider_network
+tests/test_agent_skills.py::test_real_crewai_agent_executor_without_provider_network
+tests/test_agent_skills.py::test_real_crewai_agent_executor_without_provider_network
+tests/test_agent_skills.py::test_real_crewai_agent_executor_without_provider_network
+tests/test_agent_skills.py::test_real_crewai_agent_executor_without_provider_network
+  /Library/Frameworks/Python.framework/Versions/3.13/lib/python3.13/site-packages/crewai/agent/core.py:377: DeprecationWarning: deprecated
+    if self.reasoning and self.planning_config is None:
+
+tests/test_agent_skills.py::test_real_crewai_agent_executor_without_provider_network
+tests/test_agent_skills.py::test_real_crewai_agent_executor_without_provider_network
+  /Library/Frameworks/Python.framework/Versions/3.13/lib/python3.13/site-packages/crewai/agent/core.py:1470: DeprecationWarning: function_calling_llm is deprecated and will be removed in a future release.
+    function_calling_llm=self.function_calling_llm,
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+72 passed, 23 warnings in 32.86s
+<sys>:0: DeprecationWarning: builtin type swigvarlink has no __module__ attribute

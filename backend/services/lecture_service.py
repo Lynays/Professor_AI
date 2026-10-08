@@ -17,6 +17,8 @@ from backend.services.markdown_service import MarkdownService
 from backend.services.content_service import pdf_url, read_markdown
 from backend.services.profile_service import ProfileService
 from backend.workflows.models import STEP_LABELS, LectureState
+from backend.teaching_templates.registry import resolve_request, course_prompt
+from backend.teaching_templates.models import TeachingSpec
 
 _slots = threading.BoundedSemaphore(settings.MAX_GENERATION_CONCURRENCY)
 _background = set()
@@ -41,6 +43,7 @@ class LectureService:
             raise HTTPException(422, "学习需求和模型名称不能为空")
         if not use_local_model and not api_key.strip():
             raise HTTPException(422, "云端模型需要 API Key")
+        teaching_spec = resolve_request(prompt)
         if not _slots.acquire(blocking=False):
             raise HTTPException(429, "课程生成任务已满，请稍后重试")
         pdf_path, journal, task_id = None, None, str(uuid.uuid4())
@@ -62,6 +65,7 @@ class LectureService:
                 payload = {"prompt": prompt, "pdf_path": str(pdf_path) if pdf_path else "",
                            "pdf_name": pdf_name, "model": model, "local": use_local_model,
                            "student_profile": ProfileService.get_context(db)}
+                payload["teaching_spec"] = teaching_spec.model_dump()
                 journal.create(task_id, payload, api_key)
                 db.add(GenerationTask(id=task_id, status="queued"))
                 db.commit()
@@ -85,9 +89,26 @@ class LectureService:
             with pymupdf.open(path) as document:
                 if document.needs_pass:
                     raise ValueError("PDF requires a password")
-                texts = [page.get_text() for page in document]
-                content = "\n".join(f"[Page {i + 1}]\n{text}" for i, text in enumerate(texts))
-                if not any(text.strip() for text in texts) or len(content) > settings.MAX_PDF_TEXT_CHARS:
+                import json
+                texts = []
+                has_content, total_chars = False, 0
+                for index, page in enumerate(document):
+                    text = page.get_text(sort=True)
+                    has_content |= bool(text.strip())
+                    try:
+                        tables = [table.extract() for table in page.find_tables().tables]
+                    except Exception:
+                        tables = []
+                        text += "\n[Table extraction unavailable; do not invent source table rows.]"
+                    if tables:
+                        text += "\n[Source tables, verbatim cells]\n" + json.dumps(tables, ensure_ascii=False)
+                        has_content |= any(cell and str(cell).strip() for table in tables for row in table for cell in row)
+                    texts.append(f"[Page {index + 1}]\n{text}")
+                    total_chars += len(texts[-1]) + 1
+                    if total_chars > settings.MAX_PDF_TEXT_CHARS:
+                        raise ValueError("Excessive PDF text/tables")
+                content = "\n".join(texts)
+                if not has_content or len(content) > settings.MAX_PDF_TEXT_CHARS:
                     raise ValueError("Missing or excessive PDF text")
                 return content
         except Exception as exc:
@@ -112,6 +133,7 @@ class LectureService:
             if saved is None:
                 raise ValueError("Task journal missing")
             payload = saved["payload"]
+            spec = TeachingSpec.model_validate(payload["teaching_spec"]) if "teaching_spec" in payload else resolve_request(payload["prompt"])
             job = db.get(GenerationTask, task_id)
             if job is None:
                 journal.delete(task_id)
@@ -132,7 +154,7 @@ class LectureService:
                 payload["pdf_content"] = cls._extract_pdf(payload["pdf_path"])
                 journal.update_payload(task_id, payload)
             if lecture is None:
-                lecture = Lecture(title=payload["prompt"][:40].strip(), prompt=payload["prompt"],
+                lecture = Lecture(title=(spec.title or payload["prompt"][:40]).strip(), prompt=course_prompt(spec),
                                   status="generating", pdf_path=payload["pdf_path"] or None, markdown_path="")
                 db.add(lecture)
                 db.flush()
@@ -154,14 +176,19 @@ class LectureService:
             if hasattr(workflow, "restore"):
                 workflow.restore(saved["state"], checkpoint=lambda snapshot: journal.checkpoint(task_id, snapshot, STEP_LABELS))
             result = workflow.kickoff(inputs={
-                "user_request": payload["prompt"], "pdf_path": payload["pdf_path"],
-                "pdf_content": payload["pdf_content"], "student_profile": payload["student_profile"]})
+                "user_request": spec.raw_request, "pdf_path": payload["pdf_path"],
+                "pdf_content": payload["pdf_content"], "student_profile": payload["student_profile"],
+                "teaching_spec": spec.model_dump()})
             markdown = str(result).strip()
             if not markdown:
                 raise ValueError("Empty lecture")
             md_path = settings.MARKDOWN_DIR / f"{lecture_id}.md"
             MarkdownService.save_markdown(md_path, markdown)
             lecture.markdown_path = str(md_path)
+            if not spec.title:
+                topic = workflow.state.request.topic if hasattr(workflow, "state") and workflow.state.request else ""
+                if topic.strip():
+                    lecture.title = topic.strip()[:120]
             MarkdownService.save_sections(db, lecture_id, markdown)
             lecture.status, job.status = "completed", "completed"
             db.commit()
