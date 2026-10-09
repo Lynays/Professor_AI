@@ -1,0 +1,12 @@
+
+> frontend@0.0.0 test
+> vitest run --run
+
+
+ RUN  v5.0.3 /Users/wanghaoxuan/.codex/worktrees/8274/ProfessorAI/frontend
+
+
+ Test Files  3 passed (3)
+      Tests  25 passed (25)
+   Start at  20:06:57
+   Duration  3.58s (environment 44%, tests 20%, import 19%, transform 12%, setup 6%)

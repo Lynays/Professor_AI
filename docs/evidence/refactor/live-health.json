@@ -1,0 +1,14 @@
+{
+  "backend": {
+    "url": "http://127.0.0.1:8000/",
+    "status": 200
+  },
+  "frontend": {
+    "url": "http://127.0.0.1:5173/",
+    "status": 200
+  },
+  "frontend_api_proxy": {
+    "url": "http://127.0.0.1:5173/api/history/lectures",
+    "status": 200
+  }
+}

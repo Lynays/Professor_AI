@@ -1,0 +1,11 @@
+{
+  "generation": "isolated deterministic provider; not a real model quality evaluation",
+  "viewport": {
+    "width": 390,
+    "height": 844,
+    "pageWidth": 390
+  },
+  "supplementInput": "filled",
+  "generateButton": "reachable",
+  "freshTabConsole": []
+}

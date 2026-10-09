@@ -1,20 +1,4 @@
-/*
-  拆分说明：
-  这个文件是入口，用 @import 把原来一整份 globals.css
-  按区域拆开的文件重新拼起来。
-
-  重要：下面 @import 的顺序，和原始 globals.css 里
-  各个区块出现的先后顺序完全一致。这一点很关键——
-  文件里有不少同名 class 被重复定义（比如 .centerPanel、
-  .lecturePage、.rightSidebar、.chatMessages::-webkit-scrollbar
-  等），最终生效的样式取决于"谁写在后面"。只要保持这里的
-  import 顺序不变，级联结果就和拆分前完全一样。
-
-  以后要新增样式，优先加到对应主题的文件里；如果要新增
-  一个全新模块，就新建文件并 import 进来，加在哪个位置
-  通常不影响别的模块（除非你故意要复用/覆盖某个已有 class）。
-*/
-
+/* Keep content styles first; refinements owns shared controls and responsive layouts. */
 @import "./base.css";
 @import "./sidebar.css";
 @import "./chat-input.css";
@@ -29,3 +13,7 @@
 
 /* 独立模块，不参与上面的级联覆盖顺序，放在最后即可 */
 @import "./lectureProgress.css";
+
+@import "./refinements.css";
+@import "./appearance.css";
+@import "./teaching-template.css";

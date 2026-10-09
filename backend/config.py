@@ -29,8 +29,14 @@ class Settings(BaseSettings):
 
     PROFILE_DIR: Path = STORAGE_DIR / "profile"
 
-    class Config:
-        env_file = ".env"
+    MODEL_REQUEST_TIMEOUT_SECONDS: int = 180
+
+    MAX_UPLOAD_BYTES: int = 20 * 1024 * 1024
+    MAX_PDF_TEXT_CHARS: int = 200000
+    MAX_GENERATION_CONCURRENCY: int = 2
+    TASK_TTL_SECONDS: int = 3600
+
+    model_config = {"env_file": ".env", "extra": "ignore"}
 
 
 settings = Settings()

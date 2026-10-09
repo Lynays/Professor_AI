@@ -1,0 +1,27 @@
+{
+  "template_id": "relational-algebra",
+  "template_version": 1,
+  "units": 6,
+  "chars": 10701,
+  "semantic_review": {
+    "coverage_ok": true,
+    "scope_ok": true,
+    "examples_ok": true,
+    "coherence_ok": true,
+    "missing_goal_ids": [],
+    "affected_units": [],
+    "issues": []
+  },
+  "sse_step_indexes": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6
+  ],
+  "pdf_uploaded": false,
+  "model": "deterministic test provider",
+  "note": "Synthetic padding validates the workflow, not pedagogical quality."
+}

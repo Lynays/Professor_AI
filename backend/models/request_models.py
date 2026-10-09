@@ -1,96 +1,44 @@
-from pydantic import BaseModel
-from typing import List
-from typing import Optional
+from pydantic import BaseModel, Field, field_validator
 
-
-# ===========================
-# Lecture
-# ===========================
-
-class LectureRequest(BaseModel):
-
-    prompt: str
-
-    api_key: str
-
-    model_name: str
-
-    use_local_model: bool
-
-
-# ===========================
-# Chat
-# ===========================
 
 class ChatRequest(BaseModel):
+    lecture_id: int = Field(gt=0)
+    section_id: int | None = Field(default=None, gt=0)
+    question: str = Field(min_length=1, max_length=10000)
 
-    lecture_id: int
-
-    section_id: str
-
-    question: str
-
-
-# ===========================
-# Settings
-# ===========================
 
 class SettingsRequest(BaseModel):
+    api_key: str = ""
+    model_name: str = Field(min_length=1)
+    use_local_model: bool = False
 
-    api_key: str
+    @field_validator("model_name")
+    @classmethod
+    def nonblank_model(cls, value):
+        if not value.strip():
+            raise ValueError("模型名称不能为空")
+        return value.strip()
 
-    model_name: str
-
-    use_local_model: bool
-
-
-# ===========================
-# Profile
-# ===========================
 
 class ProfileUpdateRequest(BaseModel):
-
-    nickname: str
-
-    major: str
-
-    language: str
-
-    difficulty: str
-
-    learning_style: str
-
-    strengths: str
-
-    weaknesses: str
+    nickname: str = ""
+    major: str = ""
+    language: str = "中文"
+    difficulty: str = ""
+    learning_style: str = ""
+    strengths: str = ""
+    weaknesses: str = ""
 
 
-# ===========================
-# Practice
-# ===========================
+class PracticeGenerateRequest(BaseModel):
+    lecture_id: int = Field(gt=0)
+
 
 class PracticeAnswer(BaseModel):
-
-    question_id: int
-
-    answer: str
+    question_id: int = Field(gt=0)
+    answer: str = Field(max_length=20000)
 
 
 class PracticeSubmitRequest(BaseModel):
-
-    practice_id: int
-
-    answers: List[PracticeAnswer]
-
-
-# ===========================
-# QA
-# ===========================
-
-class QARequest(BaseModel):
-
-    lecture_id: int
-
-    section: Optional[str] = ""
-
-    question: str
+    practice_id: int = Field(gt=0)
+    answers: list[PracticeAnswer] = Field(min_length=1, max_length=7)

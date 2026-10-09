@@ -1,22 +1,4 @@
-from backend.crews.lecture_crew import LectureCrew
-from backend.crews.practice_crew import PracticeCrew
-from backend.crews.profile_crew import ProfileCrew
+"""Compatibility import; execution now uses Agents and Skills."""
+from backend.runtime.agent_manager import AgentManager
 
-class CrewManager:
-
-    @staticmethod
-    def lecture(task_callback=None):
-
-        return LectureCrew.build(task_callback=task_callback)
-
-    @staticmethod
-    def practice(
-            lecturer_task,
-    ):
-        return PracticeCrew.build(
-            lecturer_task
-        )
-
-    @staticmethod
-    def profile():
-        return ProfileCrew.build()
+CrewManager = AgentManager

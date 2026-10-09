@@ -1,74 +1,36 @@
-import { ReactNode } from "react";
+import type { ReactNode } from "react";
 import { usePDFStore } from "../../store/pdfStore";
+import { useLectureStore } from "../../store/lectureStore";
 
 interface Props {
-    level: number;
-    children: ReactNode;
+  level: number;
+  sectionId?: number;
+  children: ReactNode;
 }
-
-function getText(node: ReactNode): string {
-
-    if (typeof node === "string") return node;
-
-    if (typeof node === "number") return String(node);
-
-    if (Array.isArray(node)) {
-
-        return node.map(getText).join("");
-
-    }
-
-    return "";
-
-}
-
-export default function MarkdownSection({
-
-    level,
-    children
-
-}: Props) {
-
-    const open = usePDFStore(state => state.open);
-
-    const setSection = usePDFStore(state => state.setSection);
-
-    const selected = usePDFStore(state => state.selectedSection);
-
-    const text = getText(children);
-
-    const Tag = `h${level}` as keyof JSX.IntrinsicElements;
-
-    return (
-
-        <Tag
-
-            id={text}
-
-            className={
-
-                selected === text
-
-                    ? `markdownHeading heading${level} activeHeading`
-
-                    : `markdownHeading heading${level}`
-
-            }
-
-            onClick={() => {
-
-                setSection(text);
-
-                open();
-
-            }}
-
+export default function MarkdownSection({ level, sectionId, children }: Props) {
+  const setSection = usePDFStore((state) => state.setSection);
+  const selected = usePDFStore((state) => state.selectedSectionId);
+  const section = useLectureStore((state) =>
+    state.sections.find((item) => item.id === sectionId),
+  );
+  const Tag = `h${level}` as "h1" | "h2" | "h3" | "h4" | "h5" | "h6";
+  return (
+    <Tag
+      id={sectionId ? `section-${sectionId}` : undefined}
+      className={`markdownHeading heading${level}${sectionId && selected === sectionId ? " activeHeading" : ""}`}
+    >
+      {section ? (
+        <button
+          className="headingButton"
+          aria-pressed={selected === section.id}
+          title="选择此章节作为问答范围"
+          onClick={() => setSection(section.id, section.title)}
         >
-
-            {children}
-
-        </Tag>
-
-    );
-
+          {children}
+        </button>
+      ) : (
+        children
+      )}
+    </Tag>
+  );
 }

@@ -1,0 +1,110 @@
+"""Internal schemas mirror existing tasks; public DTOs are unchanged."""
+from pydantic import BaseModel, Field, StrictBool, model_validator
+from backend.teaching_templates.models import TeachingSpec, LectureReview
+
+
+class TeachingRequest(BaseModel):
+    topic: str = Field(min_length=1)
+    target_audience: str
+    teaching_style: str
+    depth: str
+    special_requirements: list[str]
+
+
+class MaterialAnalysis(BaseModel):
+    core_concepts: list[str] = Field(default_factory=list)
+    definitions: list[str] = Field(default_factory=list)
+    formulas: list[str] = Field(default_factory=list)
+    examples: list[str] = Field(default_factory=list)
+    practices: list[str] = Field(default_factory=list)
+    supplementary_materials: list[str] = Field(default_factory=list)
+
+
+class Dependencies(BaseModel):
+    required_prerequisites: list[str]
+    must_explain_before_main_topic: list[str]
+    recommended_order: list[str]
+
+
+class LessonItem(BaseModel):
+    title: str = Field(min_length=1)
+    objective: str = Field(min_length=1)
+    concepts: list[str]
+
+
+class TeachingOutline(BaseModel):
+    lesson_flow: list[LessonItem] = Field(min_length=1)
+
+
+class OutlineReview(BaseModel):
+    coverage_score: float = Field(ge=0, le=100, allow_inf_nan=False)
+    ordering_ok: StrictBool
+    depth_ok: StrictBool
+    redundancy_found: StrictBool
+    missing_topics: list[str]
+    repair_needed: StrictBool
+    repair_suggestions: list[str]
+
+
+STEPS = ("request", "material", "dependencies", "outline", "review", "repaired_outline", "markdown")
+STEP_LABELS = ["理解学习需求", "分析教材内容（无 PDF 时跳过教材）", "分析知识点依赖",
+               "构建课程大纲", "检查大纲质量", "修订课程大纲", "生成讲义"]
+
+
+class LectureState(BaseModel):
+    id: str = ""
+    version: int = 2
+    user_request: str = ""
+    pdf_path: str = ""
+    pdf_content: str = ""
+    student_profile: str = ""
+    completed: list[str] = Field(default_factory=list)
+    request: TeachingRequest | None = None
+    material: MaterialAnalysis | None = None
+    dependencies: Dependencies | None = None
+    outline: TeachingOutline | None = None
+    review: OutlineReview | None = None
+    repaired_outline: TeachingOutline | None = None
+    markdown: str = ""
+    teaching_spec: TeachingSpec | None = None
+    lecture_parts: list[str] = Field(default_factory=list)
+    lecture_review: LectureReview | None = None
+    lecture_audits: int = Field(default=0, ge=0, le=2)
+    repaired_units: list[int] = Field(default_factory=list)
+    pending_unit_repair: int | None = None
+    planning_attempts: int = Field(default=0, ge=0, le=2)
+
+    @model_validator(mode="before")
+    @classmethod
+    def migrate_v1(cls, value):
+        if isinstance(value, dict) and value.get("version") == 1:
+            return {**value, "version": 2}
+        return value
+
+    @model_validator(mode="after")
+    def valid_checkpoint(self):
+        if self.version != 2 or self.completed != list(STEPS[:len(self.completed)]):
+            raise ValueError("Invalid or incompatible workflow checkpoint")
+        if self.teaching_spec and self.teaching_spec.adaptive and not self.teaching_spec.resolved and len(self.completed) > 2:
+            raise ValueError("Adaptive teaching must be planned before dependencies")
+        for step in self.completed:
+            if not getattr(self, step):
+                raise ValueError("Checkpoint is missing a completed step output")
+        if self.lecture_parts:
+            if not self.teaching_spec or len(self.lecture_parts) > len(self.teaching_spec.units) or len(self.completed) < 6:
+                raise ValueError("Invalid lecture unit checkpoint")
+            if any(not part.strip() for part in self.lecture_parts):
+                raise ValueError("Empty lecture unit checkpoint")
+        if len(set(self.repaired_units)) != len(self.repaired_units) or any(i < 0 or i >= len(self.lecture_parts) for i in self.repaired_units):
+            raise ValueError("Invalid repaired unit checkpoint")
+        if self.pending_unit_repair is not None and not (0 <= self.pending_unit_repair <= len(self.lecture_parts)):
+            raise ValueError("Invalid pending repair checkpoint")
+        if self.lecture_review or self.lecture_audits or self.pending_unit_repair is not None:
+            if not self.teaching_spec or not self.teaching_spec.units or len(self.completed) < 6:
+                raise ValueError("Review/repair requires a template and completed planning")
+        if self.lecture_audits and self.lecture_review is None:
+            raise ValueError("Audit checkpoint is missing its review")
+        if self.teaching_spec and self.teaching_spec.units and "markdown" in self.completed:
+            if len(self.lecture_parts) != len(self.teaching_spec.units) or not self.lecture_review or not self.lecture_review.passed:
+                raise ValueError("Completed template course requires accepted units and review")
+        return self

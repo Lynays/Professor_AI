@@ -1,0 +1,23 @@
+{
+  "courses": [
+    {
+      "title": "SQL 查询基础",
+      "status": "completed",
+      "mode": "template",
+      "original_request": "SQL 查询基础",
+      "units": 6,
+      "resolved": true,
+      "characters": 10698
+    },
+    {
+      "title": "函数",
+      "status": "completed",
+      "mode": "custom",
+      "original_request": "请以历史教师身份，用英文讲解文艺复兴，长度500字。",
+      "units": 0,
+      "resolved": null,
+      "characters": 53
+    }
+  ],
+  "note": "deterministic model, synthetic padding; not real teaching quality"
+}

@@ -1,0 +1,16 @@
+{
+  "branch": "codex/teaching-agent-skills",
+  "baseline": "c46c743",
+  "main": "1664129",
+  "main_unchanged": true,
+  "markdown_files_unchanged": 28,
+  "frontend_source_files_unchanged": 60,
+  "openapi_unchanged": true,
+  "backend_tests": 52,
+  "frontend_tests": 13,
+  "frontend_build": "passed",
+  "frontend_lint": "passed",
+  "browser_smoke": "passed with deterministic provider and temporary database",
+  "browser_console_warnings_errors": 0,
+  "real_provider_calls": 0
+}

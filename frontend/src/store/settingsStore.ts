@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 
-interface Settings {
+export interface Settings {
 
     apiKey: string;
 
@@ -64,7 +64,8 @@ export const useSettingsStore = create<SettingsStore>()(
         }),
 
         {
-            name: "professorai-settings", // localStorage 的 key 名
+            name: "professorai-settings-v2",
+            partialize: state => ({ settings: { ...state.settings, apiKey: "" } }),
         }
 
     )

@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, UTC
 
 from sqlalchemy import Column
 from sqlalchemy import Integer
@@ -32,11 +32,14 @@ class Lecture(Base):
 
     prompt = Column(Text)
 
+    status = Column(String(20), default="completed")
+    error = Column(Text)
+
     markdown_path = Column(Text)
 
     pdf_path = Column(Text)
 
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=lambda: datetime.now(UTC))
 
 
 class ChatHistory(Base):
@@ -52,11 +55,10 @@ class ChatHistory(Base):
 
     answer = Column(Text)
 
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=lambda: datetime.now(UTC))
 
     status = Column(String(20))
 
-    created_at = Column(DateTime)
 
     updated_at = Column(DateTime)
 
@@ -81,7 +83,7 @@ class Profile(Base):
 
     weaknesses = Column(Text)
 
-    updated_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=lambda: datetime.now(UTC))
 
 class LectureSection(Base):
 
@@ -113,11 +115,14 @@ class Practice(Base):
 
     lecture_id = Column(Integer)
 
+    status = Column(String(20), default="generated")
+    explanation = Column(Text)
+
     total_score = Column(Float, default=0)
 
     passed = Column(Boolean, default=False)
 
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=lambda: datetime.now(UTC))
 
 class StudentProfile(Base):
 
@@ -141,8 +146,8 @@ class StudentProfile(Base):
 
     updated_at = Column(
         DateTime,
-        default=datetime.utcnow,
-        onupdate=datetime.utcnow
+        default=lambda: datetime.now(UTC),
+        onupdate=lambda: datetime.now(UTC)
     )
 class PracticeQuestion(Base):
 
@@ -169,3 +174,12 @@ class PracticeQuestion(Base):
     score = Column(Float)
 
     explanation = Column(Text)
+
+class GenerationTask(Base):
+    __tablename__ = "generation_tasks"
+    id = Column(String(36), primary_key=True)
+    lecture_id = Column(Integer, ForeignKey("lectures.id"))
+    status = Column(String(20), default="queued")
+    error = Column(Text)
+    created_at = Column(DateTime, default=lambda: datetime.now(UTC))
+    updated_at = Column(DateTime, default=lambda: datetime.now(UTC), onupdate=lambda: datetime.now(UTC))

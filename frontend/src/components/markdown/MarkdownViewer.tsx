@@ -1,93 +1,98 @@
+import { BookOpen, LoaderCircle } from "lucide-react";
 import ReactMarkdown from "react-markdown";
-
+import type { Components } from "react-markdown";
+import type { Root, RootContent, Element } from "hast";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
-
 import rehypeKatex from "rehype-katex";
-
 import "katex/dist/katex.min.css";
-
 import MarkdownToolbar from "./MarkdownToolbar";
 import MarkdownSection from "./MarkdownSection";
-
 import { useLectureStore } from "../../store/lectureStore";
 
 export default function MarkdownViewer() {
-
-    const markdown = useLectureStore(
-        state => state.markdown
-    );
-
-    return (
-
-        <div className="markdownContainer">
-
-            <MarkdownToolbar />
-
-            <div className="markdownContent">
-
-                <div className="markdownBody">
-
-                    <ReactMarkdown
-
-                        remarkPlugins={[
-                            remarkGfm,
-                            remarkMath
-                        ]}
-
-                        rehypePlugins={[
-                            rehypeKatex
-                        ]}
-
-                        components={{
-
-                            h1(props) {
-
-                                return (
-                                    <MarkdownSection level={1}>
-                                        {props.children}
-                                    </MarkdownSection>
-                                );
-
-                            },
-
-                            h2(props) {
-
-                                return (
-                                    <MarkdownSection level={2}>
-                                        {props.children}
-                                    </MarkdownSection>
-                                );
-
-                            },
-
-                            h3(props) {
-
-                                return (
-                                    <MarkdownSection level={3}>
-                                        {props.children}
-                                    </MarkdownSection>
-                                );
-
-                            }
-
-                        }}
-
-                    >
-
-                        {
-                            markdown ||
-                            "# Welcome\n\nPlease start a lecture."
-                        }
-
-                    </ReactMarkdown>
-
-                </div>
-
+  const loading = useLectureStore((state) => state.detailLoading);
+  const status = useLectureStore((state) => state.status);
+  const markdown = useLectureStore((state) => state.markdown);
+  const sections = useLectureStore((state) => state.sections);
+  // Match headings by document order, so repeated/formatted titles remain distinct.
+  const assignSectionIds = () => (tree: Root) => {
+    let index = 0;
+    function visit(node: Root | RootContent) {
+      if (node.type === "element" && /^h[1-6]$/.test(node.tagName)) {
+        const section = sections[index++];
+        if (section) node.properties["data-section-id"] = section.id;
+      }
+      if ("children" in node) node.children.forEach(visit);
+    }
+    visit(tree);
+  };
+  const heading =
+    (level: number): Components["h1"] =>
+    ({ node, children }) => {
+      const value = (node as Element | undefined)?.properties[
+        "data-section-id"
+      ];
+      return (
+        <MarkdownSection
+          level={level}
+          sectionId={typeof value === "number" ? value : undefined}
+        >
+          {children}
+        </MarkdownSection>
+      );
+    };
+  return (
+    <div className="markdownContainer">
+      <MarkdownToolbar />
+      <div className="markdownContent">
+        <div className="markdownBody">
+          {loading ? (
+            <div className="emptyState">
+              <LoaderCircle className="spin" size={32} />
+              <h2>正在打开课程…</h2>
             </div>
-
+          ) : !markdown ? (
+            <div className="emptyState">
+              <span className="emptyIcon">
+                <BookOpen size={34} />
+              </span>
+              <h2>
+                {status === "failed"
+                  ? "这节课程生成失败"
+                  : status === "generating"
+                    ? "这节课程还在生成"
+                    : "探索，理解，掌握"}
+              </h2>
+              <p>
+                在下方输入想学习的主题，
+                <br />
+                也可以添加 PDF 教材，让讲解更贴近你的课程。
+              </p>
+              <div className="emptySteps">
+                <span>01 提出学习主题</span>
+                <span>02 阅读专属讲解</span>
+                <span>03 问答与练习</span>
+              </div>
+            </div>
+          ) : (
+            <ReactMarkdown
+              remarkPlugins={[remarkGfm, remarkMath]}
+              rehypePlugins={[assignSectionIds, rehypeKatex]}
+              components={{
+                h1: heading(1),
+                h2: heading(2),
+                h3: heading(3),
+                h4: heading(4),
+                h5: heading(5),
+                h6: heading(6),
+              }}
+            >
+              {markdown || "# 欢迎\n\n请开始一节课程。"}
+            </ReactMarkdown>
+          )}
         </div>
-
-    );
-
+      </div>
+    </div>
+  );
 }

@@ -11,12 +11,19 @@ from backend.api.chat import router as chat_router
 from backend.api.practice import router as practice_router
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    Base.metadata.create_all(bind=engine)
-    yield
+    from backend.database.init_db import init_database
+    from backend.services.lecture_service import LectureService
+    init_database()
+    await LectureService.recover()
+    try:
+        yield
+    finally:
+        await LectureService.drain()
 
 app = FastAPI(
     title="ProfessorAI",
-    version="1.0.0"
+    version="1.0.0",
+    lifespan=lifespan
 )
 
 app.add_middleware(
@@ -40,3 +47,8 @@ async def root():
         "name": "ProfessorAI Backend",
         "status": "running"
     }
+
+@app.exception_handler(Exception)
+async def unexpected_error(request, exc):
+    from fastapi.responses import JSONResponse
+    return JSONResponse(status_code=500, content={"detail": "服务执行失败，请检查配置或稍后重试"})

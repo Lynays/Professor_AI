@@ -14,7 +14,7 @@ class AgentFactory:
         tools=None,
         max_iter=5,
         max_rpm=12,
-        verbose=True,
+        verbose=False,
     ):
 
         return Agent(

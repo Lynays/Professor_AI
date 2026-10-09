@@ -1,57 +1,46 @@
-from sqlalchemy.orm import Session
-
-from backend.database.models import LectureSection
-
-from backend.crews.crew_manager import CrewManager
+import json
+from fastapi import HTTPException
+from backend.database.models import Lecture, LectureSection, ChatHistory
+from backend.runtime.agent_manager import AgentManager
+from backend.core.model_manager import ModelManager
+from backend.services.content_service import read_markdown
+from backend.teaching_templates.registry import course_spec
 
 
 class ChatService:
-
     @staticmethod
-    def ask(
-
-        db: Session,
-
-        lecture_id: int,
-
-        section_id: str,
-
-        question: str
-
-    ):
-
-        section = db.query(
-
-            LectureSection
-
-        ).filter(
-            LectureSection.lecture_id == lecture_id,
-            LectureSection.title == section_id
-
-        ).first()
-
-        if section is None:
-
-            raise ValueError(
-
-                "Section not found."
-
-            )
-
-        crew = CrewManager.qa()
-
-        result = crew.kickoff(
-
-            inputs={
-
-                "lecture_content": section.content,
-
-                "section_title": section.title,
-
-                "question": question
-
-            }
-
-        )
-
-        return str(result)
+    def ask(db, lecture_id, section_id, question):
+        lecture = db.get(Lecture, lecture_id)
+        if not lecture:
+            raise HTTPException(404, "课程不存在")
+        content = read_markdown(lecture)
+        title = "全课问答"
+        if section_id is not None:
+            section = db.query(LectureSection).filter_by(
+                lecture_id=lecture_id, id=section_id).first()
+            if not section:
+                raise HTTPException(404, "章节不存在")
+            # Include descendants until the next heading at the same/higher level.
+            sections = db.query(LectureSection).filter_by(lecture_id=lecture_id).order_by(LectureSection.order).all()
+            selected = []
+            for item in sections:
+                if item.order < section.order:
+                    continue
+                if item.order > section.order and item.level <= section.level:
+                    break
+                selected.append(f"{'#' * item.level} {item.title}\n{item.content}")
+            content, title = "\n".join(selected), section.title
+        history = db.query(ChatHistory).filter_by(lecture_id=lecture_id).order_by(ChatHistory.id.desc()).limit(10).all()
+        ModelManager.configure_saved(db)
+        result = AgentManager.qa().kickoff(inputs={
+            "lecture_content": content, "section_title": title, "question": question,
+            "chat_history": json.dumps([{"question": h.question, "answer": h.answer}
+                                        for h in reversed(history)], ensure_ascii=False),
+            "teaching_spec": course_spec(lecture.prompt).model_dump()})
+        answer = str(result).strip()
+        if not answer:
+            raise HTTPException(502, "AI 未返回有效回复")
+        db.add(ChatHistory(lecture_id=lecture_id, section=title,
+                           question=question, answer=answer))
+        db.commit()
+        return answer
