@@ -409,8 +409,8 @@ def test_cancelled_upload_releases_admission_slot(system, monkeypatch):
 
 
 def test_all_preexisting_markdown_documents_remain_unchanged():
+    from markdown_baselines import assert_historical_markdown
     root = Path(__file__).resolve().parents[1]
     baseline = json.loads((root / "docs/evidence/refactor/markdown-baseline.json").read_text())
     assert len(baseline) == 28
-    assert all((root / name).is_file() and hashlib.sha256((root / name).read_bytes()).hexdigest() == sha
-               for name, sha in baseline.items())
+    assert_historical_markdown(root, baseline)

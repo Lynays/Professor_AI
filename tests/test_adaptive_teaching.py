@@ -221,7 +221,7 @@ def test_blank_glossary_fields_are_not_accepted(field):
 
 
 def test_all_existing_markdown_remains_unchanged():
-    import hashlib
+    from markdown_baselines import assert_historical_markdown
     root=Path(__file__).resolve().parents[1]
     manifest=json.loads((root/'docs/evidence/adaptive-teaching/markdown-baseline.json').read_text())
-    assert all(hashlib.sha256((root/p).read_bytes()).hexdigest()==digest for p,digest in manifest.items())
+    assert_historical_markdown(root, manifest)

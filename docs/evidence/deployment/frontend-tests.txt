@@ -1,0 +1,11 @@
+> frontend@0.0.0 test
+> vitest run
+
+
+ RUN  v5.0.3 /private/tmp/professorai-deploy-project/frontend
+
+
+ Test Files  3 passed (3)
+      Tests  26 passed (26)
+   Start at  11:58:03
+   Duration  1.54s (environment 39%, tests 21%, import 19%, transform 11%, setup 9%)

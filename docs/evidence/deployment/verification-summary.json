@@ -1,0 +1,23 @@
+{
+  "date": "2026-10-09",
+  "platform": "macOS-26.5.2-arm64-arm-64bit-Mach-O",
+  "architecture": "arm64",
+  "python": "3.13.3",
+  "node": "v26.5.0",
+  "npm": "11.17.0",
+  "venv_inherits_global_packages": false,
+  "python_install": "Pinned runtime requirements and pytest 9.1.1 installed from PyPI in fresh venv",
+  "pip_check": "passed",
+  "backend_tests": {
+    "passed": 92
+  },
+  "frontend_install": "npm ci in separate project copy with shared/",
+  "frontend_tests": {
+    "passed": 26
+  },
+  "frontend_lint": "passed",
+  "frontend_build": "passed",
+  "model_calls": 0,
+  "production_templates": "not executed on Linux; target server must validate Nginx/systemd",
+  "live_environment": "Existing running .venv and global packages preserved; clean installation tested separately"
+}

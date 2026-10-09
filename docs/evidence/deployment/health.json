@@ -1,0 +1,30 @@
+{
+  "fresh_python_environment": true,
+  "isolated_database": true,
+  "no_model_requests": true,
+  "http": {
+    "/": {
+      "status": 200,
+      "data": {
+        "name": "ProfessorAI Backend",
+        "status": "running"
+      }
+    },
+    "/api/settings": {
+      "status": 200,
+      "data": {
+        "success": false
+      }
+    },
+    "/api/history/lectures": {
+      "status": 200,
+      "data": []
+    },
+    "/openapi.json": {
+      "status": 200,
+      "data": {
+        "path_count": 14
+      }
+    }
+  }
+}

@@ -249,10 +249,10 @@ def test_bad_lecture_acceptance_does_not_publish_markdown(system,monkeypatch):
 
 
 def test_all_preexisting_markdown_frozen():
-    import hashlib
+    from markdown_baselines import assert_historical_markdown
     root=Path(__file__).resolve().parents[1]
     baseline=json.loads((root/'docs/evidence/teaching-template/markdown-baseline.json').read_text())
-    assert all(hashlib.sha256((root/p).read_bytes()).hexdigest()==digest for p,digest in baseline.items())
+    assert_historical_markdown(root, baseline)
 
 
 def test_long_course_survives_process_kill_during_third_unit(system):

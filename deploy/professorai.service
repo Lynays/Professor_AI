@@ -1,0 +1,22 @@
+[Unit]
+Description=ProfessorAI FastAPI backend
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=professorai
+Group=professorai
+WorkingDirectory=/srv/Professor_AI
+EnvironmentFile=-/srv/Professor_AI/.env
+Environment=PYTHONUNBUFFERED=1
+Environment=OTEL_SDK_DISABLED=true
+Environment=CREWAI_DISABLE_TELEMETRY=true
+ExecStart=/srv/Professor_AI/.venv/bin/python -m uvicorn backend.app:app --host 127.0.0.1 --port 8000 --workers 1 --timeout-graceful-shutdown 1800
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=1800
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
