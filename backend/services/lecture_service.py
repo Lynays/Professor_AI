@@ -133,7 +133,7 @@ class LectureService:
             if saved is None:
                 raise ValueError("Task journal missing")
             payload = saved["payload"]
-            spec = TeachingSpec.model_validate(payload["teaching_spec"]) if "teaching_spec" in payload else resolve_request(payload["prompt"])
+            spec = TeachingSpec.model_validate(payload["teaching_spec"]) if "teaching_spec" in payload else TeachingSpec(raw_request=payload["prompt"])
             job = db.get(GenerationTask, task_id)
             if job is None:
                 journal.delete(task_id)
@@ -185,6 +185,13 @@ class LectureService:
             md_path = settings.MARKDOWN_DIR / f"{lecture_id}.md"
             MarkdownService.save_markdown(md_path, markdown)
             lecture.markdown_path = str(md_path)
+            if hasattr(workflow, "state") and workflow.state.teaching_spec:
+                spec = workflow.state.teaching_spec
+                if spec.adaptive and not spec.resolved:
+                    raise ValueError("Unresolved teaching course")
+                lecture.prompt = course_prompt(spec)
+                if spec.title:
+                    lecture.title = spec.title
             if not spec.title:
                 topic = workflow.state.request.topic if hasattr(workflow, "state") and workflow.state.request else ""
                 if topic.strip():

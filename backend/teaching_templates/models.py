@@ -1,16 +1,18 @@
-from pydantic import BaseModel, Field, StrictBool, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
 
 
 class Goal(BaseModel):
-    id: str
-    text: str
+    model_config = ConfigDict(str_strip_whitespace=True)
+    id: str = Field(min_length=1)
+    text: str = Field(min_length=1)
 
 
 class Term(BaseModel):
-    english: str
-    chinese: str
-    japanese: str
-    explanation: str
+    model_config = ConfigDict(str_strip_whitespace=True)
+    english: str = Field(min_length=1)
+    chinese: str = Field(min_length=1)
+    japanese: str = Field(min_length=1)
+    explanation: str = Field(min_length=1)
 
 
 class TeachingUnit(BaseModel):
@@ -25,6 +27,8 @@ class TeachingUnit(BaseModel):
 class TeachingSpec(BaseModel):
     id: str = "custom"
     version: int = 1
+    adaptive: bool = False
+    resolved: bool = True
     title: str = ""
     description: str = ""
     raw_request: str = ""
@@ -48,6 +52,10 @@ class TeachingSpec(BaseModel):
 
     @model_validator(mode="after")
     def consistent_units(self):
+        if self.adaptive and not self.resolved:
+            if self.goals or self.course_order or self.terms or self.units:
+                raise ValueError("Unresolved teaching style cannot contain a course plan")
+            return self
         if self.id != "custom":
             goal_ids = {g.id for g in self.goals}
             if not self.units or len(goal_ids) != len(self.goals):
@@ -60,7 +68,31 @@ class TeachingSpec(BaseModel):
                 raise ValueError("Invalid unit character budget")
             if sum(u.min_chars for u in self.units) < self.min_chars or sum(u.max_chars for u in self.units) > self.max_chars:
                 raise ValueError("Unit budgets must fit the lecture budget")
+            terms = {t.english for t in self.terms}
+            introduced = [t for u in self.units for t in u.introduce_terms]
+            if len(terms) != len(self.terms) or set(introduced) != terms or len(introduced) != len(terms):
+                raise ValueError("Each course term must be introduced exactly once")
         return self
+
+
+class PlannedUnit(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+    title: str = Field(min_length=1)
+    topics: list[str] = Field(min_length=1)
+    goal_ids: list[str] = Field(min_length=1)
+    introduce_terms: list[str]
+
+
+class CoursePlan(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+    title: str = Field(min_length=1)
+    role: str = Field(min_length=1)
+    student: str = Field(min_length=1)
+    course_basis: str = Field(min_length=1)
+    goals: list[Goal] = Field(min_length=1, max_length=40)
+    course_order: list[str] = Field(min_length=1, max_length=40)
+    terms: list[Term] = Field(max_length=30)
+    units: list[PlannedUnit] = Field(min_length=6, max_length=6)
 
 
 class LectureReview(BaseModel):

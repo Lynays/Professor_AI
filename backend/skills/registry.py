@@ -13,6 +13,7 @@ NAMES = frozenset({
     "check-outline", "repair-outline", "write-lecture", "answer-question",
     "generate-practice", "evaluate-answers", "update-learning-profile",
     "review-lecture",
+    "plan-teaching-course", "review-teaching-course",
 })
 
 

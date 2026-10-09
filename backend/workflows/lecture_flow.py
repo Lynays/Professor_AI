@@ -74,6 +74,10 @@ class LectureFlow(Flow[LectureState]):
 
     @listen(analyze_material)
     async def analyze_dependencies(self):
+        self._ensure_spec()
+        if self.state.teaching_spec.adaptive and not self.state.teaching_spec.resolved:
+            from backend.teaching_templates.planner import plan_course
+            await plan_course(self)
         return await self._execute("dependencies", "analyze-dependencies", Dependencies,
                                    {"request": self.state.request, "material": self.state.material})
 

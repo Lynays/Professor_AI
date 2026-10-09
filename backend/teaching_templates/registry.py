@@ -7,6 +7,14 @@ from backend.teaching_templates.models import TeachingSpec
 PREFIX = "[PROFESSORAI_TEACHING_TEMPLATE_V1]\n"
 SNAPSHOT_PREFIX = "[PROFESSORAI_TEACHING_SNAPSHOT_V1]\n"
 CATALOG = Path(__file__).resolve().parents[2] / "shared" / "teaching-templates.json"
+UNIVERSAL = CATALOG.with_name("universal-teaching.json")
+
+
+def universal_spec(request: str) -> TeachingSpec:
+    if not request.strip():
+        raise HTTPException(422, "请输入学习主题或课程要求")
+    data = json.loads(UNIVERSAL.read_text(encoding="utf-8"))
+    return TeachingSpec.model_validate({**data, "raw_request": request, "additional_request": request.strip()})
 
 
 def resolve_request(prompt: str) -> TeachingSpec:
@@ -19,9 +27,14 @@ def resolve_request(prompt: str) -> TeachingSpec:
         selection = json.loads(transport_prompt[len(PREFIX):])
         if set(selection) != {"template_id", "template_version", "request"} or not isinstance(selection["request"], str):
             raise ValueError("Invalid template selection")
-        template = next(t for t in json.loads(CATALOG.read_text()) if t["id"] == selection["template_id"])
+        if selection["template_id"] == "universal-teaching":
+            template = json.loads(UNIVERSAL.read_text(encoding="utf-8"))
+        else:
+            template = next(t for t in json.loads(CATALOG.read_text()) if t["id"] == selection["template_id"])
         if type(selection["template_version"]) is not int or selection["template_version"] != template["version"]:
             raise ValueError("Unsupported template version")
+        if template.get("adaptive"):
+            return universal_spec(selection["request"])
         spec = TeachingSpec.model_validate(template)
         spec.additional_request = selection["request"].strip()
         spec.raw_request = json.dumps(template, ensure_ascii=False) + "\n本次补充要求：\n" + spec.additional_request

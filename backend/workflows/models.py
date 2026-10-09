@@ -72,6 +72,7 @@ class LectureState(BaseModel):
     lecture_audits: int = Field(default=0, ge=0, le=2)
     repaired_units: list[int] = Field(default_factory=list)
     pending_unit_repair: int | None = None
+    planning_attempts: int = Field(default=0, ge=0, le=2)
 
     @model_validator(mode="before")
     @classmethod
@@ -84,6 +85,8 @@ class LectureState(BaseModel):
     def valid_checkpoint(self):
         if self.version != 2 or self.completed != list(STEPS[:len(self.completed)]):
             raise ValueError("Invalid or incompatible workflow checkpoint")
+        if self.teaching_spec and self.teaching_spec.adaptive and not self.teaching_spec.resolved and len(self.completed) > 2:
+            raise ValueError("Adaptive teaching must be planned before dependencies")
         for step in self.completed:
             if not getattr(self, step):
                 raise ValueError("Checkpoint is missing a completed step output")

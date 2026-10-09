@@ -81,8 +81,11 @@ async def write_course(flow):
                 "只输出本教学单元的完整 Markdown 正文，不输出计划或验收声明。严格按 unit.topics 的顺序授课，"
                 "覆盖 unit.goal_ids；按 unit 的字符预算写足内容。第一单元以指定课程一级标题开始，"
                 "其他单元用二级标题。第一次使用术语之前给出指定英中日定义，章节标题也算首次出现（课程总标题除外）；"
-                "后续统一英文。延续已生成单元的例子和记号，不重讲其他单元。每个运算体现查询目标、"
-                "输入 Relation、条件、逐行结果及与其他操作的关系。缺失/不可读的课件表格不可补造为原表格。"
+                "后续统一英文。延续已生成单元的例子和记号，不重讲其他单元。每个概念体现真实问题、"
+                "适用前提、操作或推理过程、结果意义及与其他概念的关系。"
+                "数据/算法操作追踪输入条件输出，其他主题使用适合学科的案例与证据。"
+                "按选定教学规范授课，不把数据库运算或 Relation 强加到其他主题。"
+                "缺失/不可读的课件表格不可补造为原表格。"
             ),
         }
         result = await runner.arun("write-lecture", state.model_dump(), context=context)
@@ -115,7 +118,7 @@ async def write_course(flow):
         count = character_count(markdown)
         if not spec.min_chars <= count <= spec.max_chars:
             raise HTTPException(502, f"讲义字符数 {count} 未达到模板要求 {spec.min_chars}～{spec.max_chars}")
-        result = await runner.arun("review-lecture", state.model_dump(), context={
+        result = await runner.arun("review-teaching-course" if spec.adaptive else "review-lecture", state.model_dump(), context={
             "lecture": markdown, "teaching_spec": spec.model_dump(),
             "units": [u.model_dump() for u in spec.units],
             "pdf_source": state.pdf_content if state.pdf_path else "没有上传 PDF。",

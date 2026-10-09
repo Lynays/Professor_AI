@@ -1,0 +1,12 @@
+{
+  "mobile": {
+    "mode": "universal-teaching",
+    "pageWidth": 390,
+    "topic": "微积分入门",
+    "width": 390
+  },
+  "sqlCourse": "completed using deterministic provider",
+  "customCourse": "completed using deterministic provider",
+  "console": [],
+  "note": "Synthetic content verifies workflows, not model teaching quality."
+}
