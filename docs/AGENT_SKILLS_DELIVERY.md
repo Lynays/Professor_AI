@@ -148,7 +148,7 @@ OTEL_SDK_DISABLED=true CREWAI_DISABLE_TELEMETRY=true .venv/bin/python -m uvicorn
 VITE_API_BASE_URL=/api npm run dev -- --host 127.0.0.1 --port 5173 --strictPort
 ```
 
-后端接口文档：**http://127.0.0.1:8000/docs**。需要准备环境时沿用 `requirements-dev.txt`；新增直接依赖 cryptography 和 PyYAML，实测版本记录在 `requirements-tested.txt`。
+后端接口文档：**http://127.0.0.1:8000/docs**。当前环境使用 `requirements.txt` 安装运行依赖，其中包含本阶段新增的直接依赖 cryptography 和 PyYAML；开发验证需另行安装 `pytest>=8,<10`。当时实测的具体版本可从本报告对应的历史提交查看。
 
 运行全部后端验收：
 

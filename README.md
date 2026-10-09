@@ -17,7 +17,7 @@ AI 驱动的教学平台。React + FastAPI + CrewAI，支持生成讲义、PDF �
 
 ## 本地运行
 
-Python 建议使用独立虚拟环境；环境配置可参照 .env.example，不覆盖已有密钥配置。
+Python 建议使用独立虚拟环境；环境配置可参照 .env.example，不覆盖已有密钥配置。本地 .env 和 .idea/ 不纳入 Git；仓库保留 .env.example 作为配置模板。
 
 ```bash
 python3 -m venv .venv
@@ -40,12 +40,15 @@ npm run dev
 
 ## 验证
 
+以下步骤供开发者验证代码；普通使用者按本地运行步骤安装即可。
+
 ```bash
-python3 -m pip install -r requirements-dev.txt
+python3 -m pip install -r requirements.txt
+python3 -m pip install 'pytest>=8,<10'
 python3 -m pytest -q
 cd frontend
 npm run build
 npm run lint
 ```
 
-后端测试使用临时数据库和模拟 AI，不调用真实提供商、不消耗模型额度。requirements-tested.txt 记录第一阶段验证使用的直接依赖版本，仅作兼容性基线，不是完整依赖锁文件。
+requirements.txt 仅包含后端运行依赖，测试工具 pytest 由开发者按需单独安装。后端测试使用临时数据库和模拟 AI，不调用真实提供商、不消耗模型额度。

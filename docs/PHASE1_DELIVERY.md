@@ -84,7 +84,7 @@
 | `git diff --check` | 通过 | 本地执行 |
 | 实际 CrewAI 构建 | QA/出题/评分/画像各 1 Task，课程 7 Task 均可构造 | 本地构造，不 kickoff，不访问提供商 |
 
-测试使用独立临时 SQLite、临时上传和讲义目录，以及确定性的 Crew 替身；未覆盖真实模型回复质量、外部模型 API、Ollama 连通性。测试环境使用 Python 3.13 虚拟环境并继承已有系统依赖，再补装 SQLAlchemy、PyMuPDF 和 pytest。直接依赖版本记录于 requirements-tested.txt，未完成干净环境的全量依赖重装验证。
+测试使用独立临时 SQLite、临时上传和讲义目录，以及确定性的 Crew 替身；未覆盖真实模型回复质量、外部模型 API、Ollama 连通性。测试环境使用 Python 3.13 虚拟环境并继承已有系统依赖，再补装 SQLAlchemy、PyMuPDF 和 pytest。当时验证使用的直接依赖版本可从本报告对应的历史提交查看；当前运行依赖统一维护在 requirements.txt，pytest 由开发者按需单独安装。未完成干净环境的全量依赖重装验证。
 
 测试仍有第三方 httpx TestClient 与 PyMuPDF 的弃用告警；Vite 提示大于 500 kB 的包（主包约 1.15 MB、PDF worker 约 1.05 MB），属于后续资源分包优化项，不影响本次 build 通过。
 
