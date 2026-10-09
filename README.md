@@ -1,91 +1,156 @@
-# ProfessorAI · 部署与运行指引
+# ProfessorAI
 
-AI 驱动的教学平台，使用 React、FastAPI 和 CrewAI，支持按主题生成课程、上传 PDF、阅读讲义、课程问答、练习和学习资料更新。教授式教学模板会自动适配主题，也可使用自定义 Prompt；QA 沿用助教式讲解要求。
+ProfessorAI 是一个在浏览器里使用的 AI 学习工具。输入想学的主题，或上传一份 PDF 教材，它会生成课程和讲义。阅读时可以提问，也可以做练习。
 
-本指引对应当前 `main`。命令从项目根目录执行，除非明确写了 `cd frontend`。以下 Linux 服务示例假设安装目录为 `/srv/Professor_AI`，用户名为 `professorai`；按实际路径修改配置。
+下面先介绍怎样在 **Windows 电脑上运行**。第一次需要安装软件、下载依赖；以后只要启动程序就能使用。macOS 和 Linux 的操作放在后面。
 
-## 1. 环境要求与本次检测
+## Windows：第一次安装
 
-| 项目 | 部署要求 | 本机检测结果（2026-10-09） |
+### 1. 安装 Python 和 Node.js
+
+项目需要两个软件：Python 负责生成课程和保存数据，Node.js 负责运行网页。它们都要安装。
+
+| 软件 | 安装哪个版本 | 下载地址 |
 | --- | --- | --- |
-| Python | 推荐 CPython 3.13；项目依赖要求至少 3.11，CrewAI 要求低于 3.14 | 3.13.3，macOS arm64 |
-| Node.js | 推荐 Node 24 LTS，至少 24.15.0；也接受 22.22.2+ 的 22 系列或 26+ | 26.5.0 |
-| npm | 10+，用 `npm ci` 安装锁定的前端依赖 | 11.17.0 |
-| 数据库 | 默认 SQLite；本指引验证 SQLite 部署 | 内置 SQLite，无需独立数据库服务 |
-| 模型服务 | 普通 OpenRouter API Key，或已部署模型的 Ollama | 模型配置通过页面保存 |
+| Python | **3.13 系列**。当前项目不支持 3.14 | [Python 的 Windows 下载页](https://www.python.org/downloads/windows/) |
+| Node.js | **24 系列，至少 24.15.0** | [Node.js 官网](https://nodejs.org/en/download) |
 
-`.nvmrc` 选择 Node 24；前端 `engines` 覆盖 Vite、ESLint、Vitest 和 jsdom 的共同版本要求。Node 下载见 [官方页面](https://nodejs.org/en/download)，CrewAI 的 Python 限制见 [官方包信息](https://pypi.org/project/crewai/1.14.7/)。Python 3.11/3.12 和其他操作系统没有在本次逐一验证；优先使用已验证的 Python 3.13。
+Python 下载页也列出了其他版本，请找到 **Python 3.13**。普通 Intel / AMD 电脑选择 **Windows installer (64-bit)**；ARM 电脑选择 ARM64。运行安装程序时，勾选 **Add python.exe to PATH**，其余选项通常保留默认值。
 
-原运行环境的 `.venv` 使用了 `include-system-site-packages = true`，继承大量全局包，`pip check` 因全局 `pandas-stubs` 缺少 `types-pytz` 而失败。项目不需要这两个包。部署应新建隔离环境，而不是照抄该全局环境的 `pip freeze`。
+Node.js 选择 Windows 的安装程序（`.msi`），按提示安装。它会一起安装 npm；npm 是后面用来下载网页依赖的工具，不用单独找。
 
-- `requirements.txt`：固定本项目直接运行依赖，包含原先未安装的 Loguru；CrewAI 的间接依赖由 pip 解析。
-- pytest 为开发验证工具，按第 7 节单独安装；历史依赖版本可从对应 Git 提交查看。
-- `frontend/package-lock.json`：锁定前端依赖；不需要安装名为 `package.json` 的 npm 包。
+安装后，按 `Win + R`，输入 `cmd`，按回车，打开“命令提示符”。逐行输入下面三条命令，每条输完按回车：
 
-`requirements.txt` 并非完整的传递依赖锁。本次完整安装版本和验证结果见 [部署交付记录](docs/DEPLOYMENT_DELIVERY.md)。当前 OpenRouter/Ollama 调用使用 CrewAI 的原生兼容接口，无需额外安装 `crewai_tools`、`sentence-transformers` 或 `crewai[litellm]`；CrewAI 自身仍会带入其声明的间接依赖。
+```bat
+py -3.13 --version
+node --version
+npm --version
+```
 
-## 2. 获取项目与安装后端
+前两条应分别显示 `Python 3.13.x` 和 `v24.x.x`，第三条显示 npm 的版本号。已经安装 Node 26 的电脑也可以继续使用。如果提示“不是内部或外部命令”，先关闭这个窗口，重新打开再试；仍然不行，检查对应软件是否安装成功。
+
+### 2. 下载项目，打开项目文件夹
+
+打开 [项目的 GitHub 页面](https://github.com/Lynays/Professor_AI)，选择 `main` 分支，点击绿色 **Code** 按钮，再点 **Download ZIP**。
+
+解压 ZIP，建议放在容易找到的位置，例如 `D:\ProfessorAI`。不要直接在压缩包里运行。
+
+打开解压后的文件夹，找到同时包含 `README.md`、`requirements.txt`、`backend`、`frontend` 和 `shared` 的那一层。这就是后面说的“项目文件夹”。请保留整个文件夹，不能只复制 `frontend`。
+
+在资源管理器上方的地址栏里输入 `cmd`，按回车。这样打开的命令窗口已经位于项目文件夹，不需要再输入路径。
+
+### 3. 安装后端需要的包
+
+在刚才的命令窗口里，逐行执行：
+
+```bat
+py -3.13 -m venv .venv
+.venv\Scripts\python.exe -m pip install --upgrade pip
+.venv\Scripts\python.exe -m pip install -r requirements.txt
+.venv\Scripts\python.exe -m pip check
+```
+
+第一条会创建一个叫 `.venv` 的文件夹，把这个项目的 Python 包单独放在里面，避免和电脑上其他项目混在一起。后面的命令会下载 `requirements.txt` 列出的包，第一次可能需要几分钟，请等命令执行完再继续。
+
+最后一条用于检查包有没有安装冲突。显示 `No broken requirements found.` 就通过了。如果安装出现红色报错，先解决报错，后面的步骤暂时不要继续。
+
+这里直接使用 `.venv` 里的 Python，所以不用另外执行“激活虚拟环境”的命令。
+
+### 4. 创建 `.env` 设置文件
+
+**`.env` 是后端读取的本地设置文件**，用来设置上传文件大小、请求等待时间、文件保存位置等。`.env.example` 是项目提供的样板；复制一份并命名为 `.env`，程序启动时就会读取它。
+
+仍在项目文件夹的命令窗口中执行：
+
+```bat
+if not exist .env copy .env.example .env
+```
+
+这条命令只在 `.env` 不存在时复制，已有设置会保留。第一次安装通常会显示“已复制 1 个文件”。
+
+**初次使用不用修改里面的内容。** 默认设置会把数据保存在项目文件夹里，单个 PDF 最大 20 MiB。需要查看时，可以执行 `notepad .env`，用记事本打开。
+
+AI 模型的密钥和模型名称，稍后在网页首页填写。即使把密钥写进 `.env`，网页也不会自动读出这份配置，仍然需要在网页中保存一次。
+
+### 5. 启动后端
+
+后端负责接收网页请求、调用 AI 和保存课程。在同一个窗口执行：
+
+```bat
+.venv\Scripts\python.exe -m uvicorn backend.app:app --host 127.0.0.1 --port 8000 --workers 1
+```
+
+看到 `Application startup complete` 和 `Uvicorn running on http://127.0.0.1:8000`，说明后端已经启动。
+
+**让这个窗口保持打开。** 命令一直运行、没有回到输入提示符是正常的。可以在浏览器打开 [后端检查地址](http://127.0.0.1:8000/)，看到包含 `"status":"running"` 的文字就说明能连接到后端。
+
+### 6. 启动网页
+
+再回到资源管理器，在同一个项目文件夹的地址栏输入 `cmd`，打开**第二个**命令窗口。第一个窗口继续运行后端。
+
+在第二个窗口执行：
+
+```bat
+cd frontend
+npm ci
+npm run dev -- --host 127.0.0.1 --port 5173 --strictPort
+```
+
+`cd frontend` 是进入网页代码所在的文件夹。`npm ci` 会按照项目记录的版本安装网页需要的包，只需在首次安装或更新项目后执行。
+
+最后一条启动网页，看到 `http://127.0.0.1:5173/` 后，在浏览器打开 [ProfessorAI](http://127.0.0.1:5173/)。第二个窗口也要保持打开。
+
+### 7. 在网页里设置 AI 模型
+
+ProfessorAI 需要连接一个 AI 模型才能生成内容。可以使用云端 OpenRouter，也可以使用自己电脑上的 Ollama。
+
+**第一次使用建议先配置云端模型：**
+
+1. 在 [OpenRouter](https://openrouter.ai/) 注册账户，准备可用的 API Key，并确认账户有可用额度。API Key 就是允许这个项目调用你账户下模型的密钥，调用费用由模型服务收取。
+2. 网页首页选择 **云端模型**，把密钥填入 **OpenRouter API Key**。
+3. 在 **OpenRouter 模型名称** 中填写你要使用的模型 ID。请从 OpenRouter 的模型页面复制准确名称，例如格式为 `提供商/模型名`；不要额外加上 `openrouter/`。
+4. 点击 **保存并进入课堂**，然后输入想学的主题，或上传教材 PDF，开始生成课程。
+
+请使用普通模型调用密钥。[管理密钥](https://openrouter.ai/docs/guides/overview/auth/management-api-keys) 用于管理账户，不能用于生成课程。不要把密钥发给别人，也不要上传到 GitHub。
+
+如果已有 Ollama：先启动 Ollama，确认需要的模型已下载，再在首页选择 **本地 Ollama**，填写已安装的模型名，点击 **保存并进入课堂**。这种方式不需要 OpenRouter 密钥，但电脑的内存、显存和模型能力会影响生成速度与效果。
+
+## Windows：以后怎么启动和关闭
+
+安装完成后，不需要每次重新安装包或复制 `.env`。
+
+在项目文件夹打开第一个命令窗口，启动后端：
+
+```bat
+.venv\Scripts\python.exe -m uvicorn backend.app:app --host 127.0.0.1 --port 8000 --workers 1
+```
+
+在项目文件夹再打开第二个命令窗口，启动网页：
+
+```bat
+cd frontend
+npm run dev -- --host 127.0.0.1 --port 5173 --strictPort
+```
+
+然后打开 [http://127.0.0.1:5173/](http://127.0.0.1:5173/)。之前保存的模型设置和课程会保留。
+
+不用时，最好先等课程生成结束，再分别在两个命令窗口按 `Ctrl + C` 停止程序。如果网页窗口问“终止批处理操作吗”，输入 `Y` 并回车，之后就可以关闭窗口。
+
+## macOS / Linux 怎么运行
+
+同样需要 Python 3.13 和 Node 24（至少 24.15.0）。下载并解压完整项目后，打开终端，用 `cd` 进入包含 `requirements.txt` 的项目文件夹，再执行：
 
 ```bash
-git clone https://github.com/Lynays/Professor_AI.git
-cd Professor_AI
-git switch main
 python3.13 -m venv .venv
 source .venv/bin/activate
 python -m pip install --upgrade pip
 python -m pip install -r requirements.txt
 python -m pip check
-```
-
-已有环境时先检查 `.venv/pyvenv.cfg`。新环境应显示 `include-system-site-packages = false`。如果需要重建，先停止使用该环境的服务，再把旧环境重命名留作备份，重新创建 `.venv`；不要在正在运行的服务上替换解释器。
-
-Windows 可用 `py -3.13 -m venv .venv`，随后在 PowerShell 执行 `.\.venv\Scripts\Activate.ps1`；pip 和后端启动命令相同。也可以直接调用 `.\.venv\Scripts\python.exe`，无需激活脚本。Linux 的 Python 3.13、Node 和生产 Nginx 需提前安装；发行版默认 Python 版本可能不同。
-
-## 3. 配置
-
-首次安装才复制配置；已有 `.env` 保留原内容：
-
-```bash
-cp .env.example .env
-```
-
-本地 `.env` 和 `.idea/` 不纳入 Git，配置模板使用 `.env.example`。生产环境将 `.env` 权限限制为服务用户可读（Linux/macOS 可执行 `chmod 600 .env`）。部署完整仓库，尤其保留 `backend/skills/`、`backend/prompts/` 和根目录 `shared/`；后端运行与前端构建都依赖这些资源。
-
-启动后在网页的「配置模型」页面保存模型参数。仅填写 `.env` 不会自动把配置写入网页读取的 `settings` 表，前端提交课程时仍需要已保存的配置。
-
-- **OpenRouter**：填写普通推理 API Key 和模型 ID，例如提供商列出的 `provider/model`；不要额外加 `openrouter/` 前缀，后端会自动添加。管理密钥不能调用生成接口，可能返回 `401 User not found`。见 [OpenRouter 管理密钥说明](https://openrouter.ai/docs/guides/overview/auth/management-api-keys)。
-- **Ollama**：另行安装并启动 Ollama，先下载需要的模型；在页面选择本地模型、填写已安装模型名（不加 `ollama/`），后端默认访问 `http://localhost:11434`。显存、内存及上下文容量取决于模型，长课需要更大的上下文；本次未验证本地模型教学质量。
-- 不要把 API Key 写入前端 `VITE_*` 配置、代码或 Git。网页保存的模型密钥位于本地数据库中，数据目录也应按敏感配置保护。
-
-| 后端变量 | 默认值 / 用途 |
-| --- | --- |
-| `OPENROUTER_API_KEY` / `MODEL_NAME` / `USE_LOCAL_MODEL` | 后端默认模型配置；网页另行保存配置 |
-| `OLLAMA_BASE_URL` | `http://localhost:11434` |
-| `DATABASE_URL` | `backend/database/professor_ai.db` 的绝对 SQLite URL |
-| `STORAGE_DIR` | `backend/storage` |
-| `UPLOAD_DIR` / `MARKDOWN_DIR` | `backend/storage/uploads` / `backend/storage/markdown` |
-| `VECTOR_DIR` / `PROFILE_DIR` | 预留的数据子目录 |
-| `MAX_UPLOAD_BYTES` | `20971520`，即单个 PDF 上限 20 MiB |
-| `MAX_PDF_TEXT_CHARS` | `200000`，PDF 文本与提取表格总长度上限 |
-| `MAX_GENERATION_CONCURRENCY` | `2`，同一进程同时生成课程的上限 |
-| `MODEL_REQUEST_TIMEOUT_SECONDS` | `180`，单次模型请求超时 |
-| `TASK_TTL_SECONDS` | `3600`，已结束任务进度的保留时间 |
-| `OTEL_SDK_DISABLED` / `CREWAI_DISABLE_TELEMETRY` | 示例设为 `true`，关闭 CrewAI 遥测 |
-
-自定义数据位置时先创建数据库父目录。只修改 `STORAGE_DIR` **不会自动重算**四个子目录默认值，应同步填写 `UPLOAD_DIR`、`MARKDOWN_DIR`、`VECTOR_DIR`、`PROFILE_DIR`；`.env.example` 有完整路径示例。Linux 的绝对 SQLite 路径写成 `sqlite:////绝对路径/文件.db`。
-
-## 4. 本地运行
-
-终端一，在项目根目录：
-
-```bash
-source .venv/bin/activate
+[ -f .env ] || cp .env.example .env
 python -m uvicorn backend.app:app --host 127.0.0.1 --port 8000 --workers 1
 ```
 
-后端启动时自动创建表、执行现有增量字段升级，并恢复有输入和检查点的未完成课程任务。缺少恢复资料的孤立任务会标为失败。生成课程不等于学生已掌握知识。
-
-终端二：
+创建 `.env` 的命令同样会保留已有文件。让这个终端保持运行，再打开第二个终端，进入同一项目文件夹：
 
 ```bash
 cd frontend
@@ -93,153 +158,40 @@ npm ci
 npm run dev -- --host 127.0.0.1 --port 5173 --strictPort
 ```
 
-使用 nvm 时，可先在项目根目录执行 `nvm install`、`nvm use`。打开 [本地页面](http://127.0.0.1:5173)，模型配置保存后再生成课程。Vite 开发代理会将 `/api` 转发到后端 8000 端口。
+浏览器访问 [http://127.0.0.1:5173/](http://127.0.0.1:5173/)，按上面的说明在网页中配置模型。以后启动时，第一个终端只需进入项目文件夹，执行 `source .venv/bin/activate` 和后端启动命令；第二个终端进入 `frontend` 执行网页启动命令。关闭时分别按 `Ctrl + C`。
 
-后端检查：
+## 常见问题
 
-```bash
-curl --fail http://127.0.0.1:8000/
-```
-
-成功响应包含 `"status":"running"`；接口文档位于 [Swagger UI](http://127.0.0.1:8000/docs)。这只说明服务已启动，不代表 API Key、额度或模型内容质量已通过验证。
-
-生产始终保持一个 Uvicorn worker；内存中的并发槽、后台线程与恢复流程还不支持多进程/多副本共享。调大课程并发请使用 `MAX_GENERATION_CONCURRENCY`，同时评估模型限流和内存。生产不用 `--reload`。
-
-## 5. 前端构建与服务器部署
-
-### 构建静态前端
-
-```bash
-cd frontend
-npm ci
-npm run build
-```
-
-产物在 `frontend/dist/`。建议前后端同域，由反向代理把 `/api/` 转发到后端；默认 `VITE_API_BASE_URL` 是 `/api`，无需额外设置。
-
-只有后端独立域名时，才在**构建时**设置，例如：
-
-```bash
-VITE_API_BASE_URL=https://api.example.com/api npm run build
-```
-
-该变量会进入前端产物，修改后需要重新构建；后端 URL 必须是浏览器可以访问的地址。线上前端不能使用 `http://127.0.0.1:8000/api` 指向服务器，因为浏览器会把它理解成访问用户自己的电脑。同域方式可避免跨域及独立鉴权配置问题。
-
-### Linux：systemd 管理后端
-
-先创建专用服务用户，并使 `/srv/Professor_AI` 归其所有。用服务用户在此目录创建 `.venv`、安装后端依赖、设置 `.env`；构建前端也需要读取仓库根目录的 `shared/`。
-
-```bash
-sudo useradd --system --create-home --shell /bin/bash professorai
-sudo mkdir -p /srv/Professor_AI
-sudo chown professorai:professorai /srv/Professor_AI
-sudo -u professorai -H git clone https://github.com/Lynays/Professor_AI.git /srv/Professor_AI
-```
-
-随后以服务用户执行第 2～3 节的安装配置。已存在用户或非空目录时不要重复上述创建/克隆命令。完成后：
-
-```bash
-sudo cp /srv/Professor_AI/deploy/professorai.service /etc/systemd/system/professorai.service
-sudo systemctl daemon-reload
-sudo systemctl enable --now professorai
-sudo systemctl status professorai
-sudo journalctl -u professorai -f
-```
-
-[服务模板](deploy/professorai.service) 使用固定工作目录、虚拟环境解释器、单 worker，并给在途课程留出 1800 秒的温和关闭时间。服务用户应有数据库、任务日志和存储目录的写权限。模型调用更慢时按实际情况调整停止等待时间。
-
-### Nginx：HTTPS、访问控制和课程进度流
-
-当前应用没有内置登录或用户隔离，配置接口也能读取保存的密钥。部署到可被他人访问的服务器前，使用 HTTPS 和上游访问控制；示例采用 Nginx Basic Auth，同一套控制覆盖页面、PDF 和所有 `/api` 接口。这个实例仍是共享的单用户教学实例。
-
-[Nginx 模板](deploy/nginx.conf) 需要按实际域名、证书路径、密码文件和项目目录修改。先为域名签发有效 TLS 证书，并准备 `/etc/nginx/professorai.htpasswd`（可用发行版提供的 `htpasswd`，例如 `sudo htpasswd -c /etc/nginx/professorai.htpasswd your-user`；`-c` 只用于首次创建，后续不要覆盖已有用户）。
-
-在 Debian/Ubuntu 风格的 Nginx 安装中，将配置复制到 `/etc/nginx/sites-available/professorai`，再建立 `sites-enabled` 符号链接。其他发行版按其 `http` 配置包含目录加载该 server 块。最后：
-
-```bash
-sudo nginx -t
-sudo systemctl reload nginx
-```
-
-模板中的关键设置：
-
-- `proxy_pass http://127.0.0.1:8000` 不带尾部 URI，保留 FastAPI 要求的 `/api` 前缀。
-- `proxy_buffering off`，让 SSE 进度逐条到达浏览器。
-- `proxy_read_timeout 1800s`，容纳长任务；后端 SSE 还会发送心跳。
-- `client_max_body_size 25m`，为 20 MiB PDF 加 multipart 开销留空间。
-- `try_files ... /index.html`，支持刷新 `/lecture` 等 React 路由。
-
-参数语义见 [Nginx 官方代理文档](https://nginx.org/en/docs/http/ngx_http_proxy_module.html) 和 [Uvicorn 部署文档](https://www.uvicorn.org/deployment/)。
-
-Node 只用于安装、测试和构建前端；生产用 Nginx 托管静态产物，不用 Vite 开发服务或 `npm run preview` 承担正式服务。Nginx/systemd 示例需要在目标 Linux 服务器实际校验，本次在 macOS 上验证了后端和前端安装、测试、构建及 HTTP 启动。
-
-## 6. 数据备份、恢复与升级
-
-默认需要持久保存：
-
-- `backend/database/professor_ai.db`：课程、章节、问答、练习、用户资料和保存的模型配置。
-- `backend/database/professor_ai.workflow/`：任务输入、检查点、SSE 事件以及 `credentials.key`；密钥用于解密在途任务凭据。
-- `backend/storage/`：教材 PDF 和生成讲义等文件。
-- `.env`：后端部署配置。
-
-先等待当前任务结束并温和停止服务，再将以上内容**作为一组**备份。自定义数据目录时备份实际路径；旧版可能还保留根目录 `uploads/`、`outputs/`，若数据库仍引用它们，也需保存。不要只备份数据库而遗漏 PDF、Markdown 或 `credentials.key`。
-
-恢复到同一路径最简单：部署同一版代码、还原数据和权限，然后启动服务。讲义/PDF 路径可能是绝对路径，换安装目录后需要检查并迁移记录路径；直接复制数据库不会自动重写这些路径。禁止同时启动两个进程写同一套 SQLite/任务日志。
-
-升级流程：
-
-1. 记录当前提交和依赖版本，备份数据。
-2. 等在途课程结束，停止服务（systemd：`sudo systemctl stop professorai`）。
-3. 在干净的部署目录执行 `git pull --ff-only`，保留本地 `.env`；有本地代码改动时先单独保存，勿用强制重置覆盖。
-4. 用部署虚拟环境安装更新的 requirements；Python 版本或环境隔离方式变化时重建虚拟环境。
-5. `frontend` 执行 `npm ci`、`npm run build`，同步更新前后端和 `shared/`。
-6. 启动后端，检查根接口、网页和既有课程，刷新浏览器。
-
-后端配置类、模型定义和 Skill 资源都有进程缓存。代码更新后应重新启动后端；只更新磁盘文件可能混用新流程和旧配置，曾导致 `TeachingSpec has no attribute adaptive`。温和退出会等待已接收任务；被强制终止时只能从已持久化检查点恢复，尚未完成的模型调用可能需要重做。
-
-## 7. 验证与常见问题
-
-```bash
-# 项目根目录，激活隔离环境后
-python -m pip install -r requirements.txt
-python -m pip install pytest==9.1.1
-python -m pip check
-OTEL_SDK_DISABLED=true CREWAI_DISABLE_TELEMETRY=true python -m pytest -q
-
-# 前端
-cd frontend
-npm ci
-npm run test
-npm run lint
-npm run build
-```
-
-后端测试使用临时数据库和模拟模型，不使用真实密钥，也不证明真实模型的教学质量。`requirements.txt` 的直接包升级后，应重新完成安装、依赖一致性检查和回归测试，不要仅验证 `import`。
-
-| 现象 | 排查方法 |
+| 遇到的情况 | 可以先这样检查 |
 | --- | --- |
-| 缺包或 `pip check` 出现 unrelated 包 | 检查 `which python`、虚拟环境隔离状态，使用 `python -m pip`；不要向全局环境补装一长串包 |
-| Python 3.14 安装失败 | 使用 Python 3.13；当前 CrewAI 上限 `<3.14` |
-| Node engine / Vite / jsdom 错误 | 按 `.nvmrc` 选 Node 24，至少 24.15.0，再执行 `npm ci` |
-| 构建找不到 `shared/universal-teaching.json` | 部署完整仓库，保留根目录 `shared/` 与前端的相对位置 |
-| `401 User not found` | 核对普通 OpenRouter Key；管理密钥不能用于推理，页面保存后再试 |
-| 第一步模型调用成功、后续异常 | 查后端日志和课程任务状态，不要只凭“检查模型配置”提示判断；后端更新后完整重启 |
-| PDF 上传 `413` / `422` | 核对 Nginx 与后端大小限制；PDF 必须能提取文本，无 OCR，不支持加密或超长教材 |
-| SSE 一直没有逐步进度 | 检查 `/api` 转发、代理缓冲、超时、服务进程数和模型响应时间 |
-| `429` | 并发课程已满，待当前任务结束再试 |
-| 历史课程正文或 PDF 消失 | 检查文件备份、路径迁移与服务用户读写权限 |
-| 页面访问 API 指向 localhost | 使用同域 `/api`，或设置可被浏览器访问的 `VITE_API_BASE_URL` 并重建 |
+| 提示找不到 `requirements.txt` | 命令窗口开错了文件夹。回到同时包含 `backend`、`frontend`、`shared` 的项目文件夹，再打开窗口。 |
+| 提示找不到 `.venv\Scripts\python.exe` | 检查是否在项目文件夹，以及创建 `.venv` 的命令是否成功。 |
+| `py -3.13` 找不到 Python | 确认安装的是 Python 3.13。若 `python --version` 显示 3.13，可以把创建环境那条命令改为 `python -m venv .venv`。 |
+| PowerShell 提示禁止运行 `npm.ps1` | 按本文方式打开 `cmd` 再执行命令，或者在 PowerShell 中用 `npm.cmd` 替代 `npm`。 |
+| 安装包长时间没有完成 | 首次会下载较多文件。若已经报网络超时，检查网络后重试对应安装命令。 |
+| 网页提示无法连接服务器 | 检查第一个窗口里的后端是否还在运行，以及后端检查地址能否打开。 |
+| 提示 8000 或 5173 端口已被占用 | 检查是否已经启动过本项目，先停止之前的窗口，再启动一次。 |
+| 显示 `401 User not found` | 检查 OpenRouter 密钥是否有效、是否误用了管理密钥，改好后在网页重新保存。 |
+| 课程生成失败，但密钥看起来没问题 | 查看第一个命令窗口最后的错误。页面上的“检查模型配置”只是通用提示，也可能是模型超时、网络问题或程序错误。 |
+| PDF 上传失败 | 默认单个文件最大 20 MiB。教材需要能提取文字；纯扫描图片暂不支持识别文字。 |
 
-后端部分异常仍返回通用信息；界面上的“检查模型配置”并不覆盖所有原因。运行控制台或 `journalctl` 的输出可辅助定位，任务状态接口为 `/api/lecture/tasks/{task_id}`。
+如果需要别人帮你排查，请提供失败时的页面提示和后端窗口最后一段报错，先遮住其中的密钥。
 
-## 项目与交付文档
+## 课程保存在哪里？怎么备份？
 
-- [项目阅读基线](docs/PROJECT_OVERVIEW.md)
-- [第一阶段交付](docs/PHASE1_DELIVERY.md)、[第二阶段前端交付](docs/PHASE2_UI_DELIVERY.md)
-- [Agent / Skills 交付](docs/AGENT_SKILLS_DELIVERY.md)
-- [主题与样式交付](docs/SCHOLARLY_THEME_DELIVERY.md)
-- [通用教学模板交付](docs/ADAPTIVE_TEACHING_DELIVERY.md)
-- [QA 提示词合并](docs/QA_PROMPT_DELIVERY.md)
-- [部署依赖与验证交付](docs/DEPLOYMENT_DELIVERY.md)
+默认保存在项目文件夹中，关闭浏览器不会删除课程。需要备份或搬到另一台电脑时，先等生成完成并停止程序，再一起保存：
 
-历史交付文档保留原验证基线；本 README 是当前安装和部署入口。
+- `backend/database/professor_ai.db`：课程记录、问答、练习和模型设置。
+- `backend/database/professor_ai.workflow` 文件夹：任务恢复资料及其密钥。
+- `backend/storage` 文件夹：上传的 PDF 和生成的讲义。
+- `.env`：这台电脑的后端设置。
+
+这些文件可能包含你的教材和模型密钥，请妥善保存。换到不同安装路径时，已有课程的文件路径可能需要调整，详细说明见 [服务器部署与备份指引](docs/SERVER_DEPLOYMENT.md)。
+
+## 想部署到服务器，或了解技术细节？
+
+上面的方式适合在自己的电脑上使用。如果要通过域名访问、开机自动运行，请看 [服务器部署指引](docs/SERVER_DEPLOYMENT.md)，其中有 Linux、Nginx、HTTPS 和服务启动配置。
+
+依赖版本和测试结果见 [运行环境检测记录](docs/DEPLOYMENT_DELIVERY.md)。本次安装与运行测试在 macOS 上完成；Windows 命令已按其用法整理，但尚未在 Windows 机器上实际验证。
+
+项目的历史修改说明保存在 [`docs`](docs) 文件夹中。
