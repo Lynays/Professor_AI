@@ -105,6 +105,6 @@ class LectureState(BaseModel):
         if self.lecture_audits and self.lecture_review is None:
             raise ValueError("Audit checkpoint is missing its review")
         if self.teaching_spec and self.teaching_spec.units and "markdown" in self.completed:
-            if len(self.lecture_parts) != len(self.teaching_spec.units) or not self.lecture_review or not self.lecture_review.passed:
-                raise ValueError("Completed template course requires accepted units and review")
+            if len(self.lecture_parts) != len(self.teaching_spec.units) or not self.lecture_review:
+                raise ValueError("Completed template course requires generated units and review")
         return self

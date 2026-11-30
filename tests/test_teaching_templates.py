@@ -130,42 +130,87 @@ def test_old_checkpoints_migrate_and_unknown_versions_fail():
     with pytest.raises(ValueError): LectureState.model_validate({'lecture_parts':['未经过前六阶段']})
 
 
-def test_invalid_unit_gets_one_repair_then_fails():
+def test_invalid_unit_gets_one_repair_then_outputs_last_version():
     spec=resolve_request(selection())
+    snapshots=[]
     runner=TemplateRunner(spec,bad_unit=0)
-    flow=template_flow(runner)
-    with pytest.raises(HTTPException,match='教学单元未通过检查'):
-        kickoff(flow,spec)
-    assert len(runner.written)==2 and runner.reviews==0
-    assert flow.state.completed==list(STEPS[:6])
-    # A restart cannot reset the persisted repair budget.
+    flow=template_flow(runner,snapshots)
+    markdown=kickoff(flow,spec)
+    assert [i for i,_ in runner.written]==[0,0,1,2,3,4,5] and runner.reviews==1
+    assert flow.state.completed==list(STEPS)
+    assert markdown.startswith('# '+spec.title+'\n太短。')
+    assert not flow.state.lecture_review.passed
+    # A restart from an in-flight repair still respects the persisted repair budget.
+    pending_snapshot=next(s for s in snapshots if s['pending_unit_repair']==0 and len(s['lecture_parts'])==0)
     resumed_runner=TemplateRunner(spec,bad_unit=0)
-    resumed=LectureFlow.build(runner=resumed_runner).restore(flow.state.model_dump())
-    with pytest.raises(HTTPException): resumed.kickoff()
-    assert len(resumed_runner.written)==1
+    resumed=LectureFlow.build(runner=resumed_runner).restore(pending_snapshot)
+    resumed_markdown=resumed.kickoff()
+    assert [i for i,_ in resumed_runner.written]==[0,1,2,3,4,5]
+    assert resumed_markdown==markdown
+
+
+def test_terminology_mismatch_in_unit_keeps_last_output_without_penalizing_later_units():
+    spec=resolve_request(selection())
+    term=spec.units[0].introduce_terms[0]
+    class BadTermRunner(TemplateRunner):
+        async def arun(self,name,inputs,context=None,schema=None):
+            if name=='write-lecture':
+                index=context['unit_index']-1
+                self.written.append((index,context))
+                text=sample_unit(self.spec,index)
+                if index==0:
+                    t=next(x for x in self.spec.terms if x.english==term)
+                    return text.replace(f'**{t.english}（{t.chinese}，{t.japanese}）**：{t.explanation}',f'{t.english} 最终版说明')
+                return text
+            return await super().arun(name,inputs,context,schema)
+    runner=BadTermRunner(spec)
+    flow=template_flow(runner)
+    markdown=kickoff(flow,spec)
+    assert [i for i,_ in runner.written]==[0,0,1,2,3,4,5] and runner.reviews==1
+    assert f'{term} 最终版说明' in markdown
+    assert flow.state.completed==list(STEPS)
 
 
 @pytest.mark.parametrize('failed_reviews',[1,2])
 def test_semantic_review_repairs_affected_unit_with_bounded_recheck(failed_reviews):
     spec=resolve_request(selection())
+    snapshots=[]
     runner=TemplateRunner(spec,fail_reviews=failed_reviews)
-    flow=template_flow(runner)
+    flow=template_flow(runner,snapshots)
+    markdown=kickoff(flow,spec)
     if failed_reviews==1:
-        kickoff(flow,spec)
         assert flow.state.lecture_review.passed
     else:
-        with pytest.raises(HTTPException,match='讲义未通过教学验收'): kickoff(flow,spec)
+        assert not flow.state.lecture_review.passed
+        assert markdown=='\n\n'.join(flow.state.lecture_parts)
+        assert flow.state.completed==list(STEPS)
+        assert LectureState.model_validate(flow.state.model_dump()).completed==list(STEPS)
+        pre_complete=next(s for s in snapshots if s['lecture_audits']==2 and 'markdown' not in s['completed'])
         restarted=TemplateRunner(spec,fail_reviews=99)
-        with pytest.raises(HTTPException): LectureFlow.build(runner=restarted).restore(flow.state.model_dump()).kickoff()
+        assert LectureFlow.build(runner=restarted).restore(pre_complete).kickoff()==markdown
         assert restarted.reviews==0 and restarted.written==[]
     assert [i for i,_ in runner.written]==[0,1,2,3,4,5,0]
     assert runner.reviews==2
 
 
-def test_invalid_review_ids_are_rejected():
+def test_invalid_review_ids_and_review_errors_still_output_last_lecture():
     spec=resolve_request(selection())
     runner=TemplateRunner(spec,bad_review_id=True)
-    with pytest.raises(HTTPException,match='无效目标'): kickoff(template_flow(runner),spec)
+    flow=template_flow(runner)
+    markdown=kickoff(flow,spec)
+    assert flow.state.completed==list(STEPS)
+    assert markdown=='\n\n'.join(flow.state.lecture_parts)
+    assert flow.state.lecture_review.missing_goal_ids==[]
+
+    class BrokenReviewRunner(TemplateRunner):
+        async def arun(self,name,inputs,context=None,schema=None):
+            if name=='review-lecture':
+                return 'not-valid-json'
+            return await super().arun(name,inputs,context,schema)
+    broken_flow=template_flow(BrokenReviewRunner(spec))
+    broken_md=kickoff(broken_flow,spec)
+    assert broken_flow.state.completed==list(STEPS)
+    assert broken_md=='\n\n'.join(broken_flow.state.lecture_parts)
 
 
 def test_terminology_format_handles_overlapping_names_and_title():
@@ -237,15 +282,18 @@ def test_template_api_snapshot_title_qa_practice_and_grading(system,monkeypatch)
     assert len(practice['questions'])==7
 
 
-def test_bad_lecture_acceptance_does_not_publish_markdown(system,monkeypatch):
+def test_unpassed_lecture_acceptance_still_publishes_last_markdown(system,monkeypatch):
     client,sessions,directory=system
     spec=resolve_request(selection())
     monkeypatch.setattr(AgentManager,'lecture',lambda task_callback=None:LectureFlow.build(runner=TemplateRunner(spec,bad_unit=0),task_callback=task_callback))
     task=client.post('/api/lecture',data={'prompt':selection(),'model':'test','local':'true'}).json()['task_id']
     stream=client.get(f'/api/lecture/stream/{task}').text
-    assert '教学单元未通过检查' in stream and '"type": "result"' not in stream
-    with sessions() as db: assert db.query(Lecture).one().status=='failed'
-    assert not list((directory/'markdown').glob('*.md'))
+    assert '"type": "result"' in stream and '"type": "error"' not in stream
+    with sessions() as db:
+        lecture=db.query(Lecture).one()
+        assert lecture.status=='completed'
+    md_files=list((directory/'markdown').glob('*.md'))
+    assert len(md_files)==1 and '太短。' in md_files[0].read_text(encoding='utf-8')
 
 
 def test_all_preexisting_markdown_frozen():

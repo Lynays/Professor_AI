@@ -8,6 +8,7 @@ import rehypeKatex from "rehype-katex";
 import "katex/dist/katex.min.css";
 import MarkdownToolbar from "./MarkdownToolbar";
 import MarkdownSection from "./MarkdownSection";
+import { createInteractiveMarkdownComponents } from "../interactive/markdownComponents";
 import { useLectureStore } from "../../store/lectureStore";
 
 export default function MarkdownViewer() {
@@ -79,14 +80,14 @@ export default function MarkdownViewer() {
             <ReactMarkdown
               remarkPlugins={[remarkGfm, remarkMath]}
               rehypePlugins={[assignSectionIds, rehypeKatex]}
-              components={{
+              components={createInteractiveMarkdownComponents({
                 h1: heading(1),
                 h2: heading(2),
                 h3: heading(3),
                 h4: heading(4),
                 h5: heading(5),
                 h6: heading(6),
-              }}
+              })}
             >
               {markdown || "# 欢迎\n\n请开始一节课程。"}
             </ReactMarkdown>

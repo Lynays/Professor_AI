@@ -2,6 +2,7 @@
 import json
 from fastapi import HTTPException
 from pydantic import BaseModel
+from backend.core.interactive_guide import interactive_instructions
 from backend.core.structured_output import parse_output
 from backend.skills.registry import SkillRegistry
 
@@ -31,6 +32,10 @@ class AgentRuntime:
             instructions += "\n\nSupplied context (JSON):\n" + json.dumps(serializable, ensure_ascii=False)
         if schema:
             instructions += "\n\nReturn JSON matching this schema:\n" + json.dumps(schema.model_json_schema(), ensure_ascii=False)
+        else:
+            extra = interactive_instructions(skill_name)
+            if extra:
+                instructions += "\n\n" + extra
         agent = AgentFactory.create(
             role=spec.role if spec and spec.role and skill_name in ("write-lecture", "answer-question") else skill.role,
             goal=skill.description,
