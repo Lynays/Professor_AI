@@ -15,9 +15,18 @@ from backend.runtime.agent_runtime import AgentRuntime
 from backend.runtime.task_store import TaskStore
 from backend.database.models import Lecture, Practice, StudentProfile
 from backend.services.lecture_service import LectureService
-from backend.teaching_templates.models import TeachingSpec
+from backend.teaching_templates.models import LectureReview, TeachingSpec
 from backend.teaching_templates.registry import PREFIX, SNAPSHOT_PREFIX, resolve_request, course_prompt, course_spec
-from backend.teaching_templates.writer import character_count, terminology_issues, unit_issues
+from backend.teaching_templates.writer import (
+    UNIT_PASS_SCORE,
+    UNIT_PASS_THRESHOLD,
+    character_count,
+    deterministic_issues,
+    evaluate_unit,
+    terminology_issues,
+    terminology_report,
+    unit_issues,
+)
 from backend.workflows.lecture_flow import LectureFlow
 from backend.workflows.models import LectureState, STEPS, STEP_LABELS
 
@@ -149,6 +158,22 @@ def test_invalid_unit_gets_one_repair_then_outputs_last_version():
     assert resumed_markdown==markdown
 
 
+def sized_unit(spec, index, target_chars, *, break_terms=()):
+    unit = spec.units[index]
+    lines = [('# ' + spec.title) if index == 0 else ('## ' + unit.title), '以下为自拟示例。']
+    for english in unit.introduce_terms:
+        term = next(t for t in spec.terms if t.english == english)
+        if english in break_terms:
+            lines.append(f'{term.english} 简化说明')
+        else:
+            lines.append(f'**{term.english}（{term.chinese}，{term.japanese}）**：{term.explanation}')
+    body = '\n\n'.join(lines)
+    current = character_count(body)
+    if target_chars > current:
+        body += '\n\n' + '测' * (target_chars - current)
+    return body
+
+
 def test_terminology_mismatch_in_unit_keeps_last_output_without_penalizing_later_units():
     spec=resolve_request(selection())
     term=spec.units[0].introduce_terms[0]
@@ -159,8 +184,10 @@ def test_terminology_mismatch_in_unit_keeps_last_output_without_penalizing_later
                 self.written.append((index,context))
                 text=sample_unit(self.spec,index)
                 if index==0:
-                    t=next(x for x in self.spec.terms if x.english==term)
-                    return text.replace(f'**{t.english}（{t.chinese}，{t.japanese}）**：{t.explanation}',f'{t.english} 最终版说明')
+                    for name in self.spec.units[0].introduce_terms:
+                        t=next(x for x in self.spec.terms if x.english==name)
+                        text=text.replace(f'**{t.english}（{t.chinese}，{t.japanese}）**：{t.explanation}',f'{t.english} 最终版说明')
+                    return text
                 return text
             return await super().arun(name,inputs,context,schema)
     runner=BadTermRunner(spec)
@@ -169,6 +196,294 @@ def test_terminology_mismatch_in_unit_keeps_last_output_without_penalizing_later
     assert [i for i,_ in runner.written]==[0,0,1,2,3,4,5] and runner.reviews==1
     assert f'{term} 最终版说明' in markdown
     assert flow.state.completed==list(STEPS)
+
+
+def test_evaluate_unit_weighted_scores_and_88_threshold():
+    spec=resolve_request(selection())
+    # 1) 1 of 2 terms bad format -> 90% (>= 88%, pass)
+    u0_one_bad=sized_unit(spec,0,1100,break_terms=(spec.units[0].introduce_terms[0],))
+    ev=evaluate_unit(u0_one_bad,spec.units[0],0,[],spec)
+    assert ev.breakdown=={'chars':1.0,'term_coverage':1.0,'term_format':0.5,'structure':1.0}
+    assert ev.score==pytest.approx(0.90) and ev.passed
+
+    # 2) 5 new terms, 1 bad format -> 96% (>= 88%, pass)
+    u1_base=sample_unit(spec,1)
+    t_union=next(t for t in spec.terms if t.english=='Union')
+    t_extra=next(t for t in spec.terms if t.english==spec.units[2].introduce_terms[0])
+    u1_five_terms=(
+        u1_base.replace(f'**{t_union.english}（{t_union.chinese}，{t_union.japanese}）**：','Union 漏格式说明')
+        + f'\n\n**{t_extra.english}（{t_extra.chinese}，{t_extra.japanese}）**：{t_extra.explanation}'
+    )
+    ev_5=evaluate_unit(u1_five_terms,spec.units[1],1,[sample_unit(spec,0)],spec)
+    assert ev_5.breakdown['term_format']==pytest.approx(0.80)
+    assert ev_5.score==pytest.approx(0.96) and ev_5.passed
+
+    # 3) 850 / 1000 chars -> 94% (>= 88%, pass)
+    u0_850=sized_unit(spec,0,850)
+    ev_850=evaluate_unit(u0_850,spec.units[0],0,[],spec)
+    assert ev_850.score==pytest.approx(0.94) and ev_850.passed
+
+    # 4) Minor H1 deviation in unit 1 -> 92.5% (>= 88%, pass)
+    u1_extra_h1='# 副单元标题\n\n'+sample_unit(spec,1)
+    ev_h1=evaluate_unit(u1_extra_h1,spec.units[1],1,[sample_unit(spec,0)],spec)
+    assert ev_h1.breakdown['structure']==0.5
+    assert ev_h1.score==pytest.approx(0.925) and ev_h1.passed
+
+    # 5) 4 terms missing 2 -> 87.5% (< 88%, fail)
+    u1_missing2=sample_unit(spec,1)
+    for drop in spec.units[1].introduce_terms[:2]:
+        t=next(x for x in spec.terms if x.english==drop)
+        u1_missing2=u1_missing2.replace(f'**{t.english}（{t.chinese}，{t.japanese}）**：{t.explanation}','省略两个术语。')
+    ev_m2=evaluate_unit(u1_missing2,spec.units[1],1,[sample_unit(spec,0)],spec)
+    assert ev_m2.breakdown['term_coverage']==0.5
+    assert ev_m2.score==pytest.approx(0.875) and not ev_m2.passed
+
+    # 6) 600 / 1000 chars -> 84% (< 88%, fail)
+    ev_600=evaluate_unit(sized_unit(spec,0,600),spec.units[0],0,[],spec)
+    assert ev_600.score==pytest.approx(0.84) and not ev_600.passed
+
+    # 7) No headings and bad H1 -> 85% (< 88%, fail)
+    u0_no_heading=sized_unit(spec,0,1100).replace('# '+spec.title,'无标题前缀')
+    ev_nh=evaluate_unit(u0_no_heading,spec.units[0],0,[],spec)
+    assert ev_nh.breakdown['structure']==0.0
+    assert ev_nh.score==pytest.approx(0.85) and not ev_nh.passed
+
+    # 8) Very short unit -> ~36.2% (< 88%, fail) and unit_issues matches
+    ev_short=evaluate_unit('# '+spec.title+'\n太短。',spec.units[0],0,[],spec)
+    assert ev_short.score<UNIT_PASS_THRESHOLD and not ev_short.passed
+    assert unit_issues('# '+spec.title+'\n太短。',spec.units[0],0,[],spec)==ev_short.issues
+
+    # 9) deterministic_issues ignores units >= 88% even if combined char sum is slightly below spec.min_chars
+    parts=[sized_unit(spec,0,900)]+[sized_unit(spec,i,spec.units[i].min_chars) for i in range(1,6)]
+    assert sum(character_count(p) for p in parts)<spec.min_chars
+    assert deterministic_issues(parts,spec)==[]
+    seen,failed=terminology_report(u0_one_bad,spec)
+    assert set(spec.units[0].introduce_terms)<=seen and list(failed)==[spec.units[0].introduce_terms[0]]
+
+
+@pytest.mark.parametrize('mode',['term_1_of_5','chars_900'])
+def test_unit_at_least_88_percent_passes_without_repair(mode):
+    spec=resolve_request(selection())
+    class PassingMinorFlawRunner(TemplateRunner):
+        async def arun(self,name,inputs,context=None,schema=None):
+            if name=='write-lecture':
+                index=context['unit_index']-1
+                self.written.append((index,context))
+                if mode=='chars_900' and index==0:
+                    return sized_unit(self.spec,0,900)
+                if mode=='term_1_of_5' and index==1:
+                    t_union=next(t for t in self.spec.terms if t.english=='Union')
+                    t_extra=next(t for t in self.spec.terms if t.english==self.spec.units[2].introduce_terms[0])
+                    text=sample_unit(self.spec,1).replace(
+                        f'**{t_union.english}（{t_union.chinese}，{t_union.japanese}）**：','Union 漏格式'
+                    )
+                    return text+f'\n\n**{t_extra.english}（{t_extra.chinese}，{t_extra.japanese}）**：{t_extra.explanation}'
+                return sample_unit(self.spec,index)
+            return await super().arun(name,inputs,context,schema)
+    runner=PassingMinorFlawRunner(spec)
+    flow=template_flow(runner)
+    kickoff(flow,spec)
+    assert [i for i,_ in runner.written]==[0,1,2,3,4,5]
+    assert runner.reviews==1
+    assert flow.state.lecture_review.passed
+    if mode=='chars_900':
+        assert evaluate_unit(flow.state.lecture_parts[0],spec.units[0],0,[],spec).score==pytest.approx(0.96)
+    else:
+        ev=evaluate_unit(flow.state.lecture_parts[1],spec.units[1],1,flow.state.lecture_parts[:1],spec)
+        assert ev.breakdown['term_format']==pytest.approx(0.80)
+        assert ev.score==pytest.approx(0.96)
+
+
+@pytest.mark.parametrize('scenario,v1_chars,v2_chars,expect_marker',[
+    ('improved_to_pass', 150, 1100, 'V2_MARKER'),
+    ('improved_still_below_88', 150, 450, 'V2_MARKER'),
+    ('worsened_rolls_back_to_v1', 375, None, 'V1_MARKER'),
+    ('repair_502_keeps_v1', 150, '502', 'V1_MARKER'),
+])
+def test_unit_below_88_repairs_once_and_keeps_highest_score(scenario,v1_chars,v2_chars,expect_marker):
+    spec=resolve_request(selection())
+    class BestUnitScoreRunner(TemplateRunner):
+        def __init__(self):
+            super().__init__(spec)
+            self.u0_calls=0
+        async def arun(self,name,inputs,context=None,schema=None):
+            if name=='write-lecture':
+                index=context['unit_index']-1
+                self.written.append((index,context))
+                if index==0:
+                    self.u0_calls+=1
+                    if self.u0_calls==1:
+                        return sized_unit(self.spec,0,v1_chars)+'\n\n<!--V1_MARKER-->'
+                    if v2_chars=='502':
+                        raise HTTPException(502,'临时网关错误')
+                    if v2_chars is None:
+                        return '# '+self.spec.title+'\n太短。\n\n<!--V2_MARKER-->'
+                    return sized_unit(self.spec,0,v2_chars)+'\n\n<!--V2_MARKER-->'
+                return sample_unit(self.spec,index)
+            return await super().arun(name,inputs,context,schema)
+    runner=BestUnitScoreRunner()
+    flow=template_flow(runner)
+    markdown=kickoff(flow,spec)
+    assert [i for i,_ in runner.written]==[0,0,1,2,3,4,5]
+    assert expect_marker in flow.state.lecture_parts[0]
+    assert expect_marker in markdown
+    assert flow.state.pending_unit_repair is None
+    assert flow.state.completed==list(STEPS)
+
+
+def test_semantic_review_88_threshold_and_best_score_rollback():
+    spec=resolve_request(selection())
+    # 1) All unit_scores >= 88 passes directly even with minor issues, and injects review_instruction
+    class PassAt88Runner(TemplateRunner):
+        def __init__(self):
+            super().__init__(spec)
+            self.review_contexts=[]
+        async def arun(self,name,inputs,context=None,schema=None):
+            if name=='review-lecture':
+                self.reviews+=1
+                self.review_contexts.append(context)
+                return {
+                    'coverage_ok':False,'scope_ok':True,'examples_ok':True,'coherence_ok':True,
+                    'missing_goal_ids':['G01'],'affected_units':[],'issues':['个别措辞可再精炼'],
+                    'unit_scores':[88,92,95,90,89,94],
+                }
+            return await super().arun(name,inputs,context,schema)
+    pass_runner=PassAt88Runner()
+    pass_flow=template_flow(pass_runner)
+    kickoff(pass_flow,spec)
+    assert [i for i,_ in pass_runner.written]==[0,1,2,3,4,5]
+    assert pass_runner.reviews==1
+    assert pass_flow.state.lecture_review.passed
+    assert '88' in pass_runner.review_contexts[0]['review_instruction']
+
+    # 2) unit_scores = [82, 92, ...] with empty affected_units repairs ONLY unit 0
+    class TargetedScoreRunner(TemplateRunner):
+        async def arun(self,name,inputs,context=None,schema=None):
+            if name=='review-lecture':
+                self.reviews+=1
+                scores=[82,92,95,90,89,94] if self.reviews==1 else [91,92,95,90,89,94]
+                return {
+                    'coverage_ok':self.reviews>1,'scope_ok':True,'examples_ok':True,'coherence_ok':True,
+                    'missing_goal_ids':[],'affected_units':[],'issues':['第一单元略简略'] if self.reviews==1 else [],
+                    'unit_scores':scores,
+                }
+            return await super().arun(name,inputs,context,schema)
+    targeted_runner=TargetedScoreRunner(spec)
+    targeted_flow=template_flow(targeted_runner)
+    kickoff(targeted_flow,spec)
+    assert [i for i,_ in targeted_runner.written]==[0,1,2,3,4,5,0]
+    assert targeted_runner.reviews==2
+    assert targeted_flow.state.lecture_review.passed
+
+    # 3) Score regression on re-audit (82 -> 70) rolls back unit 0 and restores 82.0
+    class RegressingSemanticRunner(TemplateRunner):
+        def __init__(self):
+            super().__init__(spec)
+            self.u0_count=0
+        async def arun(self,name,inputs,context=None,schema=None):
+            if name=='write-lecture':
+                index=context['unit_index']-1
+                self.written.append((index,context))
+                if index==0:
+                    self.u0_count+=1
+                    return sample_unit(self.spec,0)+f'\n\n<!--U0_V{self.u0_count}-->'
+                return sample_unit(self.spec,index)
+            if name=='review-lecture':
+                self.reviews+=1
+                scores=[82,92,95,90,89,94] if self.reviews==1 else [70,92,95,90,89,94]
+                return {
+                    'coverage_ok':False,'scope_ok':True,'examples_ok':True,'coherence_ok':True,
+                    'missing_goal_ids':['G01'],'affected_units':[1],'issues':['第1单元问题'],
+                    'unit_scores':scores,
+                }
+            return await super().arun(name,inputs,context,schema)
+    regress_runner=RegressingSemanticRunner()
+    regress_flow=template_flow(regress_runner)
+    regress_md=kickoff(regress_flow,spec)
+    assert [i for i,_ in regress_runner.written]==[0,1,2,3,4,5,0]
+    assert regress_runner.reviews==2
+    assert '<!--U0_V1-->' in regress_flow.state.lecture_parts[0]
+    assert '<!--U0_V1-->' in regress_md
+    assert regress_flow.state.lecture_review.unit_scores[0]==82.0
+    assert not regress_flow.state.lecture_review.passed
+
+
+def test_semantic_review_compat_fallback_and_sanitization():
+    spec=resolve_request(selection())
+    # 1) Legacy LectureReview checkpoint without unit_scores validates cleanly
+    legacy_review=LectureReview.model_validate({
+        'coverage_ok':True,'scope_ok':True,'examples_ok':True,'coherence_ok':True,
+        'missing_goal_ids':[],'affected_units':[],'issues':[],
+    })
+    assert legacy_review.unit_scores==[] and legacy_review.passed
+
+    # 2) Missing goal IDs with empty affected_units and no unit_scores repairs ONLY affected unit (< 0.88 coverage)
+    class GoalOnlyRunner(TemplateRunner):
+        async def arun(self,name,inputs,context=None,schema=None):
+            if name=='review-lecture':
+                self.reviews+=1
+                if self.reviews==1:
+                    return {
+                        'coverage_ok':False,'scope_ok':True,'examples_ok':True,'coherence_ok':True,
+                        'missing_goal_ids':['G01'],'affected_units':[],'issues':[],
+                    }
+                return {
+                    'coverage_ok':True,'scope_ok':True,'examples_ok':True,'coherence_ok':True,
+                    'missing_goal_ids':[],'affected_units':[],'issues':[],
+                }
+            return await super().arun(name,inputs,context,schema)
+    goal_runner=GoalOnlyRunner(spec)
+    goal_flow=template_flow(goal_runner)
+    kickoff(goal_flow,spec)
+    assert [i for i,_ in goal_runner.written]==[0,1,2,3,4,5,0]
+    assert goal_flow.state.lecture_review.passed
+
+    # 3) Invalid unit_scores (wrong length or NaN) degrades to compat mode; Priority 2 rolls back deterministic drop
+    class InvalidScoresAndDetDropRunner(TemplateRunner):
+        def __init__(self):
+            super().__init__(spec)
+            self.u0_count=0
+        async def arun(self,name,inputs,context=None,schema=None):
+            if name=='write-lecture':
+                index=context['unit_index']-1
+                self.written.append((index,context))
+                if index==0:
+                    self.u0_count+=1
+                    if self.u0_count==1:
+                        return sample_unit(self.spec,0)+'\n\n<!--GOOD_V1-->'
+                    return sized_unit(self.spec,0,900)+'\n\n<!--LOWER_DET_V2-->'
+                return sample_unit(self.spec,index)
+            if name=='review-lecture':
+                self.reviews+=1
+                return {
+                    'coverage_ok':False,'scope_ok':True,'examples_ok':True,'coherence_ok':True,
+                    'missing_goal_ids':['G01'],'affected_units':[1],'issues':['仍缺说明'],
+                    'unit_scores':[90.0, 90.0] if self.reviews==1 else [float('nan')]*6,
+                }
+            return await super().arun(name,inputs,context,schema)
+    compat_runner=InvalidScoresAndDetDropRunner()
+    compat_flow=template_flow(compat_runner)
+    compat_md=kickoff(compat_flow,spec)
+    assert compat_runner.reviews==2
+    assert compat_flow.state.lecture_review.unit_scores==[]
+    assert '<!--GOOD_V1-->' in compat_md
+    assert '<!--LOWER_DET_V2-->' not in compat_md
+
+    # 4) Out-of-range finite unit_scores are clamped into [0.0, 100.0]
+    class ClampScoresRunner(TemplateRunner):
+        async def arun(self,name,inputs,context=None,schema=None):
+            if name=='review-lecture':
+                self.reviews+=1
+                return {
+                    'coverage_ok':True,'scope_ok':True,'examples_ok':True,'coherence_ok':True,
+                    'missing_goal_ids':[],'affected_units':[],'issues':[],
+                    'unit_scores':[105.0,92.0,95.0,90.0,89.0,101.5],
+                }
+            return await super().arun(name,inputs,context,schema)
+    clamp_flow=template_flow(ClampScoresRunner(spec))
+    kickoff(clamp_flow,spec)
+    assert clamp_flow.state.lecture_review.unit_scores==[100.0,92.0,95.0,90.0,89.0,100.0]
+    assert clamp_flow.state.lecture_review.passed
 
 
 @pytest.mark.parametrize('failed_reviews',[1,2])

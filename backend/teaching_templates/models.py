@@ -103,7 +103,14 @@ class LectureReview(BaseModel):
     missing_goal_ids: list[str] = Field(default_factory=list)
     affected_units: list[int] = Field(default_factory=list)
     issues: list[str] = Field(default_factory=list)
+    unit_scores: list[float] = Field(default_factory=list)
 
     @property
     def passed(self):
-        return all((self.coverage_ok, self.scope_ok, self.examples_ok, self.coherence_ok)) and not self.missing_goal_ids and not self.issues
+        if self.unit_scores:
+            return all(score >= 88.0 for score in self.unit_scores)
+        return (
+            all((self.coverage_ok, self.scope_ok, self.examples_ok, self.coherence_ok))
+            and not self.missing_goal_ids
+            and not self.issues
+        )
