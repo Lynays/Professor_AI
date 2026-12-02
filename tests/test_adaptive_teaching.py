@@ -154,6 +154,23 @@ def test_invalid_plan_one_repair_and_persisted_attempt_limit():
     assert not resumed.planned
 
 
+def test_malformed_plan_gets_one_correction_and_generates_six_units(monkeypatch):
+    runner = AdaptiveRunner('SQL 查询基础')
+    arun = runner.arun
+
+    async def missing_units_once(name, inputs, context=None, schema=None):
+        result = await arun(name, inputs, context, schema)
+        if name == 'plan-teaching-course' and len(runner.planned) == 1:
+            del result['units']
+        return result
+
+    monkeypatch.setattr(runner, 'arun', missing_units_once)
+    flow = run(runner)
+    assert len(runner.planned) == 2 and runner.planned[1][1]['validation_feedback']
+    assert flow.state.teaching_spec.resolved and flow.state.completed == list(STEPS)
+    assert len(runner.written) == 6
+
+
 def test_interrupted_plan_keeps_admission_and_resumes_once():
     snapshots=[]; runner=AdaptiveRunner('文艺复兴历史', interrupt=True)
     flow=LectureFlow.build(runner=runner).restore(checkpoint=snapshots.append)

@@ -177,6 +177,14 @@ textarea::placeholder {
   background: #ecf8f1;
   border: 1px solid #c5e5d5;
 }
+.notice.reviewWarning {
+  color: #704b17;
+  background: #fff6e4;
+  border: 1px solid #dfc89b;
+}
+.markdownContainer > .reviewWarning {
+  margin: 8px 14px 0;
+}
 .inlineStatus {
   display: flex;
   gap: 7px;
@@ -1006,6 +1014,7 @@ textarea::placeholder {
 }
 .modeSwitch {
   display: flex;
+  flex-wrap: wrap;
   gap: 4px;
   background: #e6dff0a1;
   border: 1px solid var(--line);
@@ -1017,8 +1026,8 @@ textarea::placeholder {
   align-items: center;
   justify-content: center;
   gap: 8px;
-  flex: 1;
-  padding: 11px 8px;
+  flex: 1 0 auto;
+  padding: 11px 6px;
   border: 0;
   border-radius: 9px;
   background: transparent;

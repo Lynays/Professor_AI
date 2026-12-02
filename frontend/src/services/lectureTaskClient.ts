@@ -6,6 +6,7 @@ export interface LectureTaskStatusResponse {
   lecture_id: number | null;
   status: "queued" | "running" | "completed" | "failed";
   error: string | null;
+  review_warning?: string | null;
 }
 
 export async function fetchLectureTask(taskId: string): Promise<LectureTaskStatusResponse> {

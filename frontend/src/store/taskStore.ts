@@ -10,6 +10,7 @@ export interface LectureTask {
   steps: string[];
   completedCount: number;
   error: string | null;
+  reviewWarning?: string | null;
   lectureId: number | null;
   connectionState: TaskConnectionState;
 }

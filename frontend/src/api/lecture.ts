@@ -1,4 +1,5 @@
 import api from "./axios";
+import type { ModelProvider } from "../store/settingsStore";
 
 export interface Section { id: number; title: string; level: number; order: number }
 export interface LectureDetail {
@@ -10,15 +11,17 @@ export interface LectureDetail {
     created_at: string;
     status: string;
     error: string | null;
+    review_warning?: string | null;
     sections: Section[];
     chats: { question: string; answer: string }[];
 }
 export interface LectureResult {
     id: number; title: string; markdown: string; pdf_path: string | null;
     pdf_name: string | null; created_at: string;
+    review_warning?: string | null;
 }
 export interface StartLectureRequest {
-    prompt: string; pdf?: File; api_key: string; model: string; local: boolean;
+    prompt: string; pdf?: File; model: string; provider: ModelProvider;
 }
 export type LectureProgressEvent =
     | { type: "init"; steps: string[] }
@@ -29,9 +32,8 @@ export type LectureProgressEvent =
 export async function startLecture(req: StartLectureRequest): Promise<{ task_id: string }> {
     const form = new FormData();
     form.append("prompt", req.prompt);
-    form.append("api_key", req.api_key);
     form.append("model", req.model);
-    form.append("local", String(req.local));
+    form.append("provider", req.provider);
     if (req.pdf) form.append("pdf", req.pdf);
     return (await api.post("/lecture", form)).data;
 }

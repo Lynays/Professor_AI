@@ -1,4 +1,5 @@
 from pydantic import BaseModel, Field
+from backend.config import ModelProvider
 from backend.models.ai_models import LearningProfile
 from typing import Literal
 
@@ -66,6 +67,7 @@ class LectureDetailResponse(BaseModel):
     markdown: str
     status: str
     error: str | None
+    review_warning: str | None = None
     pdf_path: str | None
     pdf_name: str | None
     created_at: str
@@ -79,7 +81,8 @@ class ChatResponse(BaseModel):
 
 class SettingsResponse(BaseModel):
     success: bool
-    api_key: str | None = None
+    provider: ModelProvider | None = None
+    has_api_key: bool | None = None
     model_name: str | None = None
     use_local_model: bool | None = None
 

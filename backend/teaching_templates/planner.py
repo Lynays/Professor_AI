@@ -1,6 +1,7 @@
 """Resolve a reusable teaching style into a validated, durable course-specific plan."""
 from fastapi import HTTPException
-from backend.core.structured_output import parse_output
+from pydantic import ValidationError
+from backend.core.structured_output import StructuredOutputError, parse_output
 from backend.teaching_templates.models import CoursePlan, TeachingSpec
 
 BUDGETS = [(1000, 1400), (1600, 2200), (1800, 2500), (2300, 3200), (1400, 1900), (1900, 2800)]
@@ -35,10 +36,7 @@ async def plan_course(flow):
             }, schema=CoursePlan)
             plan = parse_output(result, CoursePlan)
             state.teaching_spec = fill_style(state.teaching_spec, plan)
-        except (ValueError, HTTPException) as exc:
-            # Type/coverage errors get one correction; transport/provider failures stay visible.
-            if isinstance(exc, HTTPException) and exc.status_code != 502:
-                raise
+        except (StructuredOutputError, ValidationError) as exc:
             feedback = [str(exc)]
             continue
         flow.save_partial()

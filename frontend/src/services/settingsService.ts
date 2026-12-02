@@ -1,34 +1,4 @@
-import type { Settings } from "../store/settingsStore";
-import {
+import { loadSettings, saveSettings } from "../api/settings";
 
-    loadSettings,
-
-    saveSettings
-
-} from "../api/settings";
-
-class SettingsService {
-
-    async load() {
-
-        return await loadSettings();
-
-    }
-
-    async save(
-
-        settings: Settings
-
-    ) {
-
-        return await saveSettings(
-
-            settings
-
-        );
-
-    }
-
-}
-
-export default new SettingsService();
+const SettingsService = { load: loadSettings, save: saveSettings };
+export default SettingsService;

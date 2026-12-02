@@ -493,6 +493,7 @@ def test_semantic_review_repairs_affected_unit_with_bounded_recheck(failed_revie
     runner=TemplateRunner(spec,fail_reviews=failed_reviews)
     flow=template_flow(runner,snapshots)
     markdown=kickoff(flow,spec)
+    assert not flow.state.review_incomplete
     if failed_reviews==1:
         assert flow.state.lecture_review.passed
     else:
@@ -526,6 +527,29 @@ def test_invalid_review_ids_and_review_errors_still_output_last_lecture():
     broken_md=kickoff(broken_flow,spec)
     assert broken_flow.state.completed==list(STEPS)
     assert broken_md=='\n\n'.join(broken_flow.state.lecture_parts)
+    assert broken_flow.state.review_incomplete
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_incomplete_final_review_survives_checkpoint_without_rerunning_audit(legacy):
+    spec = resolve_request(selection())
+    snapshots = []
+
+    class UnavailableReviewRunner(TemplateRunner):
+        async def arun(self, name, inputs, context=None, schema=None):
+            if name == "review-lecture":
+                raise HTTPException(502, "模型不可用")
+            return await super().arun(name, inputs, context, schema)
+
+    markdown = kickoff(template_flow(UnavailableReviewRunner(spec), snapshots), spec)
+    checkpoint = next(snapshot for snapshot in snapshots if snapshot["review_incomplete"])
+    assert "markdown" not in checkpoint["completed"]
+    if legacy:
+        del checkpoint["review_incomplete"]
+    resumed = TemplateRunner(spec)
+    flow = LectureFlow.build(runner=resumed).restore(checkpoint)
+    assert flow.kickoff() == markdown and flow.state.review_incomplete
+    assert resumed.reviews == 0 and resumed.written == []
 
 
 def test_terminology_format_handles_overlapping_names_and_title():

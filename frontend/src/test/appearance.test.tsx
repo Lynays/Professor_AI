@@ -19,7 +19,7 @@ beforeEach(() => {
   vi.restoreAllMocks();
   window.localStorage.clear();
   useAppearanceStore.getState().setTheme("classic");
-  useSettingsStore.getState().update({ apiKey: "", model: "", local: false });
+  useSettingsStore.getState().update({ provider: "openrouter", model: "", hasApiKey: false });
   useLectureStore.getState().clear();
   useHistoryStore.getState().clear();
   usePracticeStore.setState({ sessions: {} });

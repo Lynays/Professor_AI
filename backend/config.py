@@ -1,17 +1,27 @@
 from pathlib import Path
+from typing import Literal
+
+from pydantic import field_validator
 from pydantic_settings import BaseSettings
 
 
 BASE_DIR = Path(__file__).resolve().parent
+ModelProvider = Literal["openrouter", "gemini", "ollama"]
+
+
+def resolve_model_provider(provider: ModelProvider | None, local: bool) -> ModelProvider:
+    return provider or ("ollama" if local else "openrouter")
 
 
 class Settings(BaseSettings):
 
     OPENROUTER_API_KEY: str = ""
+    GEMINI_API_KEY: str = ""
 
     OPENAI_API_KEY: str = ""
 
     MODEL_NAME: str = ""
+    MODEL_PROVIDER: ModelProvider | None = None
 
     USE_LOCAL_MODEL: bool = False
 
@@ -35,6 +45,11 @@ class Settings(BaseSettings):
     TASK_TTL_SECONDS: int = 3600
     TASK_CLEANUP_INTERVAL_SECONDS: int = 300
     TASK_CLEANUP_BATCH_SIZE: int = 100
+
+    @field_validator("MODEL_PROVIDER", mode="before")
+    @classmethod
+    def empty_provider_uses_legacy_default(cls, value):
+        return None if value == "" else value
 
     model_config = {"env_file": ".env", "extra": "ignore"}
 

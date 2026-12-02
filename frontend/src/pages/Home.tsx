@@ -8,33 +8,66 @@ import {
   LoaderCircle,
   BookOpen,
 } from "lucide-react";
-import { useSettingsStore } from "../store/settingsStore";
-import type { Settings } from "../store/settingsStore";
+import { defaultSettings, useSettingsStore } from "../store/settingsStore";
+import type { ModelProvider } from "../store/settingsStore";
 import SettingsService from "../services/settingsService";
 import { errorMessage } from "../api/axios";
 import ThemeSwitcher from "../components/ui/ThemeSwitcher";
 import { useAppearanceStore } from "../store/appearanceStore";
+
+const providers = {
+  openrouter: {
+    name: "OpenRouter",
+    icon: Cloud,
+    modelLabel: "OpenRouter 模型名称",
+    keyLabel: "OpenRouter API Key",
+    example: "例如 provider/model",
+    hint: "填写 OpenRouter 上可用的模型 ID，或从输入建议中选择。",
+  },
+  gemini: {
+    name: "Google AI Studio",
+    icon: Sparkles,
+    modelLabel: "Gemini 模型名称",
+    keyLabel: "Gemini API Key",
+    example: "例如 gemini-4-hydrogen",
+    hint: "填写 AI Studio 中可用的 Gemini 模型 ID。",
+  },
+  ollama: {
+    name: "本地 Ollama",
+    icon: Monitor,
+    modelLabel: "Ollama 模型名称",
+    keyLabel: "",
+    example: "例如 llama3.2:latest",
+    hint: "请先启动本机 Ollama，并填写已安装的模型名称。",
+  },
+} satisfies Record<ModelProvider, { name: string; icon: typeof Cloud; modelLabel: string; keyLabel: string; example: string; hint: string }>;
+
 export default function Home() {
   const navigate = useNavigate();
   const scholar = useAppearanceStore((state) => state.theme === "scholar");
-  const settings = useSettingsStore((state) => state.settings);
+  const saved = useSettingsStore((state) => state.settings);
   const update = useSettingsStore((state) => state.update);
+  const [provider, setProvider] = useState(saved.provider);
+  const [models, setModels] = useState<Partial<Record<ModelProvider, string>>>({ [saved.provider]: saved.model });
+  const [apiKey, setApiKey] = useState("");
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
   const [loading, setLoading] = useState(true);
   const dirty = useRef(false);
   const lock = useRef(false);
-  const names = useRef({
-    cloud: settings.local ? "" : settings.model,
-    local: settings.local ? settings.model : "",
-  });
+  const model = models[provider] ?? "";
+  const selected = providers[provider];
+  const canReuseKey = provider === saved.provider && saved.hasApiKey;
   useEffect(() => {
     let active = true;
     SettingsService.load()
       .then((data) => {
-        if (active && !dirty.current && data) {
-          update(data);
-          names.current[data.local ? "local" : "cloud"] = data.model;
+        if (!active) return;
+        const configured = data ?? defaultSettings;
+        update(configured);
+        if (!dirty.current) {
+          setProvider(configured.provider);
+          setModels({ [configured.provider]: configured.model });
         }
       })
       .catch((error) => {
@@ -47,31 +80,34 @@ export default function Home() {
       active = false;
     };
   }, [update]);
-  function edit(values: Partial<Settings>) {
+  function edited() {
     dirty.current = true;
     setError("");
-    update(values);
   }
-  function switchMode(local: boolean) {
-    if (local === settings.local) return;
-    names.current[settings.local ? "local" : "cloud"] = settings.model;
-    edit({ local, model: names.current[local ? "local" : "cloud"] });
+  function switchProvider(next: ModelProvider) {
+    if (next === provider) return;
+    edited();
+    setProvider(next);
+    setApiKey("");
   }
   async function save() {
     if (lock.current) return;
-    if (!settings.model.trim()) {
+    const modelName = model.trim();
+    if (!modelName) {
       setError("请输入模型名称。");
       return;
     }
-    if (!settings.local && !settings.apiKey.trim()) {
-      setError("请输入 OpenRouter API Key。");
+    if (selected.keyLabel && !apiKey.trim() && !canReuseKey) {
+      setError(`请输入 ${selected.keyLabel}。`);
       return;
     }
     lock.current = true;
     setSaving(true);
     setError("");
     try {
-      await SettingsService.save({ ...settings, model: settings.model.trim() });
+      await SettingsService.save({ provider, model: modelName, apiKey: apiKey.trim() });
+      update({ provider, model: modelName, hasApiKey: Boolean(selected.keyLabel) });
+      setApiKey("");
       navigate("/lecture");
     } catch (error) {
       setError(errorMessage(error));
@@ -97,62 +133,49 @@ export default function Home() {
           <br />
           {scholar ? "为你的好奇心，留一间安静的书斋。" : "配置模型，开启你的专属课堂。"}
         </p>
-        <div className="modeSwitch" role="group" aria-label="模型运行模式">
-          <button
-            aria-pressed={!settings.local}
-            disabled={saving}
-            onClick={() => switchMode(false)}
-          >
-            <Cloud size={17} />
-            云端模型
-          </button>
-          <button
-            aria-pressed={settings.local}
-            disabled={saving}
-            onClick={() => switchMode(true)}
-          >
-            <Monitor size={17} />
-            本地 Ollama
-          </button>
+        <div className="modeSwitch" role="group" aria-label="模型服务商">
+          {(Object.keys(providers) as ModelProvider[]).map((id) => {
+            const { name, icon: Icon } = providers[id];
+            return (
+              <button key={id} aria-pressed={provider === id} disabled={saving} onClick={() => switchProvider(id)}>
+                <Icon size={17} />
+                {name}
+              </button>
+            );
+          })}
         </div>
         <fieldset disabled={saving} className="fieldStack">
-          {!settings.local && (
+          {selected.keyLabel && (
             <label htmlFor="apiKey">
-              OpenRouter API Key
+              {selected.keyLabel}
               <input
                 id="apiKey"
                 type="password"
                 autoComplete="off"
-                placeholder="输入你的 API Key"
-                value={settings.apiKey}
-                onChange={(e) => edit({ apiKey: e.target.value })}
+                placeholder={canReuseKey ? "已配置，留空继续使用" : "输入你的 API Key"}
+                value={apiKey}
+                onChange={(e) => { edited(); setApiKey(e.target.value); }}
               />
             </label>
           )}
           <label htmlFor="modelName">
-            {settings.local ? "Ollama 模型名称" : "OpenRouter 模型名称"}
+            {selected.modelLabel}
             <input
               id="modelName"
-              list={settings.local ? undefined : "cloudModels"}
-              placeholder={
-                settings.local
-                  ? "例如 llama3.2:latest"
-                  : "例如 provider/model（支持自定义）"
-              }
-              value={settings.model}
-              onChange={(e) => edit({ model: e.target.value })}
+              list={provider === "openrouter" ? "openRouterModels" : undefined}
+              placeholder={selected.example}
+              value={model}
+              onChange={(e) => { edited(); setModels({ ...models, [provider]: e.target.value }); }}
             />
           </label>
-          <datalist id="cloudModels">
+          <datalist id="openRouterModels">
             <option value="openai/gpt-5.5" />
             <option value="anthropic/claude-sonnet-4" />
             <option value="google/gemini-2.5-pro" />
             <option value="deepseek/deepseek-r1" />
           </datalist>
           <p className="fieldHint">
-            {settings.local
-              ? "请先启动本机 Ollama，并填写已安装的模型名称。"
-              : "填写 OpenRouter 上可用的模型 ID，或从输入建议中选择。"}
+            {selected.hint}
           </p>
         </fieldset>
         {loading && (
@@ -168,7 +191,7 @@ export default function Home() {
         )}
         <button
           className="primaryButton"
-          disabled={saving || loading || !settings.model.trim()}
+          disabled={saving || loading || !model.trim()}
           onClick={() => void save()}
         >
           {saving ? (

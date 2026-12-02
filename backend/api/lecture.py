@@ -4,6 +4,7 @@ import json
 from fastapi import APIRouter, UploadFile, File, Form, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse, FileResponse
 from sqlalchemy.orm import Session
+from backend.config import ModelProvider
 from backend.core.progress_store import ProgressStore
 from backend.database.db import get_db
 from backend.database.models import Lecture, ChatHistory, LectureSection, GenerationTask
@@ -18,8 +19,8 @@ router = APIRouter(tags=["Lecture"])
 @router.post("/lecture")
 async def start_lecture(prompt: str = Form(...), api_key: str = Form(""),
                         model: str = Form(...), local: bool = Form(False),
-                        pdf: UploadFile | None = File(None)):
-    return {"task_id": await LectureService.generate_stream(prompt, pdf, api_key, model, local)}
+                        pdf: UploadFile | None = File(None), provider: ModelProvider | None = Form(None)):
+    return {"task_id": await LectureService.generate_stream(prompt, pdf, api_key, model, local, provider)}
 
 
 @router.get("/lecture/tasks/{task_id}")
@@ -27,10 +28,12 @@ def get_task(task_id: str, db: Session = Depends(get_db)):
     task = db.get(GenerationTask, task_id)
     if not task:
         raise HTTPException(404, "任务不存在")
-    if task.lecture_id:
-        get_accessible_lecture(db, task.lecture_id)
-    return {"task_id": task.id, "lecture_id": task.lecture_id,
-            "status": task.status, "error": task.error}
+    lecture = get_accessible_lecture(db, task.lecture_id) if task.lecture_id else None
+    result = {"task_id": task.id, "lecture_id": task.lecture_id,
+              "status": task.status, "error": task.error}
+    if task.status == "completed" and lecture and lecture.review_warning:
+        result["review_warning"] = lecture.review_warning
+    return result
 
 
 @router.get("/lecture/stream/{task_id}")
@@ -94,6 +97,7 @@ def get_lecture_detail(lecture_id: int, db: Session = Depends(get_db)):
     return {"id": lecture.id, "title": lecture.title,
             "markdown": read_markdown(lecture) if lecture.markdown_path else "",
             "status": lecture.status, "error": lecture.error,
+            "review_warning": lecture.review_warning,
             "pdf_path": pdf_url(lecture), "pdf_name": pdf_name(lecture), "created_at": str(lecture.created_at),
             "sections": [{"id": s.id, "title": s.title, "level": s.level, "order": s.order} for s in sections],
             "chats": [{"question": c.question, "answer": c.answer} for c in chats]}

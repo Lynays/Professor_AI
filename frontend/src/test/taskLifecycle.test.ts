@@ -6,6 +6,7 @@ vi.mock("../api/lectureLibrary", () => ({ fetchLectureLibrary: vi.fn(async () =>
 vi.mock("../api/history", () => ({ fetchPDFHistory: vi.fn(async () => []) }));
 const detail = { id: 7, title: "SQL", markdown: "完成的正文", status: "completed", error: null, sections: [], chats: [], pdf_path: null, pdf_name: null, created_at: "2026-10-10" };
 const running = { task_id: "task", lecture_id: 7, status: "running", error: null };
+const reviewWarning = "讲义已生成，终审未完成";
 const flush = async () => { for (let n = 0; n < 12; n++) await Promise.resolve(); };
 async function setup() {
   const service = (await import("../services/lectureService")).default;
@@ -41,6 +42,33 @@ describe("任务恢复边界", () => {
     await restored;
     expect(subscriptions).toBe(1);
     expect(tasks.getState().tasksById.task.status).toBe("failed");
+  });
+  it("任务恢复后课程详情暂不可用时仍显示终审提示和已完成状态", async () => {
+    const { service, tasks } = await setup();
+    mocks.status.mockResolvedValue({ ...running, status: "completed", review_warning: reviewWarning });
+    mocks.detail.mockRejectedValue({ response: { status: 404 } });
+    await service.restoreTasks();
+    expect(tasks.getState().tasksById.task).toMatchObject({ status: "completed", error: null, reviewWarning });
+    expect(mocks.stream).not.toHaveBeenCalled();
+  });
+  it("实时结果和断线后的状态查询都保留终审提示", async () => {
+    const { service, tasks, reader } = await setup();
+    mocks.status.mockResolvedValueOnce(running).mockResolvedValue({ ...running, status: "completed", review_warning: reviewWarning });
+    mocks.detail.mockResolvedValue({ ...detail, review_warning: reviewWarning });
+    const restored = service.restoreTasks();
+    await flush();
+    mocks.stream.mock.calls[0][1].onDisconnect();
+    await restored;
+    expect(tasks.getState().tasksById.task).toMatchObject({ status: "completed", error: null, reviewWarning });
+    expect(reader.getState().reviewWarning).toBe(reviewWarning);
+
+    tasks.getState().startTask("live");
+    mocks.status.mockResolvedValue({ ...running, task_id: "live" });
+    const live = service.restoreTasks();
+    await flush();
+    mocks.stream.mock.calls[1][1].onResult({ ...detail, review_warning: reviewWarning });
+    await live;
+    expect(tasks.getState().tasksById.live).toMatchObject({ status: "completed", error: null, reviewWarning });
   });
   it("终态之后迟到的运行中查询不能重新激活任务", async () => {
     const { service, tasks } = await setup();

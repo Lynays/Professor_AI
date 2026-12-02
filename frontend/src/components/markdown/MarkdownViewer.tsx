@@ -14,6 +14,7 @@ import { useLectureStore } from "../../store/lectureStore";
 export default function MarkdownViewer() {
   const loading = useLectureStore((state) => state.detailLoading);
   const status = useLectureStore((state) => state.status);
+  const reviewWarning = useLectureStore((state) => state.reviewWarning);
   const markdown = useLectureStore((state) => state.markdown);
   const sections = useLectureStore((state) => state.sections);
   // Match headings by document order, so repeated/formatted titles remain distinct.
@@ -46,6 +47,7 @@ export default function MarkdownViewer() {
   return (
     <div className="markdownContainer">
       <MarkdownToolbar />
+      {reviewWarning && <p className="notice reviewWarning" role="status">{reviewWarning}</p>}
       <div className="markdownContent">
         <div className="markdownBody">
           {loading ? (

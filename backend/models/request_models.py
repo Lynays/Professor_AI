@@ -1,6 +1,8 @@
 from pydantic import BaseModel, Field, field_validator
 from typing import Literal
 
+from backend.config import ModelProvider
+
 
 class LectureLifecycleRequest(BaseModel):
     action: Literal['archive', 'unarchive', 'trash', 'restore']
@@ -17,6 +19,7 @@ class ChatRequest(BaseModel):
 class SettingsRequest(BaseModel):
     api_key: str = ""
     model_name: str = Field(min_length=1)
+    provider: ModelProvider | None = None
     use_local_model: bool = False
 
     @field_validator("model_name")

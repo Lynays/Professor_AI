@@ -4,6 +4,13 @@ from fastapi import HTTPException
 from pydantic import BaseModel, ValidationError
 
 
+class StructuredOutputError(HTTPException):
+    """The model returned content that failed parsing or schema validation."""
+
+    def __init__(self):
+        super().__init__(502, "AI 返回的数据格式无效，请重试")
+
+
 def parse_output(result, schema):
     """Validate AI results before any application write."""
     try:
@@ -22,4 +29,4 @@ def parse_output(result, schema):
         raw = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw).strip()
         return schema.model_validate(json.loads(raw))
     except (ValidationError, ValueError, TypeError) as exc:
-        raise HTTPException(502, "AI 返回的数据格式无效，请重试") from exc
+        raise StructuredOutputError() from exc
