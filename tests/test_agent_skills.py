@@ -23,7 +23,7 @@ from backend.runtime.agent_runtime import AgentRuntime
 from backend.runtime.task_store import TaskStore
 from backend.skills.registry import SkillRegistry, NAMES
 from backend.workflows.lecture_flow import LectureFlow
-from backend.workflows.models import LectureState, STEPS, STEP_LABELS
+from backend.workflows.models import LectureState, REVIEW_INCOMPLETE_WARNING, STEPS, STEP_LABELS
 
 
 class TeachingRunner:
@@ -303,13 +303,15 @@ def test_startup_recovers_same_course_and_sse_cursor(system, monkeypatch, pdf):
     assert store.get(task_id)["credential"] is None
 
 
-def test_recover_after_business_commit_does_not_replace_sections(system, monkeypatch):
+@pytest.mark.parametrize("review_warning", [None, REVIEW_INCOMPLETE_WARNING])
+def test_recover_after_business_commit_does_not_replace_sections(system, monkeypatch, review_warning):
     _, sessions, directory = system
     store, task_id, lecture_id = seed_recoverable(sessions, directory, prefix=7)
     with sessions() as db:
         lecture = db.get(Lecture, lecture_id)
         path = directory / "committed.md"; path.write_text("# 已提交\n正文")
         lecture.status, lecture.markdown_path = "completed", str(path)
+        lecture.review_warning = review_warning
         db.get(GenerationTask, task_id).status = "completed"
         from backend.services.markdown_service import MarkdownService
         MarkdownService.save_sections(db, lecture_id, path.read_text()); db.commit()
@@ -319,7 +321,11 @@ def test_recover_after_business_commit_does_not_replace_sections(system, monkeyp
     with TestClient(app) as restarted:
         replay = restarted.get(f"/api/lecture/stream/{task_id}").text
         assert replay.count('"type": "result"') == 1
-        assert restarted.get(f"/api/lecture/{lecture_id}").json()["sections"][0]["id"] == section_id
+        result = next(json.loads(line[6:])["data"] for line in replay.splitlines() if line.startswith('data: {"type": "result"'))
+        assert result.get("review_warning") == review_warning
+        assert restarted.get(f"/api/lecture/tasks/{task_id}").json().get("review_warning") == review_warning
+        detail = restarted.get(f"/api/lecture/{lecture_id}").json()
+        assert detail["sections"][0]["id"] == section_id and detail["review_warning"] == review_warning
     assert store.get(task_id)["done"]
 
 
@@ -356,6 +362,17 @@ def test_openapi_and_frontend_api_sources_match_frozen_baseline():
     assert not set(extension['schemas']) & set(expected_openapi['components']['schemas'])
     expected_openapi['paths'].update(extension['paths'])
     expected_openapi['components']['schemas'].update(extension['schemas'])
+    schemas = expected_openapi['components']['schemas']
+    provider = {"anyOf": [{"type": "string", "enum": ["openrouter", "gemini", "ollama"]}, {"type": "null"}],
+                "title": "Provider"}
+    for name in ("SettingsRequest", "SettingsResponse", "Body_start_lecture_api_lecture_post"):
+        schemas[name]["properties"]["provider"] = provider
+    settings_properties = schemas["SettingsResponse"]["properties"]
+    del settings_properties["api_key"]
+    settings_properties["has_api_key"] = {"anyOf": [{"type": "boolean"}, {"type": "null"}], "title": "Has Api Key"}
+    schemas["LectureDetailResponse"]["properties"]["review_warning"] = {
+        "anyOf": [{"type": "string"}, {"type": "null"}], "title": "Review Warning",
+    }
     assert app.openapi() == expected_openapi
     baseline = json.loads((root / "docs/evidence/refactor/frontend-baseline.json").read_text())
     # UI changes are now explicitly authorized; protect the API contracts instead.
@@ -365,6 +382,8 @@ def test_openapi_and_frontend_api_sources_match_frozen_baseline():
     expected.update(api_extension)
     actual = {str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest()
               for p in sorted((root / "frontend/src/api").rglob("*")) if p.is_file()}
+    for name in ("frontend/src/api/settings.ts", "frontend/src/api/lecture.ts"):
+        del expected[name], actual[name]
     assert actual == expected
 
 

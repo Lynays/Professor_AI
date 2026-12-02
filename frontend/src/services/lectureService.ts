@@ -2,7 +2,7 @@ import {
   fetchLectureDetail,
   startLecture,
 } from "../api/lecture";
-import type { LectureDetail, LectureResult } from "../api/lecture";
+import type { LectureDetail } from "../api/lecture";
 import { errorMessage, resourceURL } from "../api/axios";
 import { fetchLectureTask, subscribeLectureProgress } from "./lectureTaskClient";
 import type { LectureTaskStatusResponse } from "./lectureTaskClient";
@@ -12,6 +12,7 @@ import { usePDFStore } from "../store/pdfStore";
 import { useChatStore } from "../store/chatStore";
 import { useHistoryStore } from "../store/historyStore";
 import { usePracticeStore } from "../store/practiceStore";
+import type { ModelProvider } from "../store/settingsStore";
 import LibraryService from "./lectureLibraryService";
 
 let controller: AbortController | undefined;
@@ -23,7 +24,7 @@ const taskWatchers = new Map<string, Promise<void>>();
 export function applyLecture(detail: LectureDetail) {
   useLectureStore
     .getState()
-    .setLecture(detail.id, detail.title, detail.markdown, detail.sections, detail.status);
+    .setLecture(detail.id, detail.title, detail.markdown, detail.sections, detail.status, detail.review_warning);
   useLectureStore.getState().setDetailError(detail.error);
   usePDFStore
     .getState()
@@ -81,35 +82,24 @@ function watchTask(taskId: string, startRevision?: number, selectWhenNoLecture =
     rejectTask(new Error(message));
   };
 
-  const finishSuccess = async (result?: LectureResult, lectureId?: number | null) => {
+  const finishSuccess = async (id: number | null, reviewWarning: string | null = null) => {
     if (!active) return;
-    const id = result?.id ?? lectureId ?? null;
-    useTaskStore.getState().setStatus(taskId, "completed", { error: null, lectureId: id });
+    useTaskStore.getState().setStatus(taskId, "completed", { error: null, lectureId: id, reviewWarning });
     cleanup();
     const completionRevision = revision;
     refreshResultHistory();
     try {
-      let completedResult = result;
-      if (!completedResult && id !== null) {
+      const current = useHistoryStore.getState().currentLectureId;
+      const shouldSelect = startRevision === revision || current === id
+        || (selectWhenNoLecture && watchRevision === revision && !current);
+      if (id !== null && shouldSelect) {
         const detail = await fetchLectureDetail(id);
-        completedResult = {
-          id: detail.id, title: detail.title, markdown: detail.markdown,
-          pdf_path: detail.pdf_path, pdf_name: detail.pdf_name, created_at: detail.created_at,
-        };
-      }
-      if (completedResult) {
-        const history = useHistoryStore.getState();
-        const shouldSelect = startRevision === revision || history.currentLectureId === completedResult.id
-          || (selectWhenNoLecture && watchRevision === revision && !history.currentLectureId);
-        if (shouldSelect) {
-          const detail = await fetchLectureDetail(completedResult.id);
-          const selected = useHistoryStore.getState().currentLectureId;
-          const stillCurrent = startRevision === revision || !selected || selected === completedResult.id;
-          if (stillCurrent && completionRevision === revision) {
-            applyLecture(detail);
-            history.selectLecture(completedResult.id);
-            void LibraryService.revalidate();
-          }
+        const selected = useHistoryStore.getState().currentLectureId;
+        const stillCurrent = startRevision === revision || !selected || selected === id;
+        if (stillCurrent && completionRevision === revision) {
+          applyLecture(detail);
+          useHistoryStore.getState().selectLecture(id);
+          void LibraryService.revalidate();
         }
       }
       resolveTask();
@@ -120,14 +110,14 @@ function watchTask(taskId: string, startRevision?: number, selectWhenNoLecture =
   };
 
   const acceptStatus = (status: LectureTaskStatusResponse) => {
+    if (status.status === "completed") {
+      void finishSuccess(status.lecture_id, status.review_warning);
+      return true;
+    }
     useTaskStore.getState().setStatus(taskId, status.status, {
       error: status.error,
       lectureId: status.lecture_id,
     });
-    if (status.status === "completed") {
-      void finishSuccess(undefined, status.lecture_id);
-      return true;
-    }
     if (status.status === "failed") {
       finishFailure(status.error || "课程生成失败");
       return true;
@@ -162,7 +152,7 @@ function watchTask(taskId: string, startRevision?: number, selectWhenNoLecture =
       onConnected: () => useTaskStore.getState().setConnectionState(taskId, "connected"),
       onInit: (steps) => useTaskStore.getState().setSteps(taskId, steps),
       onStep: (index) => useTaskStore.getState().advance(taskId, index),
-      onResult: (result) => void finishSuccess(result),
+      onResult: (result) => void finishSuccess(result.id, result.review_warning),
       onError: () => beginPolling(),
       onDisconnect: () => beginPolling(),
     });
@@ -314,12 +304,13 @@ class LectureService {
       try {
         const status = await fetchLectureTask(taskId);
         useTaskStore.getState().setStatus(taskId, status.status, {
-          error: status.error, lectureId: status.lecture_id,
+          error: status.error, lectureId: status.lecture_id, reviewWarning: status.review_warning ?? null,
         });
         if (status.status === "completed") {
           const readRevision = revision;
           refreshResultHistory();
-          const detail = status.lecture_id ? await fetchLectureDetail(status.lecture_id) : null;
+          // A missing or temporarily unavailable detail does not change the confirmed task result.
+          const detail = status.lecture_id ? await fetchLectureDetail(status.lecture_id).catch(() => null) : null;
           if (detail) {
             const selected = useHistoryStore.getState().currentLectureId;
             if (readRevision === revision && (!selected || selected === detail.id)) {
@@ -348,7 +339,7 @@ class LectureService {
     return restoring;
   }
 
-  async start(prompt: string, pdf: File | undefined, apiKey: string, model: string, local: boolean) {
+  async start(prompt: string, pdf: File | undefined, model: string, provider: ModelProvider) {
     if (generating) return;
     generating = true;
     const startRevision = revision;
@@ -357,7 +348,7 @@ class LectureService {
     useTaskStore.getState().beginSubmission();
     let taskId: string | undefined;
     try {
-      const response = await startLecture({ prompt, pdf, api_key: apiKey, model, local });
+      const response = await startLecture({ prompt, pdf, model, provider });
       taskId = response.task_id;
       // Persist the opaque task ID before opening the event stream.
       useTaskStore.getState().endSubmission();

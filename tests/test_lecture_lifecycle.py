@@ -244,15 +244,20 @@ def test_business_migration_backups_old_data_and_is_repeatable(tmp_path):
     with engine.begin() as conn:
         conn.execute(text('CREATE TABLE lectures (id INTEGER PRIMARY KEY,title TEXT,prompt TEXT,markdown_path TEXT,pdf_path TEXT,created_at DATETIME)'))
         conn.execute(text("INSERT INTO lectures(id,title) VALUES(7,'旧课')"))
+        conn.execute(text('CREATE TABLE settings (id INTEGER PRIMARY KEY,api_key TEXT,model_name VARCHAR(128),use_local_model BOOLEAN)'))
+        conn.execute(text("INSERT INTO settings VALUES (1,'old-router','google/gemini-2.5-pro',0),(2,'','llama3.2',1)"))
     init_database(engine); init_database(engine)
     with engine.connect() as conn:
-        assert conn.execute(text('SELECT id,title,archived_at,deleted_at,lifecycle_revision FROM lectures')).one()==(7,'旧课',None,None,0)
-        assert conn.execute(text('SELECT version,length(checksum) FROM schema_migrations')).all()==[(1,64)]
+        assert conn.execute(text('SELECT id,title,archived_at,deleted_at,lifecycle_revision,review_warning FROM lectures')).one()==(7,'旧课',None,None,0,None)
+        assert conn.execute(text('SELECT version,length(checksum) FROM schema_migrations ORDER BY version')).all()==[(1,64),(2,64),(3,64)]
+        assert conn.execute(text('SELECT provider,model_name,api_key FROM settings ORDER BY id')).all()==[
+            ('openrouter','google/gemini-2.5-pro','old-router'),('ollama','llama3.2','')]
     backups=list(tmp_path.glob('old.db.backups/*.sqlite'))
     assert len(backups)==1
     with sqlite3.connect(backups[0]) as conn:
         assert conn.execute('SELECT id,title FROM lectures').fetchall()==[(7,'旧课')]
         assert 'deleted_at' not in {r[1] for r in conn.execute('PRAGMA table_info(lectures)')}
+        assert 'provider' not in {r[1] for r in conn.execute('PRAGMA table_info(settings)')}
     with engine.begin() as conn: conn.execute(text("UPDATE schema_migrations SET checksum='tampered'"))
     with pytest.raises(RuntimeError,match='checksum'): init_database(engine)
     engine.dispose()

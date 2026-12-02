@@ -9,6 +9,11 @@ import uuid
 from sqlalchemy import inspect, text
 
 MIGRATIONS_DIR = Path(__file__).with_name('migrations')
+ADDITIVE_COLUMNS = {
+    1: {'lectures': {'archived_at', 'deleted_at', 'lifecycle_revision'}},
+    2: {'settings': {'provider'}},
+    3: {'lectures': {'review_warning'}},
+}
 
 
 def migration_plan(connection):
@@ -64,12 +69,31 @@ def _validate_lifecycle_schema(connection):
         raise RuntimeError('Invalid business migration index: idx_lectures_library')
 
 
+def _validate_settings_schema(connection):
+    columns = {column['name']: column for column in inspect(connection).get_columns('settings')}
+    provider = columns.get('provider')
+    if (not provider or str(provider['type']).upper() != 'VARCHAR(20)'
+            or not provider['nullable'] or provider['default'] is not None):
+        raise RuntimeError('Invalid business migration column: provider')
+
+
+def _validate_lecture_review_schema(connection):
+    warning = next((column for column in inspect(connection).get_columns('lectures')
+                    if column['name'] == 'review_warning'), None)
+    if not warning or str(warning['type']).upper() != 'TEXT' or not warning['nullable'] or warning['default'] is not None:
+        raise RuntimeError('Invalid business migration column: review_warning')
+
+
+SCHEMA_VALIDATORS = {1: _validate_lifecycle_schema, 2: _validate_settings_schema, 3: _validate_lecture_review_schema}
+
+
 def apply_migrations(connection):
     paths, applied = migration_plan(connection)
     connection.execute(text('''CREATE TABLE IF NOT EXISTS schema_migrations (
         version INTEGER PRIMARY KEY, checksum TEXT NOT NULL, applied_at TEXT NOT NULL)'''))
     for version, path in enumerate(paths, start=1):
         if version in applied:
+            SCHEMA_VALIDATORS[version](connection)
             continue
         script = path.read_text()
         statement = ''
@@ -79,16 +103,18 @@ def apply_migrations(connection):
                 continue
             # Fresh ORM tables already have the columns. Validate their exact definition
             # below; this skip is restricted to recognized additive column statements.
-            addition = re.fullmatch(r'\s*ALTER TABLE lectures ADD COLUMN (\w+) .+;\s*', statement, re.S)
-            existing = {column['name'] for column in inspect(connection).get_columns('lectures')}
-            recognized = addition and addition.group(1) in {'archived_at', 'deleted_at', 'lifecycle_revision'}
-            if not (recognized and addition.group(1) in existing):
+            addition = re.fullmatch(r'\s*ALTER TABLE (\w+) ADD COLUMN (\w+) .+;\s*', statement, re.S)
+            already_exists = False
+            if addition:
+                table, name = addition.groups()
+                if name in ADDITIVE_COLUMNS.get(version, {}).get(table, set()):
+                    already_exists = any(column['name'] == name for column in inspect(connection).get_columns(table))
+            if not already_exists:
                 connection.exec_driver_sql(statement)
             statement = ''
         if statement.strip():
             raise RuntimeError(f'Incomplete business migration: {version}')
-        _validate_lifecycle_schema(connection)
+        SCHEMA_VALIDATORS[version](connection)
         connection.execute(text('INSERT INTO schema_migrations(version,checksum,applied_at) VALUES(:v,:c,:t)'),
                            {'v':version, 'c':hashlib.sha256(path.read_bytes()).hexdigest(),
                             't':datetime.now(UTC).isoformat().replace('+00:00','Z')})
-    _validate_lifecycle_schema(connection)

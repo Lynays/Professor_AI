@@ -49,6 +49,8 @@ class OutlineReview(BaseModel):
 STEPS = ("request", "material", "dependencies", "outline", "review", "repaired_outline", "markdown")
 STEP_LABELS = ["理解学习需求", "分析教材内容（无 PDF 时跳过教材）", "分析知识点依赖",
                "构建课程大纲", "检查大纲质量", "修订课程大纲", "生成讲义"]
+REVIEW_INCOMPLETE_WARNING = "讲义已生成，终审未完成"
+REVIEW_FAILURE_PREFIX = "讲义审核异常："
 
 
 class LectureState(BaseModel):
@@ -69,6 +71,7 @@ class LectureState(BaseModel):
     teaching_spec: TeachingSpec | None = None
     lecture_parts: list[str] = Field(default_factory=list)
     lecture_review: LectureReview | None = None
+    review_incomplete: bool = False
     lecture_audits: int = Field(default=0, ge=0, le=2)
     repaired_units: list[int] = Field(default_factory=list)
     pending_unit_repair: int | None = None
@@ -76,9 +79,17 @@ class LectureState(BaseModel):
 
     @model_validator(mode="before")
     @classmethod
-    def migrate_v1(cls, value):
-        if isinstance(value, dict) and value.get("version") == 1:
-            return {**value, "version": 2}
+    def migrate_checkpoint(cls, value):
+        if not isinstance(value, dict):
+            return value
+        if value.get("version") == 1:
+            value = {**value, "version": 2}
+        review = value.get("lecture_review")
+        if "review_incomplete" not in value and isinstance(review, dict) and value.get("lecture_audits") == 2:
+            issues = review.get("issues")
+            # Older failed audits used a synthetic review with this first issue.
+            if isinstance(issues, list) and issues and isinstance(issues[0], str) and issues[0].startswith(REVIEW_FAILURE_PREFIX):
+                value = {**value, "review_incomplete": True}
         return value
 
     @model_validator(mode="after")

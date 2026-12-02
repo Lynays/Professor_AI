@@ -31,19 +31,13 @@ export default function LectureInput() {
       setError("请先在模型设置中选择模型。");
       return;
     }
-    // Saved server credentials are restored by the settings page; never assume a blank key is configured.
-    if (!settings.local && !settings.apiKey.trim()) {
-      setError("请先在模型设置中读取或填写 API Key。");
-      return;
-    }
     setError("");
     try {
       await LectureService.start(
         mode === "template" ? teachingPrompt(templateId, prompt) : prompt,
         pdf,
-        settings.apiKey,
         settings.model,
-        settings.local,
+        settings.provider,
       );
       useComposerStore.getState().clearDraft(mode);
       removePDF();

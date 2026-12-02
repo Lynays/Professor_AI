@@ -70,7 +70,7 @@ if not exist .env copy .env.example .env
 
 **初次使用不用修改里面的内容。** 默认设置会把数据保存在项目文件夹里，PDF 不设置文件大小上限。需要查看时，可以执行 `notepad .env`，用记事本打开。
 
-AI 模型的密钥和模型名称，稍后在网页首页填写。即使把密钥写进 `.env`，网页也不会自动读出这份配置，仍然需要在网页中保存一次。
+可以在网页首页填写模型和密钥，也可以在 `.env` 中配置部署默认值。服务启动时读取 `.env`，网页保存的配置优先。网页只显示密钥是否已配置。
 
 ### 5. 启动后端
 
@@ -102,12 +102,20 @@ npm run dev -- --host 127.0.0.1 --port 5173 --strictPort
 
 ### 7. 在网页里设置 AI 模型
 
-ProfessorAI 需要连接一个 AI 模型才能生成内容。可以使用云端 OpenRouter，也可以使用自己电脑上的 Ollama。
+ProfessorAI 支持 OpenRouter、Google AI Studio（Gemini）和本地 Ollama。
 
-**第一次使用建议先配置云端模型：**
+**使用 Google AI Studio**
+
+1. 在 [Google AI Studio 的 API Keys 页面](https://aistudio.google.com/apikey) 创建或复制 Gemini API Key。
+2. 在首页选择 **Google AI Studio**，把密钥填入 **Gemini API Key**。在 **Gemini 模型名称** 填写账户可用的模型 ID，例如 `gemini-4-hydrogen`。请从 [Gemini 兼容接口文档](https://ai.google.dev/gemini-api/docs/openai) 核对模型 ID。
+3. 点击 **保存并进入课堂**，输入主题生成课程。之后回到首页，密钥输入框显示「已配置，留空继续使用」。
+
+也可以将 `MODEL_PROVIDER=gemini` 和 `GEMINI_API_KEY` 配置在 `.env`。重启后端后，首页会显示已配置的密钥状态，可以只填写模型名并保存。部署密钥轮换方法见[服务器部署指引](docs/SERVER_DEPLOYMENT.md#gemini-配置与密钥轮换)。
+
+**使用 OpenRouter**
 
 1. 在 [OpenRouter](https://openrouter.ai/) 注册账户，准备可用的 API Key，并确认账户有可用额度。API Key 就是允许这个项目调用你账户下模型的密钥，调用费用由模型服务收取。
-2. 网页首页选择 **云端模型**，把密钥填入 **OpenRouter API Key**。
+2. 网页首页选择 **OpenRouter**，把密钥填入 **OpenRouter API Key**。
 3. 在 **OpenRouter 模型名称** 中填写你要使用的模型 ID。请从 OpenRouter 的模型页面复制准确名称，例如格式为 `提供商/模型名`；不要额外加上 `openrouter/`。
 4. 点击 **保存并进入课堂**，然后输入想学的主题，或上传教材 PDF，开始生成课程。
 
@@ -172,6 +180,7 @@ npm run dev -- --host 127.0.0.1 --port 5173 --strictPort
 | 网页提示无法连接服务器 | 检查第一个窗口里的后端是否还在运行，以及后端检查地址能否打开。 |
 | 提示 8001 或 5173 端口已被占用 | 检查是否已经启动过本项目，先停止之前的窗口，再启动一次。 |
 | 显示 `401 User not found` | 检查 OpenRouter 密钥是否有效、是否误用了管理密钥，改好后在网页重新保存。 |
+| Gemini 提示密钥无效、模型不可用或达到配额 | 在 AI Studio 核对密钥权限、模型 ID 或用量，回到首页更新配置后重试。 |
 | 课程生成失败，但密钥看起来没问题 | 查看第一个命令窗口最后的错误。页面上的“检查模型配置”只是通用提示，也可能是模型超时、网络问题或程序错误。 |
 | PDF 上传失败 | 教材需要能提取文字；纯扫描图片暂不支持识别文字。 |
 

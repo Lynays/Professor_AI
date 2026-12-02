@@ -11,6 +11,8 @@ import { usePDFStore } from "../store/pdfStore";
 import { useHistoryStore } from "../store/historyStore";
 import { useLectureStore } from "../store/lectureStore";
 import LectureService from "../services/lectureService";
+import SettingsService from "../services/settingsService";
+import { defaultSettings, useSettingsStore } from "../store/settingsStore";
 import { useLectureLibraryStore } from "../store/lectureLibraryStore";
 import ThemeSwitcher from "../components/ui/ThemeSwitcher";
 import { useComposerStore } from "../store/composerStore";
@@ -21,6 +23,13 @@ export default function LecturePage() {
   const currentLectureId = useHistoryStore((state) => state.currentLectureId);
   const archived = useLectureLibraryStore(state => currentLectureId ? state.entities[currentLectureId]?.lifecycle === "archived" : false);
   const [chatCollapsed, setChatCollapsed] = useState(false);
+  useEffect(() => {
+    let active = true;
+    SettingsService.load().then((settings) => {
+      if (active) useSettingsStore.getState().update(settings ?? defaultSettings);
+    }).catch(() => {});
+    return () => { active = false; };
+  }, []);
   useEffect(() => {
     if (currentLectureId && useLectureStore.getState().id !== currentLectureId)
       void LectureService.load(currentLectureId);

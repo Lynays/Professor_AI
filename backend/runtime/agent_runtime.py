@@ -3,6 +3,7 @@ import json
 from fastapi import HTTPException
 from pydantic import BaseModel
 from backend.core.interactive_guide import interactive_instructions
+from backend.core.model_manager import ModelManager
 from backend.core.structured_output import parse_output
 from backend.skills.registry import SkillRegistry
 
@@ -55,11 +56,15 @@ class AgentRuntime:
 
     def run(self, skill_name, inputs, context=None, schema=None):
         agent, instructions = self._prepare(skill_name, inputs, context, schema)
-        return self._validate(agent.kickoff(instructions, response_format=schema), schema)
+        with ModelManager.handle_api_errors():
+            result = agent.kickoff(instructions, response_format=schema)
+        return self._validate(result, schema)
 
     async def arun(self, skill_name, inputs, context=None, schema=None):
         agent, instructions = self._prepare(skill_name, inputs, context, schema)
-        return self._validate(await agent.kickoff_async(instructions, response_format=schema), schema)
+        with ModelManager.handle_api_errors():
+            result = await agent.kickoff_async(instructions, response_format=schema)
+        return self._validate(result, schema)
 
 
 class SkillInvocation:

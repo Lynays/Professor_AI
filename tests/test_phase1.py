@@ -90,8 +90,12 @@ def practice_system(system, monkeypatch):
     return client, sessions, practice["practice_id"], ids, calls
 
 
-def test_lifespan_and_profile_settings(system):
+def test_lifespan_and_profile_settings(system, monkeypatch):
     client, sessions, _ = system
+    monkeypatch.setattr(settings, "MODEL_NAME", "")
+    monkeypatch.setattr(settings, "MODEL_PROVIDER", None)
+    monkeypatch.setattr(settings, "USE_LOCAL_MODEL", False)
+    monkeypatch.setattr(settings, "OPENROUTER_API_KEY", "")
     with sessions() as db:
         assert set(inspect(db.bind).get_table_names()) == {
             'settings', 'lectures', 'chat_history', 'profile', 'lecture_sections',

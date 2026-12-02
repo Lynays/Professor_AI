@@ -22,6 +22,7 @@ class Settings(Base):
     model_name = Column(String(128))
 
     use_local_model = Column(Boolean, default=False)
+    provider = Column(String(20))
 
 
 class Lecture(Base):
@@ -35,6 +36,7 @@ class Lecture(Base):
 
     status = Column(String(20), default="completed")
     error = Column(Text)
+    review_warning = Column(Text, nullable=True)
 
     markdown_path = Column(Text)
 

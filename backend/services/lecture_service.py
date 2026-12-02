@@ -7,10 +7,10 @@ from pathlib import Path
 
 from fastapi import HTTPException
 
-from backend.config import settings
+from backend.config import ModelProvider, resolve_model_provider, settings
 from backend.runtime.agent_manager import AgentManager
 from backend.runtime.task_store import TaskStore
-from backend.core.model_manager import ModelManager
+from backend.core.model_manager import API_KEY_LABELS, ModelManager
 from backend.core.progress_store import ProgressStore
 from backend.database.db import SessionLocal
 from backend.database.models import Lecture, GenerationTask, Practice
@@ -18,7 +18,7 @@ from backend.services.markdown_service import MarkdownService
 from backend.services.content_service import pdf_url, read_markdown
 from backend.services.profile_service import ProfileService
 from backend.services.lecture_access import get_accessible_lecture, lecture_write_transaction
-from backend.workflows.models import STEP_LABELS, LectureState
+from backend.workflows.models import REVIEW_INCOMPLETE_WARNING, STEP_LABELS, LectureState
 from backend.teaching_templates.registry import resolve_request, course_prompt
 from backend.teaching_templates.models import TeachingSpec
 
@@ -62,11 +62,18 @@ class LectureService:
         task.add_done_callback(_background.discard)
 
     @classmethod
-    async def generate_stream(cls, prompt, pdf_file=None, api_key="", model="", use_local_model=False):
-        if not prompt.strip() or not model.strip():
+    async def generate_stream(cls, prompt, pdf_file=None, api_key="", model="", use_local_model=False,
+                              provider: ModelProvider | None = None):
+        model = model.strip()
+        if not prompt.strip() or not model:
             raise HTTPException(422, "学习需求和模型名称不能为空")
-        if not use_local_model and not api_key.strip():
-            raise HTTPException(422, "云端模型需要 API Key")
+        provider = resolve_model_provider(provider, use_local_model)
+        api_key = api_key.strip() if provider != "ollama" else ""
+        if provider != "ollama" and not api_key:
+            with SessionLocal() as db:
+                api_key = ModelManager.saved_config(db).key_for(provider)
+            if not api_key:
+                raise HTTPException(422, f"请先在模型设置中填写 {API_KEY_LABELS[provider]}")
         teaching_spec = resolve_request(prompt)
         if not _slots.acquire(blocking=False):
             raise HTTPException(429, "课程生成任务已满，请稍后重试")
@@ -89,7 +96,8 @@ class LectureService:
             with SessionLocal() as db:
                 # Inputs and uploaded bytes are durable before the task ID is returned.
                 payload = {"prompt": prompt, "pdf_path": str(pdf_path) if pdf_path else "",
-                           "pdf_name": pdf_name, "model": model, "local": use_local_model,
+                           "pdf_name": pdf_name, "model": model, "provider": provider,
+                           "local": provider == "ollama",
                            "student_profile": ProfileService.get_context(db)}
                 payload["teaching_spec"] = teaching_spec.model_dump()
                 journal.create(task_id, payload, api_key)
@@ -139,11 +147,15 @@ class LectureService:
 
     @staticmethod
     def _result(lecture, markdown, pdf_name):
-        return {"type": "result", "data": {
+        data = {
             "success": True, "id": lecture.id, "title": lecture.title,
             "markdown": markdown, "markdown_path": lecture.markdown_path,
             "pdf_path": pdf_url(lecture), "pdf_name": pdf_name,
-            "created_at": str(lecture.created_at)}}
+            "created_at": str(lecture.created_at),
+        }
+        if lecture.review_warning:
+            data["review_warning"] = lecture.review_warning
+        return {"type": "result", "data": data}
 
     @classmethod
     def _run_sync(cls, task_id):
@@ -192,7 +204,7 @@ class LectureService:
             db.rollback()
             count = len(state.completed) if state else 0
             credential = journal.credential(task_id) if count < len(STEP_LABELS) else ""
-            ModelManager.configure(credential, payload["model"], payload["local"])
+            ModelManager.configure(credential, payload["model"], payload.get("local", False), payload.get("provider"))
             def on_task_complete(output):
                 nonlocal count
                 if count < len(STEP_LABELS):
@@ -210,8 +222,9 @@ class LectureService:
             markdown = str(result).strip()
             if not markdown:
                 raise ValueError("Empty lecture")
-            if hasattr(workflow, "state") and workflow.state.teaching_spec:
-                spec = workflow.state.teaching_spec
+            workflow_state = getattr(workflow, "state", None)
+            if workflow_state and workflow_state.teaching_spec:
+                spec = workflow_state.teaching_spec
                 if spec.adaptive and not spec.resolved:
                     raise ValueError("Unresolved teaching course")
             with lecture_write_transaction(db):
@@ -220,15 +233,16 @@ class LectureService:
                 md_path = settings.MARKDOWN_DIR / f"{lecture_id}.md"
                 MarkdownService.save_markdown(md_path, markdown)
                 lecture.markdown_path = str(md_path)
-                if hasattr(workflow, "state") and workflow.state.teaching_spec:
+                if workflow_state and workflow_state.teaching_spec:
                     lecture.prompt = course_prompt(spec)
                 if spec.title:
                     lecture.title = spec.title
                 else:
-                    topic = workflow.state.request.topic if hasattr(workflow, "state") and workflow.state.request else ""
+                    topic = workflow_state.request.topic if workflow_state and workflow_state.request else ""
                     if topic.strip():
                         lecture.title = topic.strip()[:120]
                 MarkdownService.save_sections(db, lecture_id, markdown)
+                lecture.review_warning = REVIEW_INCOMPLETE_WARNING if getattr(workflow_state, "review_incomplete", False) else None
                 lecture.status, job.status = "completed", "completed"
             completed = True
             ProgressStore.push(task_id, cls._result(lecture, markdown, payload["pdf_name"]))

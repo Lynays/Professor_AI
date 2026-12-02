@@ -1,8 +1,12 @@
 import { LoaderCircle, Check, Circle } from "lucide-react";
+import { useHistoryStore } from "../../store/historyStore";
 import { useLectureStore } from "../../store/lectureStore";
 import { useTaskStore } from "../../store/taskStore";
 export default function LectureProgress() {
   const detailError = useLectureStore((state) => state.detailError);
+  const readingId = useLectureStore((state) => state.id);
+  const readingWarning = useLectureStore((state) => state.reviewWarning);
+  const selectedLectureId = useHistoryStore((state) => state.currentLectureId);
   const submitting = useTaskStore((state) => state.submitting);
   const submissionError = useTaskStore((state) => state.submissionError);
   const currentTaskId = useTaskStore((state) => state.currentTaskId);
@@ -10,6 +14,11 @@ export default function LectureProgress() {
   const progress = task || { steps: [], completedCount: 0, error: null, status: "failed", connectionState: "connecting" };
   const error = progress.error || submissionError;
   const loading = submitting || task?.status === "queued" || task?.status === "running";
+  const currentLectureId = selectedLectureId ?? readingId;
+  const canShowReviewWarning = task?.status === "completed" && task.lectureId != null
+    && (!currentLectureId || task.lectureId === currentLectureId);
+  const reviewWarning = canShowReviewWarning && !(task.lectureId === readingId && readingWarning)
+    ? task.reviewWarning : null;
   if (!error && !loading && task?.status !== "completed") return detailError ? <p className="notice error" role="alert">{detailError}</p> : null;
   const current =
     progress.steps[progress.completedCount] ||
@@ -27,12 +36,13 @@ export default function LectureProgress() {
           <div className="progressHeading" role="status">
             {task?.status === "completed" ? <Check size={17} /> : <LoaderCircle size={17} className="spin" />}
             <span>{current}</span>
-            {task?.connectionState === "polling" && <span className="muted">正在核对任务状态…</span>}
-            {task?.connectionState === "offline" && <span className="muted">网络已断开，恢复后继续连接</span>}
+            {loading && task?.connectionState === "polling" && <span className="muted">正在核对任务状态…</span>}
+            {loading && task?.connectionState === "offline" && <span className="muted">网络已断开，恢复后继续连接</span>}
             <span className="muted">
               {progress.completedCount} / {progress.steps.length || (loading ? "…" : 0)}
             </span>
           </div>
+          {reviewWarning && <p className="notice reviewWarning" role="status">{reviewWarning}</p>}
           {progress.steps.length > 0 && (
             <>
               <progress

@@ -8,7 +8,7 @@
 
 Python 后端负责生成课程和保存数据。Node 用来把网页代码打包；打包完成后由 Nginx 提供网页，并把网页发来的请求转交给后端。systemd 则负责开机启动后端、记录日志，以及进程异常退出后的重启。
 
-当前应用没有登录和用户隔离，能访问接口的人也可能读取保存的模型密钥。因此，下面的模板同时设置 HTTPS 和访问密码，适合个人使用的服务器实例。
+当前应用按共享的单用户实例运行。能访问应用的人可以查看课程、修改模型设置，也可以使用实例配置的模型额度。下面的模板使用 HTTPS 和访问密码保护这些操作。
 
 后端只启动一个进程，命令中的 `--workers 1` 请保留。目前任务恢复和并发控制不能在多个进程之间共享。
 
@@ -36,7 +36,7 @@ python3.13 -m venv .venv
 chmod 600 .env
 ```
 
-`.env` 是后端的本地设置文件。模板的默认值可用于初次启动，模型密钥在网页首页填写；已有 `.env` 时命令会保留它。已存在用户或非空目录时不要重复上述创建/克隆命令。完成后：
+`.env` 是后端的本地设置文件。模板的默认值可用于初次启动，模型凭据可以在该文件中配置，也可以在网页首页填写。复制命令会保留已有的 `.env`。已存在用户或非空目录时不要重复上述创建/克隆命令。完成后：
 
 ```bash
 sudo cp /srv/Professor_AI/deploy/professorai.service /etc/systemd/system/professorai.service
@@ -70,7 +70,7 @@ VITE_API_BASE_URL=https://api.example.com/api npm run build
 
 ### Nginx：HTTPS、访问控制和课程进度流
 
-当前应用没有内置登录或用户隔离，配置接口也能读取保存的密钥。部署到可被他人访问的服务器前，使用 HTTPS 和上游访问控制；示例采用 Nginx Basic Auth，同一套控制覆盖页面、PDF 和所有 `/api` 接口。这个实例仍是共享的单用户教学实例。
+本项目没有内置登录或用户隔离。对外提供服务时，用 HTTPS 和上游访问控制覆盖页面、PDF 和所有 `/api` 接口。示例采用 Nginx Basic Auth。服务商、模型名或密钥已配置时，`GET /api/settings` 返回服务商、模型名、密钥是否已配置（`has_api_key`）及兼容字段 `use_local_model`。密钥原值由后端用于模型调用。
 
 [Nginx 模板](../deploy/nginx.conf) 需要按实际域名、证书路径、密码文件和项目目录修改。先为域名签发有效 TLS 证书，并准备 `/etc/nginx/professorai.htpasswd`（可用发行版提供的 `htpasswd`，例如 `sudo htpasswd -c /etc/nginx/professorai.htpasswd your-user`；`-c` 只用于首次创建，后续不要覆盖已有用户）。
 
@@ -97,7 +97,7 @@ Node 只用于安装、测试和构建前端；生产用 Nginx 托管静态产�
 
 默认需要持久保存：
 
-- `backend/database/professor_ai.db`：课程、章节、问答、练习、用户资料和保存的模型配置。
+- `backend/database/professor_ai.db` 保存课程、章节、问答、练习、用户资料和模型配置。`settings.api_key` 可能包含明文密钥，业务数据库及其备份应按含密钥的文件管理。
 - `backend/database/professor_ai.workflow/`：任务输入、检查点、SSE 事件以及 `credentials.key`；密钥用于解密在途任务凭据。
 - `backend/storage/`：教材 PDF 和生成讲义等文件。
 - `.env`：后端部署配置。
@@ -123,7 +123,9 @@ Node 只用于安装、测试和构建前端；生产用 Nginx 托管静态产�
 
 | 后端变量 | 默认值 / 用途 |
 | --- | --- |
-| `OPENROUTER_API_KEY` / `MODEL_NAME` / `USE_LOCAL_MODEL` | 后端默认模型配置；网页另行保存配置 |
+| `MODEL_PROVIDER` | `openrouter`、`gemini` 或 `ollama`。留空时根据 `USE_LOCAL_MODEL` 选择 Ollama 或 OpenRouter |
+| `MODEL_NAME` | 所选服务商的模型 ID |
+| `GEMINI_API_KEY` / `OPENROUTER_API_KEY` | 分别用于 Google AI Studio 和 OpenRouter，应用按服务商读取 |
 | `OLLAMA_BASE_URL` | `http://localhost:11434` |
 | `DATABASE_URL` | `backend/database/professor_ai.db` 的绝对 SQLite URL |
 | `STORAGE_DIR` | `backend/storage` |
@@ -135,6 +137,19 @@ Node 只用于安装、测试和构建前端；生产用 Nginx 托管静态产�
 | `OTEL_SDK_DISABLED` / `CREWAI_DISABLE_TELEMETRY` | 示例设为 `true`，关闭 CrewAI 遥测 |
 
 自定义数据位置时先创建数据库父目录。只修改 `STORAGE_DIR` **不会自动重算**四个子目录默认值，应同步填写 `UPLOAD_DIR`、`MARKDOWN_DIR`、`VECTOR_DIR`、`PROFILE_DIR`；[`.env.example`](../.env.example) 有完整路径示例。Linux 的绝对 SQLite 路径写成 `sqlite:////绝对路径/文件.db`。
+
+### Gemini 配置与密钥轮换
+
+在 `.env` 中设置 `MODEL_PROVIDER=gemini` 和 `GEMINI_API_KEY`，然后重启后端。首次配置时，首页会选中 Google AI Studio，并显示密钥是否已配置。模型 ID 可以通过 `MODEL_NAME` 提供，也可以在首页填写。密钥已配置时，输入框可留空保存。如果实例已有网页保存的设置，首页以其中的服务商和模型名为准。[Google AI Studio 密钥管理](https://aistudio.google.com/apikey)
+
+| 实例当前的配置 | 如何轮换 Gemini 密钥 |
+| --- | --- |
+| 使用 `.env` 密钥，包括在网页首次留空保存模型名 | 更新 `GEMINI_API_KEY` 并重启后端。之后受理的新课程和新发起的问答会使用新密钥。网页保存的模型 ID 继续生效。 |
+| 在网页输入并保存过密钥 | 在首页选择 Google AI Studio，输入新密钥并保存。显式保存的密钥优先于 `GEMINI_API_KEY`。 |
+
+旧版已写入 SQLite 的 Gemini 密钥按网页保存的密钥处理，也可在首页输入新密钥完成轮换。
+
+课程在受理时固定服务商、模型和凭据，重启恢复也使用提交时的凭据。计划轮换时，可以先发起一次新问答检查调用是否正常，等使用旧密钥的在途课程结束后再撤销旧密钥。练习、批改和学习画像也会在各自调用时读取当前设置。
 
 ## 开发者验证
 

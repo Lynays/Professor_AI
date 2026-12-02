@@ -8,6 +8,9 @@ import {
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { MemoryRouter } from "react-router-dom";
 import Home from "../pages/Home";
+import LecturePage from "../pages/LecturePage";
+import api from "../api/axios";
+import { loadSettings } from "../api/settings";
 import LectureService from "../services/lectureService";
 import { fetchLectureLibrary } from "../api/lectureLibrary";
 import { fetchLectureDetail } from "../api/lecture";
@@ -16,6 +19,8 @@ import type { LectureDetail } from "../api/lecture";
 import ProfilePage from "../pages/ProfilePage";
 import ChatInput from "../components/chat/ChatInput";
 import LectureInput from "../components/lecture/lectureInput";
+import LectureProgress from "../components/lecture/LectureProgress";
+import MarkdownViewer from "../components/markdown/MarkdownViewer";
 import ChatService from "../services/chatService";
 import SettingsService from "../services/settingsService";
 import { useChatStore } from "../store/chatStore";
@@ -77,7 +82,7 @@ beforeEach(() => {
   useChatStore.getState().clear();
   usePracticeStore.setState({ sessions: {} });
   useHistoryStore.getState().clear();
-  useSettingsStore.getState().update({ apiKey: "", model: "", local: false });
+  useSettingsStore.getState().update({ provider: "openrouter", model: "", hasApiKey: false });
   useProfileStore.getState().clear();
 });
 describe("问答请求", () => {
@@ -145,11 +150,41 @@ describe("练习会话", () => {
   });
 });
 describe("设置", () => {
+  it.each([true, false])("模型名为空时显示部署的 Gemini 配置和密钥状态（%s）", async (hasApiKey) => {
+    const get = vi.spyOn(api, "get").mockResolvedValueOnce({
+      data: { success: true, provider: "gemini", model_name: "", has_api_key: hasApiKey, use_local_model: false },
+    });
+    vi.mocked(SettingsService.load).mockImplementation(loadSettings);
+    vi.mocked(SettingsService.save).mockResolvedValue({ success: true });
+    try {
+      render(<MemoryRouter><Home /></MemoryRouter>);
+      const key = await screen.findByLabelText<HTMLInputElement>("Gemini API Key");
+      expect(screen.getByRole("button", { name: "Google AI Studio" }).getAttribute("aria-pressed")).toBe("true");
+      expect(get).toHaveBeenCalledWith("/settings");
+      expect(key.value).toBe("");
+      expect(key.placeholder).toBe(hasApiKey ? "已配置，留空继续使用" : "输入你的 API Key");
+      const model = screen.getByLabelText<HTMLInputElement>("Gemini 模型名称");
+      expect(model.value).toBe("");
+      const save = screen.getByRole<HTMLButtonElement>("button", { name: "保存并进入课堂" });
+      expect(save.disabled).toBe(true);
+      fireEvent.change(model, { target: { value: "gemini-test" } });
+      await waitFor(() => expect(save.disabled).toBe(false));
+      fireEvent.click(save);
+      if (hasApiKey) {
+        await waitFor(() => expect(SettingsService.save).toHaveBeenCalledWith({ provider: "gemini", model: "gemini-test", apiKey: "" }));
+      } else {
+        expect(screen.getByRole("alert").textContent).toContain("请输入 Gemini API Key");
+        expect(SettingsService.save).not.toHaveBeenCalled();
+      }
+    } finally {
+      get.mockRestore();
+    }
+  });
   it("晚到的设置不覆盖用户输入", async () => {
     const pending = deferred<{
-      apiKey: string;
+      provider: "openrouter";
       model: string;
-      local: boolean;
+      hasApiKey: boolean;
     }>();
     vi.mocked(SettingsService.load).mockReturnValue(pending.promise);
     render(
@@ -162,12 +197,12 @@ describe("设置", () => {
     });
     await act(async () =>
       pending.resolve({
-        apiKey: "server-key",
+        provider: "openrouter",
         model: "old/model",
-        local: false,
+        hasApiKey: true,
       }),
     );
-    expect(useSettingsStore.getState().settings.model).toBe("my/model");
+    expect((screen.getByLabelText("OpenRouter 模型名称") as HTMLInputElement).value).toBe("my/model");
   });
   it("本地与云端模型草稿分别保留", async () => {
     vi.mocked(SettingsService.load).mockResolvedValue(null);
@@ -187,10 +222,32 @@ describe("设置", () => {
     fireEvent.change(screen.getByLabelText("Ollama 模型名称"), {
       target: { value: "llama3.2" },
     });
-    fireEvent.click(screen.getByRole("button", { name: "云端模型" }));
-    expect(useSettingsStore.getState().settings.model).toBe("my/cloud");
+    fireEvent.click(screen.getByRole("button", { name: "OpenRouter" }));
+    expect((screen.getByLabelText("OpenRouter 模型名称") as HTMLInputElement).value).toBe("my/cloud");
     fireEvent.click(screen.getByRole("button", { name: "本地 Ollama" }));
-    expect(useSettingsStore.getState().settings.model).toBe("llama3.2");
+    expect((screen.getByLabelText("Ollama 模型名称") as HTMLInputElement).value).toBe("llama3.2");
+  });
+  it("切换服务商会清空密钥，只有选中已配置的服务商才可留空保存", async () => {
+    vi.mocked(SettingsService.load).mockResolvedValue({ provider: "gemini", model: "gemini-test", hasApiKey: true });
+    vi.mocked(SettingsService.save).mockResolvedValue({ success: true });
+    render(<MemoryRouter><Home /></MemoryRouter>);
+    const geminiKey = await screen.findByLabelText("Gemini API Key") as HTMLInputElement;
+    expect(geminiKey.value).toBe("");
+    expect(geminiKey.placeholder).toContain("已配置");
+    fireEvent.change(geminiKey, { target: { value: "gemini-draft-secret" } });
+    fireEvent.click(screen.getByRole("button", { name: "OpenRouter" }));
+    expect((screen.getByLabelText("OpenRouter API Key") as HTMLInputElement).value).toBe("");
+    fireEvent.change(screen.getByLabelText("OpenRouter 模型名称"), { target: { value: "google/gemini-2.5-pro" } });
+    fireEvent.click(screen.getByRole("button", { name: "保存并进入课堂" }));
+    expect(screen.getByRole("alert").textContent).toContain("OpenRouter API Key");
+    expect(SettingsService.save).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Google AI Studio" }));
+    expect((screen.getByLabelText("Gemini API Key") as HTMLInputElement).value).toBe("");
+    fireEvent.click(screen.getByRole("button", { name: "保存并进入课堂" }));
+    await waitFor(() => expect(SettingsService.save).toHaveBeenCalledWith({ provider: "gemini", model: "gemini-test", apiKey: "" }));
+    const cached = localStorage.getItem("professorai-settings-v2");
+    expect(cached).toContain('"provider":"gemini"');
+    expect(cached).not.toMatch(/gemini-draft-secret|"apiKey"/);
   });
 });
 it("画像接口失败不阻塞手工偏好", async () => {
@@ -299,6 +356,76 @@ it("切换阅读课程不会清除独立任务进度", async () => {
   await LectureService.load(2);
   expect(useLectureStore.getState().id).toBe(2);
   expect(useTaskStore.getState().tasksById["task-1"].completedCount).toBe(2);
+});
+
+it("终审未完成提示随课程恢复，实时进度和阅读区只显示一次", async () => {
+  const reviewWarning = "讲义已生成，终审未完成";
+  const detail: LectureDetail = {
+    id: 2, title: "B", markdown: "保留的讲义正文", sections: [], chats: [], status: "completed",
+    error: null, review_warning: reviewWarning, pdf_path: null, pdf_name: null, created_at: "2026-10-10",
+  };
+  vi.mocked(fetchLectureDetail).mockResolvedValueOnce(detail).mockResolvedValueOnce({
+    ...detail, id: 3, markdown: "另一门课程正文", review_warning: null,
+  });
+  useLectureStore.getState().clear();
+  useTaskStore.getState().startTask("review-task");
+  useTaskStore.getState().setStatus("review-task", "completed", { lectureId: detail.id, reviewWarning });
+  render(<MemoryRouter><LectureProgress /><MarkdownViewer /></MemoryRouter>);
+  expect(screen.getByText(reviewWarning)).toBeTruthy();
+  expect(screen.queryByRole("alert")).toBeNull();
+
+  await act(async () => { await LectureService.load(detail.id); });
+  expect(screen.getAllByText(reviewWarning)).toHaveLength(1);
+  expect(screen.getByText(detail.markdown)).toBeTruthy();
+
+  act(() => { useTaskStore.getState().dismissCurrentTask(); });
+  expect(screen.getByText(reviewWarning)).toBeTruthy();
+  await act(async () => { await LectureService.load(3); });
+  expect(screen.queryByText(reviewWarning)).toBeNull();
+});
+
+it("从侧栏切换并恢复课程时只显示该课程的终审提示", async () => {
+  const warning = "讲义已生成，终审未完成";
+  const courseA: LectureDetail = {
+    id: 1, title: "课程 A", markdown: "# 讲义 A", status: "completed", error: null,
+    review_warning: warning, pdf_path: null, pdf_name: null, created_at: "2026-12-02",
+    sections: [], chats: [],
+  };
+  const courseB = { ...courseA, id: 2, title: "课程 B", markdown: "# 讲义 B", review_warning: null };
+  const pending = deferred<LectureDetail>();
+  vi.mocked(SettingsService.load).mockResolvedValue(null);
+  vi.mocked(fetchLectureDetail).mockImplementation(async (id) => id === 1 ? courseA : pending.promise);
+  vi.mocked(fetchLectureLibrary).mockResolvedValue({
+    items: [courseA, courseB].map(({ id, title, status, created_at }) => ({
+      id, title, status, created_at, lifecycle: "active", archived_at: null, deleted_at: null,
+      lifecycle_revision: 0, allowed_actions: ["archive", "trash"], blocked_reason: null,
+    })),
+    next_cursor: null, counts: { active: 2, archived: 0, trash: 0 },
+  });
+  useLectureStore.getState().clear();
+  useHistoryStore.getState().selectLecture(courseA.id);
+  useTaskStore.getState().startTask("review-a");
+  useTaskStore.getState().setStatus("review-a", "completed", { lectureId: courseA.id, reviewWarning: warning });
+
+  const view = render(<MemoryRouter><LecturePage /></MemoryRouter>);
+  await screen.findByRole("heading", { name: "讲义 A" });
+  expect(screen.getAllByText(warning)).toHaveLength(1);
+  fireEvent.click(screen.getByRole("button", { name: /^课程 B/ }));
+  expect(screen.queryByText(warning)).toBeNull();
+  await act(async () => pending.resolve(courseB));
+  await screen.findByRole("heading", { name: "讲义 B" });
+  expect(screen.queryByText(warning)).toBeNull();
+
+  view.unmount();
+  useLectureStore.getState().clear();
+  await useHistoryStore.persist.rehydrate();
+  await useTaskStore.persist.rehydrate();
+  render(<MemoryRouter><LecturePage /></MemoryRouter>);
+  await screen.findByRole("heading", { name: "讲义 B" });
+  expect(screen.queryByText(warning)).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: /^课程 A/ }));
+  await screen.findByRole("heading", { name: "讲义 A" });
+  expect(screen.getAllByText(warning)).toHaveLength(1);
 });
 
 it("刷新后查询并重新订阅仍在运行的任务", async () => {

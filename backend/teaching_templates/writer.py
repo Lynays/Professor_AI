@@ -6,8 +6,10 @@ import re
 
 from fastapi import HTTPException
 from backend.core.interactive_guide import strip_interactive_blocks
+from backend.core.model_manager import ModelProviderError
 from backend.core.structured_output import parse_output
 from backend.teaching_templates.models import LectureReview
+from backend.workflows.models import REVIEW_FAILURE_PREFIX
 
 logger = logging.getLogger(__name__)
 
@@ -303,16 +305,17 @@ async def write_course(flow):
             }, schema=LectureReview)
             review = parse_output(result, LectureReview)
         except (ValueError, HTTPException) as exc:
-            if isinstance(exc, HTTPException) and exc.status_code != 502:
+            if isinstance(exc, HTTPException) and exc.status_code != 502 and not isinstance(exc, ModelProviderError):
                 raise
             detail = exc.detail if isinstance(exc, HTTPException) else str(exc)
             logger.warning("讲义审核输出异常，直接保留最后一次生成内容：%s", detail)
             review = LectureReview(
                 coverage_ok=False, scope_ok=False, examples_ok=False, coherence_ok=False,
-                issues=[f"讲义审核异常：{detail}", *det_issues],
+                issues=[f"{REVIEW_FAILURE_PREFIX}{detail}", *det_issues],
             )
             state.lecture_review = review
             state.lecture_audits = 2
+            state.review_incomplete = True
             flow.save_partial()
             return review
         if review.unit_scores:
