@@ -1,0 +1,60 @@
+ M backend/api/history.py
+ M backend/api/lecture.py
+ M backend/app.py
+ M backend/config.py
+ M backend/core/progress_store.py
+ M backend/database/init_db.py
+ M backend/database/models.py
+ M backend/models/request_models.py
+ M backend/models/response_models.py
+ M backend/runtime/task_store.py
+ M backend/services/chat_service.py
+ M backend/services/lecture_service.py
+ M backend/services/markdown_service.py
+ M backend/services/practice_service.py
+ M backend/services/profile_service.py
+ M backend/teaching_templates/writer.py
+ M frontend/src/App.tsx
+ M frontend/src/components/lecture/LectureProgress.tsx
+ M frontend/src/components/lecture/lectureInput.tsx
+ M frontend/src/components/sidebar/LectureItem.tsx
+ M frontend/src/components/sidebar/Sidebar.tsx
+ M frontend/src/pages/LecturePage.tsx
+ M frontend/src/pages/PracticePage.tsx
+ M frontend/src/services/chatService.ts
+ M frontend/src/services/lectureService.ts
+ M frontend/src/store/historyStore.ts
+ M frontend/src/store/lectureStore.ts
+ M frontend/src/store/practiceStore.ts
+ M frontend/src/styles/globals.css
+ M frontend/src/test/frontend.test.tsx
+ M frontend/src/test/teachingTemplates.test.tsx
+ M tests/test_adaptive_teaching.py
+ M tests/test_agent_skills.py
+ M tests/test_phase1.py
+ M tests/test_teaching_templates.py
+?? backend/api/lecture_library.py
+?? backend/database/migration_runner.py
+?? backend/database/migrations/
+?? backend/runtime/migrations/
+?? backend/services/lecture_access.py
+?? backend/services/lecture_lifecycle_service.py
+?? backend/teaching_templates/markdown_inspector.py
+?? docs/LECTURE_ARCHIVE_DELETE_PLAN_2026-10-11.md
+?? docs/deliveries/
+?? docs/evidence/S0-2026-10-10/
+?? docs/evidence/S1-2026-10-10/
+?? docs/evidence/acceptance-2026-10-11/
+?? docs/evidence/lecture-lifecycle-2026-10-11/
+?? frontend/src/api/lectureLibrary.ts
+?? frontend/src/components/lecture/DeleteLectureDialog.tsx
+?? frontend/src/services/lectureLibraryService.ts
+?? frontend/src/services/lectureTaskClient.ts
+?? frontend/src/store/composerStore.ts
+?? frontend/src/store/lectureLibraryStore.ts
+?? frontend/src/store/taskStore.ts
+?? frontend/src/styles/lecture-library.css
+?? frontend/src/test/lectureLibrary.test.tsx
+?? frontend/src/test/lectureReconnect.test.ts
+?? frontend/src/test/taskLifecycle.test.ts
+?? tests/test_lecture_lifecycle.py

@@ -4,6 +4,7 @@ This store is deliberately separate from the nine documented business tables.
 Credentials are encrypted locally and removed as soon as the task terminates.
 """
 import json
+import hashlib
 import os
 import sqlite3
 import threading
@@ -16,6 +17,42 @@ from cryptography.fernet import Fernet
 from backend.config import settings
 
 _key_lock = threading.Lock()
+_MIGRATIONS_DIR = Path(__file__).with_name("migrations")
+
+
+def _apply_migrations(conn):
+    conn.execute("""CREATE TABLE IF NOT EXISTS schema_migrations (
+        version INTEGER PRIMARY KEY, checksum TEXT NOT NULL, applied_at REAL NOT NULL)""")
+    applied = {row["version"]: row["checksum"]
+               for row in conn.execute("SELECT version,checksum FROM schema_migrations")}
+    paths = sorted(_MIGRATIONS_DIR.glob("[0-9][0-9][0-9]_*.sql"))
+    expected_versions = list(range(1, len(paths) + 1))
+    versions = [int(path.name.split("_", 1)[0]) for path in paths]
+    if versions != expected_versions:
+        raise RuntimeError("Task journal migration versions must be contiguous")
+    if set(applied) - set(versions):
+        raise RuntimeError("Task journal has an unknown applied migration")
+    for path, version in zip(paths, versions):
+        script = path.read_text(encoding="utf-8")
+        checksum = hashlib.sha256(script.encode("utf-8")).hexdigest()
+        if version in applied:
+            if applied[version] != checksum:
+                raise RuntimeError(f"Task journal migration checksum mismatch: {version}")
+            continue
+        if any(previous not in applied for previous in range(1, version)):
+            raise RuntimeError(f"Task journal migration prerequisite missing: {version}")
+        statement = ""
+        for line in script.splitlines(keepends=True):
+            statement += line
+            if sqlite3.complete_statement(statement):
+                if statement.strip():
+                    conn.execute(statement)
+                statement = ""
+        if statement.strip():
+            raise RuntimeError(f"Incomplete task journal migration: {version}")
+        conn.execute("INSERT INTO schema_migrations(version,checksum,applied_at) VALUES(?,?,?)",
+                     (version, checksum, time.time()))
+        applied[version] = checksum
 
 
 class TaskStore:
@@ -28,6 +65,7 @@ class TaskStore:
                 id TEXT PRIMARY KEY, payload TEXT NOT NULL, credential BLOB,
                 state TEXT, events TEXT NOT NULL DEFAULT '[]',
                 done INTEGER NOT NULL DEFAULT 0, updated REAL NOT NULL)""")
+            _apply_migrations(conn)
         self.path.chmod(0o600)
 
     @classmethod
@@ -127,11 +165,14 @@ class TaskStore:
 
     def finish(self, task_id):
         with self._connection(write=True) as conn:
-            conn.execute("UPDATE tasks SET done=1,credential=NULL,updated=? WHERE id=?", (time.time(), task_id))
+            finished = time.time()
+            conn.execute("UPDATE tasks SET done=1,credential=NULL,updated=?,finished_at=COALESCE(finished_at,?) WHERE id=?",
+                         (finished, finished, task_id))
 
     def progress(self, task_id, cursor=0):
         row = self.get(task_id)
-        if row is None or (row["done"] and time.time() - row["updated"] >= settings.TASK_TTL_SECONDS):
+        finished_at = (row["finished_at"] or row["updated"]) if row and row["done"] else None
+        if row is None or (finished_at is not None and time.time() - finished_at >= settings.TASK_TTL_SECONDS):
             return None
         return row["events"][cursor:], len(row["events"]), bool(row["done"])
 
@@ -139,9 +180,14 @@ class TaskStore:
         with self._connection(write=True) as conn:
             conn.execute("DELETE FROM tasks WHERE id=?", (task_id,))
 
-    def prune(self):
+    def prune(self, limit=100, now=None):
+        cutoff = (time.time() if now is None else now) - settings.TASK_TTL_SECONDS
+        limit = max(1, int(limit))
         with self._connection(write=True) as conn:
-            conn.execute("DELETE FROM tasks WHERE done=1 AND updated<?", (time.time() - settings.TASK_TTL_SECONDS,))
+            cursor = conn.execute("""DELETE FROM tasks WHERE id IN (
+                SELECT id FROM tasks WHERE done=1 AND COALESCE(finished_at,updated)<?
+                ORDER BY COALESCE(finished_at,updated),id LIMIT ?)""", (cutoff, limit))
+            return cursor.rowcount
 
     def unfinished_ids(self):
         with self._connection() as conn:

@@ -7,6 +7,7 @@ from sqlalchemy import Text
 from sqlalchemy import Boolean
 from sqlalchemy import DateTime
 from sqlalchemy import Float,ForeignKey
+from sqlalchemy import text
 
 from backend.database.db import Base
 
@@ -40,6 +41,10 @@ class Lecture(Base):
     pdf_path = Column(Text)
 
     created_at = Column(DateTime, default=lambda: datetime.now(UTC))
+
+    archived_at = Column(DateTime, nullable=True)
+    deleted_at = Column(DateTime, nullable=True)
+    lifecycle_revision = Column(Integer, nullable=False, default=0, server_default=text("0"))
 
 
 class ChatHistory(Base):

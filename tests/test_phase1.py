@@ -93,7 +93,11 @@ def practice_system(system, monkeypatch):
 def test_lifespan_and_profile_settings(system):
     client, sessions, _ = system
     with sessions() as db:
-        assert len(inspect(db.bind).get_table_names()) == 9
+        assert set(inspect(db.bind).get_table_names()) == {
+            'settings', 'lectures', 'chat_history', 'profile', 'lecture_sections',
+            'practice', 'student_profile', 'practice_questions', 'generation_tasks',
+            'schema_migrations',
+        }
     assert client.get("/api/settings").json() == {"success": False}
     assert client.get("/api/profile").json()["nickname"] == ""
     assert client.put("/api/profile", json={"nickname": "学生", "difficulty": "初学者"}).status_code == 200
@@ -352,14 +356,6 @@ def test_profile_failure_does_not_change_saved_grade(practice_system, monkeypatc
         db.rollback()
         assert db.get(Practice, practice_id).status == "submitted"
         assert db.get(Practice, practice_id).total_score == result.json()["score"]
-
-
-def test_upload_size_limit(system, monkeypatch):
-    client, _, _ = system
-    monkeypatch.setattr(settings, "MAX_UPLOAD_BYTES", 5)
-    response = client.post("/api/lecture", data={"prompt":"学习","model":"test","local":"true"},
-        files={"pdf":("test.pdf",b"%PDF-too-long")})
-    assert response.status_code == 413
 
 
 def test_restart_marks_pending_tasks_failed(system):

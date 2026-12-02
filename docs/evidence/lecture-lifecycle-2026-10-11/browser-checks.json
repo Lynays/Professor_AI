@@ -1,0 +1,102 @@
+{
+  "url": "http://127.0.0.1:51202/lecture",
+  "syntheticData": true,
+  "desktop": [
+    1280,
+    720
+  ],
+  "narrow": [
+    390,
+    844
+  ],
+  "checks": [
+    {
+      "check": "classic desktop keyboard ArrowDown/Escape focus return",
+      "pass": true,
+      "phase": "verified"
+    },
+    {
+      "check": "archive current preserves reading/PDF/chat",
+      "pass": true,
+      "phase": "verified"
+    },
+    {
+      "check": "scholar delete dialog text and keyboard focus trap",
+      "pass": true,
+      "phase": "verified"
+    },
+    {
+      "check": "cancel deletion preserves selected archive",
+      "pass": true,
+      "phase": "verified"
+    },
+    {
+      "check": "trash current clears reading/PDF/chat and keeps recoverable metadata",
+      "pass": true,
+      "phase": "verified"
+    },
+    {
+      "check": "deleted course survives browser refresh",
+      "pass": true,
+      "phase": "verified"
+    },
+    {
+      "check": "restore preserves archived category and reopens original course/PDF",
+      "pass": true,
+      "phase": "verified"
+    },
+    {
+      "check": "scholar 390×844 menu/dialog fit viewport and Escape works",
+      "pass": true,
+      "phase": "verified"
+    },
+    {
+      "check": "classic narrow collapsed actions remain reachable; dialog cancellation",
+      "pass": true,
+      "phase": "verified"
+    },
+    {
+      "check": "refresh current archived course keeps archived badge",
+      "pass": false,
+      "phase": "before startup-race fix",
+      "resolvedBy": "archived badge startup race fixed and reverified after reload"
+    },
+    {
+      "check": "archived badge startup race fixed and reverified after reload",
+      "pass": true,
+      "phase": "verified"
+    },
+    {
+      "check": "second tab invalidates first tab and unarchive badge revalidates",
+      "pass": true,
+      "phase": "verified"
+    },
+    {
+      "check": "cross-tab deletion clears current read and preserves composer draft",
+      "pass": true,
+      "phase": "verified"
+    },
+    {
+      "check": "desktop active/archive/trash totals and empty categories",
+      "pass": true,
+      "phase": "verified"
+    },
+    {
+      "check": "pagination appends without duplicates and narrow scrolled menu escapes overflow",
+      "pass": true,
+      "phase": "verified"
+    },
+    {
+      "check": "final build scholar dialog verified and cancelled",
+      "pass": true,
+      "phase": "verified"
+    }
+  ],
+  "consoleErrors": [],
+  "notTested": [
+    "physical touch device",
+    "Safari/Firefox",
+    "production user database",
+    "real model provider"
+  ]
+}

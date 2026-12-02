@@ -10,6 +10,7 @@ from test_teaching_templates import TemplateRunner, sample_unit
 from backend.database.models import Lecture, StudentProfile
 from backend.runtime.agent_manager import AgentManager
 from backend.runtime.task_store import TaskStore
+from backend.services.lecture_service import _initial_lecture_title
 from backend.teaching_templates.models import CoursePlan, TeachingSpec
 from backend.teaching_templates.registry import PREFIX, course_prompt, course_spec, resolve_request
 from backend.teaching_templates.planner import fill_style
@@ -162,6 +163,24 @@ def test_interrupted_plan_keeps_admission_and_resumes_once():
     resumed=AdaptiveRunner('文艺复兴历史')
     restored=LectureFlow.build(runner=resumed).restore(snapshots[-1]); restored.kickoff()
     assert len(resumed.planned)==1 and restored.state.planning_attempts==2
+
+
+def test_initial_course_title_uses_decoded_template_topic_after_planning_failure(system,monkeypatch):
+    client,sessions,_=system
+    runner=AdaptiveRunner('SQL 查询基础',invalid_plans=99)
+    monkeypatch.setattr(AgentManager,'lecture',lambda task_callback=None:LectureFlow.build(runner=runner,task_callback=task_callback))
+    task=client.post('/api/lecture',data={'prompt':selection(runner.topic),'model':'test','local':'true'}).json()['task_id']
+    assert '主题课程规划未通过检查' in client.get(f'/api/lecture/stream/{task}').text
+    with sessions() as db:
+        lecture=db.query(Lecture).one()
+        assert lecture.status=='failed' and lecture.title=='SQL 查询基础'
+        assert '[PROFESSORAI_TEACHING_TEMPLATE_V1]' not in lecture.title
+
+
+def test_initial_course_title_handles_custom_and_missing_topics():
+    assert _initial_lecture_title(resolve_request('Role: professor\nStudent: beginner'), '')=='自定义课程'
+    assert _initial_lecture_title(resolve_request('Course title: Algebra\nRole: professor'), '')=='Algebra'
+    assert _initial_lecture_title(resolve_request('   '), '')=='正在规划课程'
 
 
 @pytest.mark.parametrize('kind', ['missing-goal','wrong-order','unknown-term','duplicate-term'])

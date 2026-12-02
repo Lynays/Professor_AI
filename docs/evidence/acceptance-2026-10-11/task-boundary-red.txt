@@ -1,0 +1,92 @@
+
+> frontend@0.0.0 test
+> vitest run --run src/test/taskLifecycle.test.ts
+
+
+ RUN  v5.0.3 /private/tmp/professorai-acceptance-eu_mmng8/repo/frontend
+
+ ❯ src/test/taskLifecycle.test.ts (4 tests | 4 failed) 141ms
+   ❯ 任务恢复边界 (4)
+     × 已完成任务刷新当前正在阅读的同一课程 132ms
+     × 恢复中的任务失败后不重新订阅已失败任务 4ms
+     × 终态之后迟到的运行中查询不能重新激活任务 2ms
+     × 多次联网通知只共用一次在途状态查询 2ms
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 4 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  src/test/taskLifecycle.test.ts > 任务恢复边界 > 已完成任务刷新当前正在阅读的同一课程
+AssertionError: expected 'generating' to be 'completed' // Object.is equality
+
+Expected: "completed"
+Received: "generating"
+
+ ❯ src/test/taskLifecycle.test.ts:27:38
+     25|     mocks.status.mockResolvedValue({ ...running, status: "completed" }…
+     26|     await service.restoreTasks();
+     27|     expect(reader.getState().status).toBe("completed");
+       |                                      ^
+     28|     expect(reader.getState().markdown).toBe(detail.markdown);
+     29|   });
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/4]⎯
+
+ FAIL  src/test/taskLifecycle.test.ts > 任务恢复边界 > 恢复中的任务失败后不重新订阅已失败任务
+AssertionError: expected 2 to be 1 // Object.is equality
+
+- Expected
++ Received
+
+- 1
++ 2
+
+ ❯ src/test/taskLifecycle.test.ts:40:27
+     38|     if (subscriptions > 1) mocks.stream.mock.calls.at(-1)![1].onResult…
+     39|     await restored;
+     40|     expect(subscriptions).toBe(1);
+       |                           ^
+     41|     expect(tasks.getState().tasksById.task.status).toBe("failed");
+     42|   });
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/4]⎯
+
+ FAIL  src/test/taskLifecycle.test.ts > 任务恢复边界 > 终态之后迟到的运行中查询不能重新激活任务
+AssertionError: expected 'running' to be 'completed' // Object.is equality
+
+Expected: "completed"
+Received: "running"
+
+ ❯ src/test/taskLifecycle.test.ts:56:52
+     54|     respond(running);
+     55|     await flush();
+     56|     expect(tasks.getState().tasksById.task.status).toBe("completed");
+       |                                                    ^
+     57|     expect(tasks.getState().activeTaskIds).toEqual([]);
+     58|     expect(vi.getTimerCount()).toBe(0);
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[3/4]⎯
+
+ FAIL  src/test/taskLifecycle.test.ts > 任务恢复边界 > 多次联网通知只共用一次在途状态查询
+AssertionError: expected 4 to be 2 // Object.is equality
+
+- Expected
++ Received
+
+- 2
++ 4
+
+ ❯ src/test/taskLifecycle.test.ts:73:19
+     71|     respond({ ...running, status: "completed" });
+     72|     await restored;
+     73|     expect(count).toBe(2);
+       |                   ^
+     74|   });
+     75| });
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[4/4]⎯
+
+
+ Test Files  1 failed (1)
+      Tests  4 failed (4)
+   Start at  21:30:23
+   Duration  1.09s (environment 68%, tests 15%, setup 12%, transform 4%)
+

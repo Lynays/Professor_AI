@@ -1,50 +1,30 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import {
-  BookOpen,
   FileText,
   PanelLeftClose,
   PanelLeftOpen,
   Sparkles,
   RefreshCw,
+  Plus,
 } from "lucide-react";
 import LectureItem from "./LectureItem";
 import { useHistoryStore } from "../../store/historyStore";
 import { useLectureStore } from "../../store/lectureStore";
 import { usePDFStore } from "../../store/pdfStore";
-import { fetchLectureHistory, fetchPDFHistory } from "../../api/history";
+import { useLectureLibraryStore } from "../../store/lectureLibraryStore";
+import LibraryService from "../../services/lectureLibraryService";
+import type { LibraryView } from "../../api/lectureLibrary";
 import LectureService from "../../services/lectureService";
+import { useComposerStore } from "../../store/composerStore";
 export default function Sidebar() {
   const [collapsed, setCollapsed] = useState(false);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
-  const lectures = useHistoryStore((state) => state.lectures);
-  const pdfs = useHistoryStore((state) => state.pdfs);
-  const active = useRef(false);
-  const version = useRef(0);
-  const load = useCallback(() => {
-    const request = ++version.current;
-    return Promise.allSettled([fetchLectureHistory(), fetchPDFHistory()]).then(
-      (results) => {
-        if (!active.current || request !== version.current) return;
-        if (results[0].status === "fulfilled")
-          useHistoryStore.getState().setLectures(results[0].value);
-        if (results[1].status === "fulfilled")
-          useHistoryStore.getState().setPDFs(results[1].value);
-        if (results.some((result) => result.status === "rejected"))
-          setError("部分历史加载失败，请重试。");
-        setLoading(false);
-      },
-    );
-  }, []);
-  useEffect(() => {
-    const counter = version;
-    active.current = true;
-    void load();
-    return () => {
-      active.current = false;
-      counter.current++;
-    };
-  }, [load]);
+  const view = useLectureLibraryStore(state => state.view);
+  const page = useLectureLibraryStore(state => state.pages[state.view]);
+  const counts = useLectureLibraryStore(state => state.counts);
+  const notice = useLectureLibraryStore(state => state.notice);
+  const pdfs = useHistoryStore(state => state.pdfs);
+  useEffect(() => { void LibraryService.refresh(view); }, [view]);
+  useEffect(() => { void LibraryService.refreshPDFs(); }, []);
   function selectPDF(id: number) {
     if (useHistoryStore.getState().currentLectureId === id) {
       if (
@@ -82,21 +62,35 @@ export default function Sidebar() {
           )}
         </button>
       </header>
-      {!collapsed && loading && (
+      <button
+        type="button"
+        className="newSessionButton"
+        aria-label="新建会话"
+        title="新建会话"
+        onClick={() => {
+          LectureService.newSession();
+          useComposerStore.getState().resetForNewSession();
+          useLectureLibraryStore.getState().setView("active");
+          requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>(".lecturePrompt")?.focus());
+        }}
+      >
+        <Plus size={18} aria-hidden="true" />
+        {!collapsed && <span>新建会话</span>}
+      </button>
+      {!collapsed && page.loading && (
         <p className="sidebarEmpty" role="status">
           正在读取历史…
         </p>
       )}
-      {!collapsed && error && (
+      {!collapsed && page.error && (
         <p className="notice error" role="alert">
-          {error}
+          {page.error}
           <button
             className="textButton"
-            disabled={loading}
+            disabled={page.loading}
             onClick={() => {
-              setLoading(true);
-              setError("");
-              void load();
+              void LibraryService.refresh(view);
+              void LibraryService.refreshPDFs();
             }}
           >
             <RefreshCw size={13} />
@@ -106,22 +100,18 @@ export default function Sidebar() {
       )}
       <div className="sidebarBody">
         <section className="sidebarSection">
-          {!collapsed && (
-            <h2 className="sidebarSectionHeading">
-              <BookOpen size={15} />
-              学习记录<span>{lectures.length}</span>
-            </h2>
-          )}
-          {!collapsed && !loading && !lectures.length && (
-            <p className="sidebarEmpty">你的课程会保存在这里</p>
-          )}
-          {lectures.map((lecture) => (
-            <LectureItem
-              key={lecture.id}
-              lecture={lecture}
-              collapsed={collapsed}
-            />
-          ))}
+          <div className="libraryViews" aria-label="课程分类">
+            {(["active", "archived", "trash"] as LibraryView[]).map(category => (
+              <button key={category} type="button" aria-label={{ active: "学习记录", archived: "已归档", trash: "回收站" }[category]} aria-pressed={view === category} title={{ active: "学习记录", archived: "已归档", trash: "回收站" }[category]} onClick={() => useLectureLibraryStore.getState().setView(category)}>
+                {collapsed ? { active: "学", archived: "档", trash: "收" }[category] : <>{ { active: "学习记录", archived: "已归档", trash: "回收站" }[category]} <span>{counts[category]}</span></>}
+              </button>
+            ))}
+          </div>
+          {!collapsed && view === "trash" && <p className="libraryTrashNote">课程可恢复，文件仍保留；本操作不会释放磁盘空间。</p>}
+          {!collapsed && notice && <p className="libraryNotice" role="status">{notice}</p>}
+          {!collapsed && !page.loading && !page.items.length && <p className="sidebarEmpty">{{ active: "你的课程会保存在这里", archived: "暂无已归档课程", trash: "回收站为空" }[view]}</p>}
+          {page.items.map(lecture => <LectureItem key={lecture.id} lecture={lecture} collapsed={collapsed} />)}
+          {page.cursor && <button className="textButton libraryLoadMore" disabled={page.loading} onClick={() => void LibraryService.loadMore(view)} aria-label="加载更多课程">{collapsed ? "更多" : "加载更多"}</button>}
         </section>
         <section className="sidebarSection">
           {!collapsed && (
@@ -130,7 +120,7 @@ export default function Sidebar() {
               我的教材<span>{pdfs.length}</span>
             </h2>
           )}
-          {!collapsed && !loading && !pdfs.length && (
+          {!collapsed && !page.loading && !pdfs.length && (
             <p className="sidebarEmpty">添加 PDF，让课堂更贴近教材</p>
           )}
           {pdfs.map((pdf) => (

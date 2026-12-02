@@ -8,6 +8,8 @@ from backend.runtime.agent_manager import AgentManager
 from backend.database.db import SessionLocal
 from backend.database.models import StudentProfile, Profile, Lecture, ChatHistory, Practice, PracticeQuestion
 from backend.models.ai_models import LearningProfile
+from backend.services.lecture_access import get_accessible_lecture, lecture_write_transaction
+from fastapi import HTTPException
 
 _executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="profile-update")
 _lock = threading.Lock()
@@ -31,8 +33,10 @@ class ProfileService:
     @staticmethod
     def update(db, lecture_id):
         with _lock:
-            lecture = db.get(Lecture, lecture_id)
-            if not lecture:
+            try:
+                lecture = get_accessible_lecture(db, lecture_id)
+            except HTTPException:
+                db.rollback()
                 return
             chats = db.query(ChatHistory).filter_by(lecture_id=lecture_id).all()
             practices = db.query(Practice).filter_by(lecture_id=lecture_id, status="submitted").all()
@@ -47,15 +51,21 @@ class ProfileService:
                                       "score": q.score, "knowledge_point": q.knowledge_point,
                                       "explanation": q.explanation} for q in questions]}
             ModelManager.configure_saved(db)
+            db.rollback()
             data = parse_output(AgentManager.profile().kickoff(inputs={
                 "evidence": json.dumps(evidence, ensure_ascii=False)}), LearningProfile)
-            if profile is None:
-                profile = StudentProfile()
-                db.add(profile)
-            for field, value in data.model_dump().items():
-                setattr(profile, field, json.dumps(value, ensure_ascii=False)
-                        if isinstance(value, list) else value)
-            db.commit()
+            with lecture_write_transaction(db):
+                try:
+                    get_accessible_lecture(db, lecture_id)
+                except HTTPException:
+                    return  # A deleted course cannot contribute late profile evidence.
+                profile = db.query(StudentProfile).populate_existing().first()
+                if profile is None:
+                    profile = StudentProfile()
+                    db.add(profile)
+                for field, value in data.model_dump().items():
+                    setattr(profile, field, json.dumps(value, ensure_ascii=False)
+                            if isinstance(value, list) else value)
 
     @staticmethod
     def schedule(lecture_id):

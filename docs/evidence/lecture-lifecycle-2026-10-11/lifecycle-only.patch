@@ -1,0 +1,2471 @@
+diff --git a/backend/api/history.py b/backend/api/history.py
+--- a/backend/api/history.py
++++ b/backend/api/history.py
+@@ -5,6 +5,7 @@
+ from backend.database.db import get_db
+ from backend.database.models import Lecture
+ from backend.services.content_service import pdf_url
++from backend.services.lecture_access import active_lectures
+ 
+ router = APIRouter(tags=["History"])
+ 
+@@ -13,7 +14,7 @@
+ def get_lecture_history(db: Session = Depends(get_db)):
+ 
+     lectures = (
+-        db.query(Lecture)
++        active_lectures(db.query(Lecture))
+         .order_by(Lecture.created_at.desc())
+         .all()
+     )
+@@ -34,7 +35,7 @@
+ 
+     # Lecture 表里 pdf_path 不为空的记录，就是曾经上传过 PDF 的课程
+     lectures = (
+-        db.query(Lecture)
++        active_lectures(db.query(Lecture))
+         .filter(Lecture.pdf_path.isnot(None))
+         .filter(Lecture.pdf_path != "")
+         .order_by(Lecture.created_at.desc())
+@@ -56,4 +57,4 @@
+             "path": pdf_url(lecture),
+         })
+ 
+-    return result
+\ No newline at end of file
++    return result
+diff --git a/backend/api/lecture.py b/backend/api/lecture.py
+--- a/backend/api/lecture.py
++++ b/backend/api/lecture.py
+@@ -9,6 +9,8 @@
+ from backend.database.models import Lecture, ChatHistory, LectureSection, GenerationTask
+ from backend.services.lecture_service import LectureService
+ from backend.services.content_service import read_markdown, resolve_legacy_path, pdf_url, pdf_name
++from backend.services.lecture_access import get_accessible_lecture
++from backend.database import db as database
+ 
+ router = APIRouter(tags=["Lecture"])
+ 
+@@ -25,6 +27,8 @@
+     task = db.get(GenerationTask, task_id)
+     if not task:
+         raise HTTPException(404, "任务不存在")
++    if task.lecture_id:
++        get_accessible_lecture(db, task.lecture_id)
+     return {"task_id": task.id, "lecture_id": task.lecture_id,
+             "status": task.status, "error": task.error}
+ 
+@@ -38,12 +42,18 @@
+     async def events():
+         nonlocal cursor
+         while not await request.is_disconnected():
++            if _course_unavailable(task_id):
++                yield 'data: {"type":"error","message":"课程已移入回收站或不可用"}\n\n'
++                return
+             snapshot = ProgressStore.read(task_id, cursor)
+             if snapshot is None:
+                 yield 'data: {"type":"error","message":"进度已过期，请查询任务状态或课程历史"}\n\n'
+                 return
+             items, next_cursor, done = snapshot
+             for index, item in enumerate(items, start=cursor + 1):
++                if item['type'] == 'result' and _course_unavailable(task_id, item['data'].get('id')):
++                    yield 'data: {"type":"error","message":"课程已移入回收站或不可用"}\n\n'
++                    return
+                 yield f"id: {index}\ndata: {json.dumps(item, ensure_ascii=False)}\n\n"
+             cursor = next_cursor
+             if done:
+@@ -54,10 +64,21 @@
+                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+ 
+ 
++def _course_unavailable(task_id, result_id=None):
++    with database.SessionLocal() as db:
++        task = db.get(GenerationTask, task_id)
++        ids = {value for value in (result_id, task.lecture_id if task else None) if value is not None}
++        for lecture_id in ids:
++            lecture = db.get(Lecture, lecture_id)
++            if lecture is None or lecture.deleted_at is not None:
++                return True
++    return False
++
++
+ @router.get("/lecture/{lecture_id}/pdf")
+ def get_pdf(lecture_id: int, db: Session = Depends(get_db)):
+-    lecture = db.get(Lecture, lecture_id)
+-    if not lecture or not lecture.pdf_path:
++    lecture = get_accessible_lecture(db, lecture_id)
++    if not lecture.pdf_path:
+         raise HTTPException(404, "PDF 不存在")
+     path = resolve_legacy_path(lecture.pdf_path)
+     if not path.is_file():
+@@ -67,9 +88,7 @@
+ 
+ @router.get("/lecture/{lecture_id}", response_model=LectureDetailResponse)
+ def get_lecture_detail(lecture_id: int, db: Session = Depends(get_db)):
+-    lecture = db.get(Lecture, lecture_id)
+-    if not lecture:
+-        raise HTTPException(404, "课程不存在")
++    lecture = get_accessible_lecture(db, lecture_id)
+     chats = db.query(ChatHistory).filter_by(lecture_id=lecture_id).order_by(ChatHistory.id).all()
+     sections = db.query(LectureSection).filter_by(lecture_id=lecture_id).order_by(LectureSection.order).all()
+     return {"id": lecture.id, "title": lecture.title,
+diff --git a/backend/api/lecture_library.py b/backend/api/lecture_library.py
+new file mode 100644
+--- /dev/null
++++ b/backend/api/lecture_library.py
+@@ -0,0 +1,21 @@
++from typing import Literal
++from fastapi import APIRouter, Depends, Path, Query
++from sqlalchemy.orm import Session
++from backend.database.db import get_db
++from backend.models.request_models import LectureLifecycleRequest
++from backend.models.response_models import LectureLibraryResponse, LectureLifecycleResponse
++from backend.services.lecture_lifecycle_service import LectureLifecycleService
++
++router = APIRouter(tags=['Lecture library'])
++
++
++@router.get('/lecture-library', response_model=LectureLibraryResponse)
++def list_library(view: Literal['active','archived','trash'] = 'active',
++                 limit: int = Query(30,ge=1,le=100), cursor: str | None = Query(None,max_length=1024),
++                 db: Session = Depends(get_db)):
++    return LectureLifecycleService.list(db,view,limit,cursor)
++
++
++@router.patch('/lecture/{lecture_id}/lifecycle',response_model=LectureLifecycleResponse)
++def change_lifecycle(req: LectureLifecycleRequest, lecture_id: int = Path(gt=0), db: Session = Depends(get_db)):
++    return LectureLifecycleService.change(db,lecture_id,req.action,req.expected_revision)
+diff --git a/backend/app.py b/backend/app.py
+--- a/backend/app.py
++++ b/backend/app.py
+@@ -11,6 +11,7 @@
+ from backend.api.history import router as history_router
+ from backend.api.chat import router as chat_router
+ from backend.api.practice import router as practice_router
++from backend.api.lecture_library import router as lecture_library_router
+ 
+ logger = logging.getLogger(__name__)
+ 
+@@ -77,6 +78,7 @@
+ app.include_router(history_router,prefix="/api")
+ app.include_router(chat_router, prefix="/api")
+ app.include_router(practice_router, prefix="/api")
++app.include_router(lecture_library_router, prefix="/api")
+ 
+ @app.get("/")
+ async def root():
+diff --git a/backend/database/init_db.py b/backend/database/init_db.py
+--- a/backend/database/init_db.py
++++ b/backend/database/init_db.py
+@@ -1,21 +1,36 @@
+ """Small additive upgrade for the existing SQLite prototype; never drop data."""
+ from sqlalchemy import inspect, text
+ from backend.database.db import Base, engine
++from backend.database.migration_runner import migration_plan, backup_before_upgrade, apply_migrations
+ import backend.database.models  # noqa: F401
+ 
+ 
+ def init_database(bind=engine):
+-    Base.metadata.create_all(bind=bind)
+     additions = {
+         "lectures": {"status": "VARCHAR(20) DEFAULT 'completed'", "error": "TEXT"},
+         "practice": {"status": "VARCHAR(20) DEFAULT 'generated'", "explanation": "TEXT"},
+     }
+-    with bind.begin() as conn:
+-        for table, columns in additions.items():
+-            existing = {c["name"] for c in inspect(conn).get_columns(table)}
+-            for name, definition in columns.items():
+-                if name not in existing:
+-                    conn.execute(text(f'ALTER TABLE {table} ADD COLUMN {name} {definition}'))
++    if bind.dialect.name != 'sqlite':
++        raise RuntimeError('Business migrations currently require SQLite')
++    with bind.connect() as conn:
++        paths, applied = migration_plan(conn)
++        has_data = bool(inspect(conn).get_table_names())
++        conn.rollback()
++        if len(applied) < len(paths) and has_data:
++            backup_before_upgrade(conn)
++        conn.exec_driver_sql('BEGIN IMMEDIATE')
++        try:
++            Base.metadata.create_all(bind=conn)
++            for table, columns in additions.items():
++                existing = {c["name"] for c in inspect(conn).get_columns(table)}
++                for name, definition in columns.items():
++                    if name not in existing:
++                        conn.execute(text(f'ALTER TABLE {table} ADD COLUMN {name} {definition}'))
++            apply_migrations(conn)
++            conn.commit()
++        except BaseException:
++            conn.rollback()
++            raise
+ 
+ 
+ if __name__ == "__main__":
+diff --git a/backend/database/migration_runner.py b/backend/database/migration_runner.py
+new file mode 100644
+--- /dev/null
++++ b/backend/database/migration_runner.py
+@@ -0,0 +1,94 @@
++"""Transactional, checksummed migrations for the business SQLite database."""
++from datetime import datetime, UTC
++import hashlib
++from pathlib import Path
++import re
++import sqlite3
++import uuid
++
++from sqlalchemy import inspect, text
++
++MIGRATIONS_DIR = Path(__file__).with_name('migrations')
++
++
++def migration_plan(connection):
++    paths = sorted(MIGRATIONS_DIR.glob('[0-9][0-9][0-9]_*.sql'))
++    versions = [int(p.name.split('_', 1)[0]) for p in paths]
++    if not paths or versions != list(range(1, len(paths)+1)):
++        raise RuntimeError('Business migration versions must be contiguous')
++    applied = {}
++    if inspect(connection).has_table('schema_migrations'):
++        applied = dict(connection.execute(text('SELECT version,checksum FROM schema_migrations')).all())
++    if set(applied) - set(versions):
++        raise RuntimeError('Unknown business migration version')
++    for path, version in zip(paths, versions):
++        checksum = hashlib.sha256(path.read_bytes()).hexdigest()
++        if version in applied and applied[version] != checksum:
++            raise RuntimeError(f'Business migration checksum mismatch: {version}')
++    if sorted(applied) != list(range(1, len(applied)+1)):
++        raise RuntimeError('Business migration prerequisite missing')
++    return paths, applied
++
++
++def backup_before_upgrade(connection):
++    """SQLite's backup API includes committed WAL data in a consistent snapshot."""
++    database = connection.engine.url.database
++    if not database or database == ':memory:':
++        return None
++    directory = Path(database).resolve().with_name(Path(database).name+'.backups')
++    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
++    target = directory/(datetime.now(UTC).strftime('%Y%m%dT%H%M%S')+'-'+uuid.uuid4().hex+'.sqlite')
++    try:
++        with sqlite3.connect(target) as destination:
++            connection.connection.driver_connection.backup(destination)
++        target.chmod(0o600)
++    except BaseException:
++        target.unlink(missing_ok=True)
++        raise
++    return target
++
++
++def _validate_lifecycle_schema(connection):
++    columns = {column['name']: column for column in inspect(connection).get_columns('lectures')}
++    for name in ('archived_at', 'deleted_at'):
++        column = columns.get(name)
++        if not column or str(column['type']).upper() != 'DATETIME' or not column['nullable'] or column['default'] is not None:
++            raise RuntimeError(f'Invalid business migration column: {name}')
++    revision = columns.get('lifecycle_revision')
++    if (not revision or str(revision['type']).upper() != 'INTEGER' or revision['nullable']
++            or str(revision['default']).strip('()\'" ') != '0'):
++        raise RuntimeError('Invalid business migration column: lifecycle_revision')
++    indexes = {index['name']: index for index in inspect(connection).get_indexes('lectures')}
++    index = indexes.get('idx_lectures_library')
++    if not index or index['column_names'] != ['deleted_at', 'archived_at', 'created_at', 'id']:
++        raise RuntimeError('Invalid business migration index: idx_lectures_library')
++
++
++def apply_migrations(connection):
++    paths, applied = migration_plan(connection)
++    connection.execute(text('''CREATE TABLE IF NOT EXISTS schema_migrations (
++        version INTEGER PRIMARY KEY, checksum TEXT NOT NULL, applied_at TEXT NOT NULL)'''))
++    for version, path in enumerate(paths, start=1):
++        if version in applied:
++            continue
++        script = path.read_text()
++        statement = ''
++        for line in script.splitlines(keepends=True):
++            statement += line
++            if not sqlite3.complete_statement(statement):
++                continue
++            # Fresh ORM tables already have the columns. Validate their exact definition
++            # below; this skip is restricted to recognized additive column statements.
++            addition = re.fullmatch(r'\s*ALTER TABLE lectures ADD COLUMN (\w+) .+;\s*', statement, re.S)
++            existing = {column['name'] for column in inspect(connection).get_columns('lectures')}
++            recognized = addition and addition.group(1) in {'archived_at', 'deleted_at', 'lifecycle_revision'}
++            if not (recognized and addition.group(1) in existing):
++                connection.exec_driver_sql(statement)
++            statement = ''
++        if statement.strip():
++            raise RuntimeError(f'Incomplete business migration: {version}')
++        _validate_lifecycle_schema(connection)
++        connection.execute(text('INSERT INTO schema_migrations(version,checksum,applied_at) VALUES(:v,:c,:t)'),
++                           {'v':version, 'c':hashlib.sha256(path.read_bytes()).hexdigest(),
++                            't':datetime.now(UTC).isoformat().replace('+00:00','Z')})
++    _validate_lifecycle_schema(connection)
+diff --git a/backend/database/migrations/001_lecture_lifecycle.sql b/backend/database/migrations/001_lecture_lifecycle.sql
+new file mode 100644
+--- /dev/null
++++ b/backend/database/migrations/001_lecture_lifecycle.sql
+@@ -0,0 +1,4 @@
++ALTER TABLE lectures ADD COLUMN archived_at DATETIME;
++ALTER TABLE lectures ADD COLUMN deleted_at DATETIME;
++ALTER TABLE lectures ADD COLUMN lifecycle_revision INTEGER NOT NULL DEFAULT 0;
++CREATE INDEX IF NOT EXISTS idx_lectures_library ON lectures(deleted_at, archived_at, created_at, id);
+diff --git a/backend/database/models.py b/backend/database/models.py
+--- a/backend/database/models.py
++++ b/backend/database/models.py
+@@ -7,6 +7,7 @@
+ from sqlalchemy import Boolean
+ from sqlalchemy import DateTime
+ from sqlalchemy import Float,ForeignKey
++from sqlalchemy import text
+ 
+ from backend.database.db import Base
+ 
+@@ -41,7 +42,11 @@
+ 
+     created_at = Column(DateTime, default=lambda: datetime.now(UTC))
+ 
++    archived_at = Column(DateTime, nullable=True)
++    deleted_at = Column(DateTime, nullable=True)
++    lifecycle_revision = Column(Integer, nullable=False, default=0, server_default=text("0"))
+ 
++
+ class ChatHistory(Base):
+     __tablename__ = "chat_history"
+ 
+diff --git a/backend/models/request_models.py b/backend/models/request_models.py
+--- a/backend/models/request_models.py
++++ b/backend/models/request_models.py
+@@ -1,6 +1,13 @@
+ from pydantic import BaseModel, Field, field_validator
++from typing import Literal
+ 
+ 
++class LectureLifecycleRequest(BaseModel):
++    action: Literal['archive', 'unarchive', 'trash', 'restore']
++    expected_revision: int = Field(ge=0, strict=True)
++    model_config = {'extra': 'forbid'}
++
++
+ class ChatRequest(BaseModel):
+     lecture_id: int = Field(gt=0)
+     section_id: int | None = Field(default=None, gt=0)
+diff --git a/backend/models/response_models.py b/backend/models/response_models.py
+--- a/backend/models/response_models.py
++++ b/backend/models/response_models.py
+@@ -1,7 +1,38 @@
+ from pydantic import BaseModel, Field
+ from backend.models.ai_models import LearningProfile
++from typing import Literal
+ 
+ 
++class LectureLibraryItem(BaseModel):
++    id: int
++    title: str
++    status: str
++    lifecycle: Literal['active', 'archived', 'trashed']
++    created_at: str
++    archived_at: str | None
++    deleted_at: str | None
++    lifecycle_revision: int
++    allowed_actions: list[Literal['archive', 'unarchive', 'trash', 'restore']]
++    blocked_reason: str | None
++
++
++class LectureLibraryCounts(BaseModel):
++    active: int
++    archived: int
++    trash: int
++
++
++class LectureLibraryResponse(BaseModel):
++    items: list[LectureLibraryItem]
++    next_cursor: str | None
++    counts: LectureLibraryCounts
++
++
++class LectureLifecycleResponse(BaseModel):
++    success: bool = True
++    lecture: LectureLibraryItem
++
++
+ class ApiResponse(BaseModel):
+     success: bool = True
+     message: str = ""
+diff --git a/backend/services/chat_service.py b/backend/services/chat_service.py
+--- a/backend/services/chat_service.py
++++ b/backend/services/chat_service.py
+@@ -5,14 +5,13 @@
+ from backend.core.model_manager import ModelManager
+ from backend.services.content_service import read_markdown
+ from backend.teaching_templates.registry import course_spec
++from backend.services.lecture_access import get_accessible_lecture, lecture_write_transaction
+ 
+ 
+ class ChatService:
+     @staticmethod
+     def ask(db, lecture_id, section_id, question):
+-        lecture = db.get(Lecture, lecture_id)
+-        if not lecture:
+-            raise HTTPException(404, "课程不存在")
++        lecture = get_accessible_lecture(db, lecture_id)
+         content = read_markdown(lecture)
+         title = "全课问答"
+         if section_id is not None:
+@@ -32,15 +31,18 @@
+             content, title = "\n".join(selected), section.title
+         history = db.query(ChatHistory).filter_by(lecture_id=lecture_id).order_by(ChatHistory.id.desc()).limit(10).all()
+         ModelManager.configure_saved(db)
+-        result = AgentManager.qa().kickoff(inputs={
++        inputs = {
+             "lecture_content": content, "section_title": title, "question": question,
+             "chat_history": json.dumps([{"question": h.question, "answer": h.answer}
+                                         for h in reversed(history)], ensure_ascii=False),
+-            "teaching_spec": course_spec(lecture.prompt).model_dump()})
++            "teaching_spec": course_spec(lecture.prompt).model_dump()}
++        db.rollback()
++        result = AgentManager.qa().kickoff(inputs=inputs)
+         answer = str(result).strip()
+         if not answer:
+             raise HTTPException(502, "AI 未返回有效回复")
+-        db.add(ChatHistory(lecture_id=lecture_id, section=title,
+-                           question=question, answer=answer))
+-        db.commit()
++        with lecture_write_transaction(db):
++            get_accessible_lecture(db, lecture_id)
++            db.add(ChatHistory(lecture_id=lecture_id, section=title,
++                               question=question, answer=answer))
+         return answer
+diff --git a/backend/services/lecture_access.py b/backend/services/lecture_access.py
+new file mode 100644
+--- /dev/null
++++ b/backend/services/lecture_access.py
+@@ -0,0 +1,33 @@
++"""Shared visibility and short write transactions for course-related operations."""
++from contextlib import contextmanager
++from fastapi import HTTPException
++from sqlalchemy import text
++from backend.database.models import Lecture
++
++
++def active_lectures(query):
++    return query.filter(Lecture.deleted_at.is_(None), Lecture.archived_at.is_(None))
++
++
++def get_accessible_lecture(db, lecture_id):
++    lecture = db.query(Lecture).populate_existing().filter(
++        Lecture.id == lecture_id, Lecture.deleted_at.is_(None)).first()
++    if lecture is None:
++        raise HTTPException(404, '课程已移入回收站或不存在')
++    return lecture
++
++
++@contextmanager
++def lecture_write_transaction(db):
++    # Callers capture model inputs first, release the read snapshot, then reacquire
++    # visibility under the same SQLite writer lock used by lifecycle mutations.
++    if db.new or db.dirty or db.deleted:
++        raise RuntimeError('A lecture write transaction must begin without pending changes')
++    db.rollback()
++    db.execute(text('BEGIN IMMEDIATE'))
++    try:
++        yield
++        db.commit()
++    except BaseException:
++        db.rollback()
++        raise
+diff --git a/backend/services/lecture_lifecycle_service.py b/backend/services/lecture_lifecycle_service.py
+new file mode 100644
+--- /dev/null
++++ b/backend/services/lecture_lifecycle_service.py
+@@ -0,0 +1,132 @@
++"""Course library queries and compare-and-swap lifecycle changes."""
++import base64
++from datetime import datetime, UTC
++import hashlib
++import hmac
++import json
++import secrets
++
++from fastapi import HTTPException
++from sqlalchemy import and_, case, func, or_, text
++from backend.database.models import Lecture, GenerationTask, Practice
++from backend.services.lecture_access import lecture_write_transaction
++
++_CURSOR_KEY = secrets.token_bytes(32)
++_EPOCH = datetime(1970, 1, 1)
++
++
++def _time(value):
++    return (value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)).isoformat().replace('+00:00', 'Z') if value else None
++
++
++def _state(lecture):
++    return 'trashed' if lecture.deleted_at else 'archived' if lecture.archived_at else 'active'
++
++
++def _error(code, message, status=409):
++    return HTTPException(status, {'code':code, 'message':message})
++
++
++def _busy_ids(db, ids):
++    generating = {row[0] for row in db.query(GenerationTask.lecture_id).filter(
++        GenerationTask.lecture_id.in_(ids), GenerationTask.status.in_(['queued','running']))}
++    grading = {row[0] for row in db.query(Practice.lecture_id).filter(
++        Practice.lecture_id.in_(ids), Practice.status == 'grading')}
++    return generating, grading
++
++
++def _item(lecture, generating, grading):
++    state = _state(lecture)
++    reason = ('课程正在生成，完成后再操作' if lecture.status == 'generating' or lecture.id in generating
++              else '练习正在批改，完成后再操作' if lecture.id in grading else None)
++    actions = {'active':['archive','trash'], 'archived':['unarchive','trash'], 'trashed':['restore']}[state]
++    return {'id':lecture.id, 'title':lecture.title or '未命名课程', 'status':lecture.status or 'completed',
++            'lifecycle':state, 'created_at':_time(lecture.created_at or _EPOCH),
++            'archived_at':_time(lecture.archived_at), 'deleted_at':_time(lecture.deleted_at),
++            'lifecycle_revision':lecture.lifecycle_revision, 'allowed_actions':[] if reason else actions,
++            'blocked_reason':reason}
++
++
++def _cursor(view, timestamp, lecture_id):
++    body = json.dumps({'v':1,'view':view,'at':_time(timestamp or _EPOCH),'id':lecture_id},
++                      sort_keys=True,separators=(',',':')).encode()
++    encoded = base64.urlsafe_b64encode(body).decode().rstrip('=')
++    return encoded+'.'+hmac.new(_CURSOR_KEY,body,hashlib.sha256).hexdigest()
++
++
++def _boundary(cursor, view):
++    try:
++        encoded, signature = cursor.split('.')
++        body = base64.b64decode(encoded+'='*(-len(encoded)%4), altchars=b'-_', validate=True)
++        if not hmac.compare_digest(signature, hmac.new(_CURSOR_KEY,body,hashlib.sha256).hexdigest()):
++            raise ValueError()
++        data = json.loads(body)
++        if set(data) != {'v','view','at','id'} or data['v'] != 1 or data['view'] != view:
++            raise ValueError()
++        if type(data['id']) is not int or data['id'] <= 0 or not data['at'].endswith('Z'):
++            raise ValueError()
++        timestamp = datetime.fromisoformat(data['at'].replace('Z','+00:00')).astimezone(UTC).replace(tzinfo=None)
++        return timestamp, data['id']
++    except (ValueError, TypeError, KeyError, AttributeError, UnicodeError):
++        raise _error('LECTURE_CURSOR_INVALID', '列表游标无效，请重新加载该分类', 422)
++
++
++class LectureLifecycleService:
++    @staticmethod
++    def list(db, view='active', limit=30, cursor=None):
++        boundary = _boundary(cursor, view) if cursor else None
++        db.rollback()
++        db.execute(text('BEGIN'))  # Explicit SQLite read snapshot for rows and counts.
++        try:
++            active = and_(Lecture.deleted_at.is_(None), Lecture.archived_at.is_(None))
++            archived = and_(Lecture.deleted_at.is_(None), Lecture.archived_at.isnot(None))
++            trash = Lecture.deleted_at.isnot(None)
++            counts = db.query(func.sum(case((active,1),else_=0)),
++                              func.sum(case((archived,1),else_=0)),
++                              func.sum(case((trash,1),else_=0))).one()
++            key = {'active':func.coalesce(Lecture.created_at,_EPOCH),
++                   'archived':Lecture.archived_at,'trash':Lecture.deleted_at}[view]
++            query = db.query(Lecture).filter({'active':active,'archived':archived,'trash':trash}[view])
++            if boundary:
++                timestamp, lecture_id = boundary
++                query = query.filter(or_(key < timestamp, and_(key == timestamp, Lecture.id < lecture_id)))
++            rows = query.order_by(key.desc(),Lecture.id.desc()).limit(limit+1).all()
++            page = rows[:limit]
++            generating, grading = _busy_ids(db, [lecture.id for lecture in page])
++            last = page[-1] if page else None
++            timestamp = getattr(last, {'active':'created_at','archived':'archived_at','trash':'deleted_at'}[view]) if last else None
++            return {'items':[_item(row,generating,grading) for row in page],
++                    'next_cursor':_cursor(view,timestamp,last.id) if len(rows)>limit else None,
++                    'counts':dict(zip(('active','archived','trash'),[int(value or 0) for value in counts]))}
++        finally:
++            db.rollback()
++
++    @staticmethod
++    def change(db, lecture_id, action, expected_revision):
++        with lecture_write_transaction(db):
++            lecture = db.query(Lecture).populate_existing().filter_by(id=lecture_id).first()
++            if not lecture:
++                raise _error('LECTURE_NOT_FOUND', '课程不存在', 404)
++            if lecture.lifecycle_revision != expected_revision:
++                raise _error('LECTURE_REVISION_CONFLICT','该课程已在其他页面更新，请刷新后重试')
++            generating, grading = _busy_ids(db,[lecture_id])
++            current = _item(lecture,generating,grading)
++            if current['blocked_reason']:
++                raise _error('LECTURE_BUSY',current['blocked_reason'])
++            state = current['lifecycle']
++            if state == 'trashed' and action in ('archive','unarchive'):
++                raise _error('LECTURE_ACTION_INVALID','回收站课程须先恢复后再归档')
++            changes = {}
++            now = datetime.now(UTC).replace(tzinfo=None)
++            if action == 'archive' and state == 'active': changes['archived_at'] = now
++            elif action == 'unarchive' and state == 'archived': changes['archived_at'] = None
++            elif action == 'trash' and state != 'trashed': changes['deleted_at'] = now
++            elif action == 'restore' and state == 'trashed': changes['deleted_at'] = None
++            if changes:
++                changes['lifecycle_revision'] = expected_revision+1
++                affected = db.query(Lecture).filter_by(id=lecture_id,lifecycle_revision=expected_revision).update(changes,synchronize_session=False)
++                if affected != 1:
++                    raise _error('LECTURE_REVISION_CONFLICT','该课程已在其他页面更新，请刷新后重试')
++                lecture = db.query(Lecture).populate_existing().filter_by(id=lecture_id).one()
++            result = {'success':True,'lecture':_item(lecture,generating,grading)}
++        return result
+diff --git a/backend/services/lecture_service.py b/backend/services/lecture_service.py
+--- a/backend/services/lecture_service.py
++++ b/backend/services/lecture_service.py
+@@ -17,6 +17,7 @@
+ from backend.services.markdown_service import MarkdownService
+ from backend.services.content_service import pdf_url, read_markdown
+ from backend.services.profile_service import ProfileService
++from backend.services.lecture_access import get_accessible_lecture, lecture_write_transaction
+ from backend.workflows.models import STEP_LABELS, LectureState
+ from backend.teaching_templates.registry import resolve_request, course_prompt
+ from backend.teaching_templates.models import TeachingSpec
+@@ -163,6 +164,10 @@
+                 return
+             lecture_id = job.lecture_id
+             lecture = db.get(Lecture, lecture_id) if lecture_id else None
++            if lecture and lecture.deleted_at is not None:
++                ProgressStore.push(task_id, {"type":"error", "message":"课程已移入回收站或不可用"})
++                terminal_recorded = True
++                return
+             if job.status == "completed" and lecture and lecture.status == "completed":
+                 # A crash between the business commit and SSE commit must preserve section IDs.
+                 ProgressStore.push(task_id, cls._result(lecture, read_markdown(lecture), payload["pdf_name"]))
+@@ -185,6 +190,7 @@
+             job.status, job.error = "running", None
+             lecture.status, lecture.error = "generating", None
+             db.commit()
++            db.rollback()
+             count = len(state.completed) if state else 0
+             credential = journal.credential(task_id) if count < len(STEP_LABELS) else ""
+             ModelManager.configure(credential, payload["model"], payload["local"])
+@@ -205,23 +211,26 @@
+             markdown = str(result).strip()
+             if not markdown:
+                 raise ValueError("Empty lecture")
+-            md_path = settings.MARKDOWN_DIR / f"{lecture_id}.md"
+-            MarkdownService.save_markdown(md_path, markdown)
+-            lecture.markdown_path = str(md_path)
+             if hasattr(workflow, "state") and workflow.state.teaching_spec:
+                 spec = workflow.state.teaching_spec
+                 if spec.adaptive and not spec.resolved:
+                     raise ValueError("Unresolved teaching course")
+-                lecture.prompt = course_prompt(spec)
++            with lecture_write_transaction(db):
++                lecture = get_accessible_lecture(db, lecture_id)
++                job = db.query(GenerationTask).populate_existing().filter_by(id=task_id).one()
++                md_path = settings.MARKDOWN_DIR / f"{lecture_id}.md"
++                MarkdownService.save_markdown(md_path, markdown)
++                lecture.markdown_path = str(md_path)
++                if hasattr(workflow, "state") and workflow.state.teaching_spec:
++                    lecture.prompt = course_prompt(spec)
+                 if spec.title:
+                     lecture.title = spec.title
+-            if not spec.title:
+-                topic = workflow.state.request.topic if hasattr(workflow, "state") and workflow.state.request else ""
+-                if topic.strip():
+-                    lecture.title = topic.strip()[:120]
+-            MarkdownService.save_sections(db, lecture_id, markdown)
+-            lecture.status, job.status = "completed", "completed"
+-            db.commit()
++                else:
++                    topic = workflow.state.request.topic if hasattr(workflow, "state") and workflow.state.request else ""
++                    if topic.strip():
++                        lecture.title = topic.strip()[:120]
++                MarkdownService.save_sections(db, lecture_id, markdown)
++                lecture.status, job.status = "completed", "completed"
+             completed = True
+             ProgressStore.push(task_id, cls._result(lecture, markdown, payload["pdf_name"]))
+             terminal_recorded = True
+@@ -232,12 +241,16 @@
+                 md_path.unlink(missing_ok=True)
+             message = exc.detail if isinstance(exc, HTTPException) else "课程生成失败，请检查模型配置并重试"
+             job = db.get(GenerationTask, task_id)
++            lecture = db.get(Lecture, lecture_id) if lecture_id else None
++            if lecture and lecture.deleted_at is not None:
++                ProgressStore.push(task_id, {"type":"error", "message":"课程已移入回收站或不可用"})
++                terminal_recorded = True
++                return
+             # Do not turn a committed course into a failure if event publication failed.
+             if job and job.status == "completed":
+                 return
+             if job:
+                 job.status, job.error = "failed", message
+-            lecture = db.get(Lecture, lecture_id) if lecture_id else None
+             if lecture:
+                 lecture.status, lecture.error = "failed", message
+             elif journal:
+@@ -266,7 +279,9 @@
+             for job in tasks:
+                 saved = journal.get(job.id)
+                 lecture = db.get(Lecture, job.lecture_id) if job.lecture_id else None
+-                if saved and not saved["done"]:
++                if lecture and lecture.deleted_at is not None:
++                    job.status, job.error = 'failed', '课程已移入回收站或不可用'
++                elif saved and not saved["done"]:
+                     # Validation and credential loading happen inside the isolated worker.
+                     resumable.append(job.id)
+                 else:
+@@ -275,18 +290,24 @@
+                         lecture.status, lecture.error = "failed", job.error
+             # Legacy orphan courses have no task/checkpoint to recover.
+             active_lectures = {job.lecture_id for job in tasks if job.id in resumable}
+-            for lecture in db.query(Lecture).filter_by(status="generating"):
++            for lecture in db.query(Lecture).filter(Lecture.status == "generating", Lecture.deleted_at.is_(None)):
+                 if lecture.id not in active_lectures:
+                     lecture.status, lecture.error = "failed", "服务重启，任务已中断"
+-            db.query(Practice).filter_by(status="grading").update({"status": "generated"})
++            db.query(Practice).filter(Practice.status == "grading", Practice.lecture_id.in_(
++                db.query(Lecture.id).filter(Lecture.deleted_at.is_(None)))).update({"status": "generated"}, synchronize_session=False)
+             db.commit()
+             # Reconcile a completed DB transaction whose terminal event was interrupted.
+             for task_id in journal.unfinished_ids():
+                 if task_id in resumable:
+                     continue
+                 job = db.get(GenerationTask, task_id)
++                lecture = db.get(Lecture, job.lecture_id) if job and job.lecture_id else None
+                 if job is None:
+                     journal.delete(task_id)
++                elif lecture and lecture.deleted_at is not None:
++                    ProgressStore.create(task_id, journal=journal)
++                    ProgressStore.push(task_id, {"type":"error", "message":"课程已移入回收站或不可用"})
++                    ProgressStore.push_done(task_id)
+                 elif job.status in ("completed", "failed"):
+                     resumable.append(task_id)
+         for task_id in resumable:
+diff --git a/backend/services/practice_service.py b/backend/services/practice_service.py
+--- a/backend/services/practice_service.py
++++ b/backend/services/practice_service.py
+@@ -7,78 +7,90 @@
+ from backend.models.ai_models import GeneratedPractice, Evaluation
+ from backend.services.content_service import read_markdown
+ from backend.teaching_templates.registry import course_spec
++from backend.services.lecture_access import get_accessible_lecture, lecture_write_transaction
+ 
+ 
+ class PracticeService:
+     @staticmethod
+     def generate(db, lecture_id):
+-        lecture = db.get(Lecture, lecture_id)
+-        if not lecture:
+-            raise HTTPException(404, "课程不存在")
++        lecture = get_accessible_lecture(db, lecture_id)
+         markdown = read_markdown(lecture)
+         ModelManager.configure_saved(db)
++        spec = course_spec(lecture.prompt).model_dump()
++        db.rollback()
+         output = parse_output(AgentManager.practice().kickoff(
+-            inputs={"lecture_markdown": markdown, "teaching_spec": course_spec(lecture.prompt).model_dump()}), GeneratedPractice)
+-        practice = Practice(lecture_id=lecture_id)
+-        db.add(practice)
+-        db.flush()
+-        questions = []
+-        for item in output.questions:
+-            question = PracticeQuestion(practice_id=practice.id, **item.model_dump())
+-            db.add(question)
+-            questions.append(question)
+-        db.commit()
+-        return {"success": True, "practice_id": practice.id,
+-                "questions": [{"id": q.id, "difficulty": q.difficulty,
+-                               "knowledge_point": q.knowledge_point, "question": q.question}
+-                              for q in questions]}
++            inputs={"lecture_markdown": markdown, "teaching_spec": spec}), GeneratedPractice)
++        with lecture_write_transaction(db):
++            get_accessible_lecture(db, lecture_id)
++            practice = Practice(lecture_id=lecture_id)
++            db.add(practice)
++            db.flush()
++            questions = []
++            for item in output.questions:
++                question = PracticeQuestion(practice_id=practice.id, **item.model_dump())
++                db.add(question)
++                questions.append(question)
++            db.flush()
++            result = {"success": True, "practice_id": practice.id,
++                      "questions": [{"id": q.id, "difficulty": q.difficulty,
++                                     "knowledge_point": q.knowledge_point, "question": q.question}
++                                    for q in questions]}
++        return result
+ 
+     @staticmethod
+     def submit_answers(db, req):
+-        practice = db.get(Practice, req.practice_id)
+-        if not practice:
+-            raise HTTPException(404, "练习不存在")
+-        questions = db.query(PracticeQuestion).filter_by(practice_id=practice.id).order_by(PracticeQuestion.id).all()
+-        ids = [a.question_id for a in req.answers]
+-        if len(ids) != len(set(ids)) or set(ids) != {q.id for q in questions}:
+-            raise HTTPException(422, "请提交本次练习全部题目，不能重复或包含其他练习的题目")
+-        if practice.status == "submitted":
+-            return PracticeService.result(practice, questions)
+-        if practice.status == "grading":
+-            raise HTTPException(409, "本次练习正在评分")
+-        # Conditional claim prevents duplicate graders across simultaneous requests.
+-        claimed = db.query(Practice).filter_by(id=practice.id, status="generated").update({"status": "grading"})
+-        db.commit()
+-        if not claimed:
+-            raise HTTPException(409, "本次练习正在评分或已提交")
+-        try:
++        with lecture_write_transaction(db):
++            practice = db.query(Practice).populate_existing().filter_by(id=req.practice_id).first()
++            if not practice:
++                raise HTTPException(404, "练习不存在")
++            lecture = get_accessible_lecture(db, practice.lecture_id)
++            lecture_id = lecture.id
++            questions = db.query(PracticeQuestion).filter_by(practice_id=practice.id).order_by(PracticeQuestion.id).all()
++            ids = [a.question_id for a in req.answers]
++            if len(ids) != len(set(ids)) or set(ids) != {q.id for q in questions}:
++                raise HTTPException(422, "请提交本次练习全部题目，不能重复或包含其他练习的题目")
++            if practice.status == "submitted":
++                return PracticeService.result(practice, questions)
++            if practice.status == "grading":
++                raise HTTPException(409, "本次练习正在评分")
++            claimed = db.query(Practice).filter_by(id=practice.id, status="generated").update({"status": "grading"}, synchronize_session=False)
++            if not claimed:
++                raise HTTPException(409, "本次练习正在评分或已提交")
+             answers = {a.question_id: a.answer for a in req.answers}
+             evidence = [{"question_id": q.id, "question": q.question,
+-                         "reference_answer": q.reference_answer, "answer": answers[q.id]}
+-                        for q in questions]
++                         "reference_answer": q.reference_answer, "answer": answers[q.id]} for q in questions]
++            spec = course_spec(lecture.prompt).model_dump()
+             ModelManager.configure_saved(db)
+-            lecture = db.get(Lecture, practice.lecture_id)
++        try:
+             output = parse_output(AgentManager.evaluate().kickoff(inputs={
+                 "student_answers": json.dumps(evidence, ensure_ascii=False),
+-                "teaching_spec": course_spec(lecture.prompt).model_dump()}), Evaluation)
++                "teaching_spec": spec}), Evaluation)
+             grades = {g.question_id: g for g in output.questions}
+             if len(grades) != len(output.questions) or set(grades) != set(ids):
+                 raise HTTPException(502, "AI 评分题目与本次练习不一致")
+-            for q in questions:
+-                q.student_answer = answers[q.id]
+-                q.score = grades[q.id].score if answers[q.id].strip() else 0
+-                q.explanation = grades[q.id].explanation
+-            practice.total_score = round(sum(q.score for q in questions) / len(questions), 2)
+-            practice.passed = practice.total_score >= 80
+-            practice.explanation = output.explanation
+-            practice.status = "submitted"
+-            db.commit()
++            with lecture_write_transaction(db):
++                get_accessible_lecture(db, lecture_id)
++                practice = db.query(Practice).populate_existing().filter_by(id=req.practice_id).one()
++                if practice.status != 'grading':
++                    raise HTTPException(409, '本次评分状态已变化，请重新加载')
++                questions = db.query(PracticeQuestion).populate_existing().filter_by(practice_id=practice.id).order_by(PracticeQuestion.id).all()
++                for q in questions:
++                    q.student_answer = answers[q.id]
++                    q.score = grades[q.id].score if answers[q.id].strip() else 0
++                    q.explanation = grades[q.id].explanation
++                practice.total_score = round(sum(q.score for q in questions) / len(questions), 2)
++                practice.passed = practice.total_score >= 80
++                practice.explanation = output.explanation
++                practice.status = "submitted"
++                result = PracticeService.result(practice, questions)
+         except Exception:
+             db.rollback()
+-            db.query(Practice).filter_by(id=req.practice_id).update({"status": "generated"})
+-            db.commit()
++            with lecture_write_transaction(db):
++                db.query(Practice).filter(Practice.id == req.practice_id, Practice.status == 'grading',
++                    Practice.lecture_id.in_(db.query(Lecture.id).filter(Lecture.deleted_at.is_(None)))).update(
++                        {"status": "generated"}, synchronize_session=False)
+             raise
+-        return PracticeService.result(practice, questions)
++        return result
+ 
+     @staticmethod
+     def result(practice, questions):
+diff --git a/backend/services/profile_service.py b/backend/services/profile_service.py
+--- a/backend/services/profile_service.py
++++ b/backend/services/profile_service.py
+@@ -8,6 +8,8 @@
+ from backend.database.db import SessionLocal
+ from backend.database.models import StudentProfile, Profile, Lecture, ChatHistory, Practice, PracticeQuestion
+ from backend.models.ai_models import LearningProfile
++from backend.services.lecture_access import get_accessible_lecture, lecture_write_transaction
++from fastapi import HTTPException
+ 
+ _executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="profile-update")
+ _lock = threading.Lock()
+@@ -31,8 +33,10 @@
+     @staticmethod
+     def update(db, lecture_id):
+         with _lock:
+-            lecture = db.get(Lecture, lecture_id)
+-            if not lecture:
++            try:
++                lecture = get_accessible_lecture(db, lecture_id)
++            except HTTPException:
++                db.rollback()
+                 return
+             chats = db.query(ChatHistory).filter_by(lecture_id=lecture_id).all()
+             practices = db.query(Practice).filter_by(lecture_id=lecture_id, status="submitted").all()
+@@ -47,15 +51,21 @@
+                                       "score": q.score, "knowledge_point": q.knowledge_point,
+                                       "explanation": q.explanation} for q in questions]}
+             ModelManager.configure_saved(db)
++            db.rollback()
+             data = parse_output(AgentManager.profile().kickoff(inputs={
+                 "evidence": json.dumps(evidence, ensure_ascii=False)}), LearningProfile)
+-            if profile is None:
+-                profile = StudentProfile()
+-                db.add(profile)
+-            for field, value in data.model_dump().items():
+-                setattr(profile, field, json.dumps(value, ensure_ascii=False)
+-                        if isinstance(value, list) else value)
+-            db.commit()
++            with lecture_write_transaction(db):
++                try:
++                    get_accessible_lecture(db, lecture_id)
++                except HTTPException:
++                    return  # A deleted course cannot contribute late profile evidence.
++                profile = db.query(StudentProfile).populate_existing().first()
++                if profile is None:
++                    profile = StudentProfile()
++                    db.add(profile)
++                for field, value in data.model_dump().items():
++                    setattr(profile, field, json.dumps(value, ensure_ascii=False)
++                            if isinstance(value, list) else value)
+ 
+     @staticmethod
+     def schedule(lecture_id):
+diff --git a/frontend/src/App.tsx b/frontend/src/App.tsx
+--- a/frontend/src/App.tsx
++++ b/frontend/src/App.tsx
+@@ -2,12 +2,14 @@
+ import { BrowserRouter, Navigate, Routes, Route } from "react-router-dom";
+ import Home from "./pages/Home";
+ import LectureService from "./services/lectureService";
++import LibraryService from "./services/lectureLibraryService";
+ const LecturePage = lazy(() => import("./pages/LecturePage"));
+ const PracticePage = lazy(() => import("./pages/PracticePage"));
+ const ProfilePage = lazy(() => import("./pages/ProfilePage"));
+ export default function App() {
+   useEffect(() => {
+     void LectureService.restoreTasks();
++    return LibraryService.startSync();
+   }, []);
+   return (
+     <BrowserRouter>
+diff --git a/frontend/src/api/lectureLibrary.ts b/frontend/src/api/lectureLibrary.ts
+new file mode 100644
+--- /dev/null
++++ b/frontend/src/api/lectureLibrary.ts
+@@ -0,0 +1,30 @@
++import api, { errorMessage } from "./axios";
++export type LibraryView = "active" | "archived" | "trash";
++export type LifecycleAction = "archive" | "unarchive" | "trash" | "restore";
++export interface LectureLibraryItem {
++  id: number;
++  title: string;
++  status: string;
++  lifecycle: "active" | "archived" | "trashed";
++  created_at: string;
++  archived_at: string | null;
++  deleted_at: string | null;
++  lifecycle_revision: number;
++  allowed_actions: LifecycleAction[];
++  blocked_reason: string | null;
++}
++export interface LectureLibraryResponse {
++  items: LectureLibraryItem[];
++  next_cursor: string | null;
++  counts: Record<LibraryView, number>;
++}
++export async function fetchLectureLibrary(view: LibraryView, cursor?: string): Promise<LectureLibraryResponse> {
++  return (await api.get("/lecture-library", { params: { view, limit: 30, cursor } })).data;
++}
++export async function changeLectureLifecycle(id: number, action: LifecycleAction, expected_revision: number): Promise<{ success: true; lecture: LectureLibraryItem }> {
++  return (await api.patch(`/lecture/${id}/lifecycle`, { action, expected_revision })).data;
++}
++export function libraryError(error: unknown): string {
++  const detail = (error as { response?: { data?: { detail?: { message?: unknown } } } })?.response?.data?.detail;
++  return typeof detail?.message === "string" ? detail.message : errorMessage(error);
++}
+diff --git a/frontend/src/components/lecture/DeleteLectureDialog.tsx b/frontend/src/components/lecture/DeleteLectureDialog.tsx
+new file mode 100644
+--- /dev/null
++++ b/frontend/src/components/lecture/DeleteLectureDialog.tsx
+@@ -0,0 +1,27 @@
++import { useEffect, useRef } from "react";
++import { createPortal } from "react-dom";
++import type { LectureLibraryItem } from "../../api/lectureLibrary";
++export default function DeleteLectureDialog({ lecture, close, confirm }: { lecture: LectureLibraryItem; close: () => void; confirm: () => void }) {
++  const dialog = useRef<HTMLDivElement>(null);
++  useEffect(() => { dialog.current?.querySelector<HTMLButtonElement>("button")?.focus(); }, []);
++  return createPortal(
++    <div className="lectureDialogBackdrop" onPointerDown={event => { if (event.target === event.currentTarget) close(); }}>
++      <div ref={dialog} role="dialog" aria-modal="true" aria-labelledby="deleteLectureTitle" aria-describedby="deleteLectureDescription" className="lectureDeleteDialog"
++        onKeyDown={event => {
++          if (event.key === "Escape") { event.preventDefault(); close(); }
++          if (event.key === "Tab") {
++            const buttons = Array.from(dialog.current!.querySelectorAll<HTMLButtonElement>("button"));
++            const index = buttons.indexOf(document.activeElement as HTMLButtonElement);
++            event.preventDefault(); buttons[(index + (event.shiftKey ? -1 : 1) + buttons.length) % buttons.length].focus();
++          }
++        }}>
++        <h2 id="deleteLectureTitle">删除课程会话</h2>
++        <p className="lectureDeleteTitle">{lecture.title}</p>
++        <p id="deleteLectureDescription">课程会移入回收站，可随时恢复。讲义、问答、练习及教材文件仍保留，本操作不会释放磁盘空间。既有全局学习画像不会自动回退。</p>
++        <div className="lectureDialogActions">
++          <button type="button" className="navButton" onClick={close}>取消</button>
++          <button type="button" className="lectureDangerButton" onClick={confirm}>移入回收站</button>
++        </div>
++      </div>
++    </div>, document.body);
++}
+diff --git a/frontend/src/components/lecture/LectureProgress.tsx b/frontend/src/components/lecture/LectureProgress.tsx
+--- a/frontend/src/components/lecture/LectureProgress.tsx
++++ b/frontend/src/components/lecture/LectureProgress.tsx
+@@ -8,14 +8,16 @@
+   const currentTaskId = useTaskStore((state) => state.currentTaskId);
+   const task = useTaskStore((state) => currentTaskId ? state.tasksById[currentTaskId] : undefined);
+   const progress = task || { steps: [], completedCount: 0, error: null, status: "failed", connectionState: "connecting" };
+-  const error = progress.error || submissionError || (task ? null : detailError);
++  const error = progress.error || submissionError;
+   const loading = submitting || task?.status === "queued" || task?.status === "running";
+-  if (!error && !loading && task?.status !== "completed") return null;
++  if (!error && !loading && task?.status !== "completed") return detailError ? <p className="notice error" role="alert">{detailError}</p> : null;
+   const current =
+     progress.steps[progress.completedCount] ||
+     (task?.status === "completed" ? "课程已生成" : progress.steps.length ? "正在保存课程…" : "正在准备课程…");
+   return (
+-    <section className="lectureProgress">
++    <>
++      {detailError && <p className="notice error" role="alert">{detailError}</p>}
++      <section className="lectureProgress">
+       {error ? (
+         <p className="notice error" role="alert">
+           {error}
+@@ -60,6 +62,6 @@
+           )}
+         </>
+       )}
+-    </section>
++    </section></>
+   );
+ }
+diff --git a/frontend/src/components/sidebar/LectureItem.tsx b/frontend/src/components/sidebar/LectureItem.tsx
+--- a/frontend/src/components/sidebar/LectureItem.tsx
++++ b/frontend/src/components/sidebar/LectureItem.tsx
+@@ -1,50 +1,87 @@
+-import { BookOpen } from "lucide-react";
++import { useEffect, useRef, useState } from "react";
++import { createPortal } from "react-dom";
++import { BookOpen, MoreHorizontal } from "lucide-react";
+ import { useHistoryStore } from "../../store/historyStore";
+-import type { LectureHistory } from "../../store/historyStore";
+ import { useLectureStore } from "../../store/lectureStore";
++import { useLectureLibraryStore } from "../../store/lectureLibraryStore";
++import type { LectureLibraryItem, LifecycleAction } from "../../api/lectureLibrary";
+ import LectureService from "../../services/lectureService";
++import LibraryService from "../../services/lectureLibraryService";
++import DeleteLectureDialog from "../lecture/DeleteLectureDialog";
+ function formatDate(value: string) {
+-  const iso = value.replace(" ", "T");
+-  const date = new Date(/(?:Z|[+-]\d{2}:?\d{2})$/i.test(iso) ? iso : `${iso}Z`);
+-  return Number.isNaN(date.valueOf())
+-    ? value
+-    : date.toLocaleString("zh-CN", {
+-        month: "short",
+-        day: "numeric",
+-        hour: "2-digit",
+-        minute: "2-digit",
+-      });
++  const date = new Date(value);
++  return Number.isNaN(date.valueOf()) ? value : date.toLocaleString("zh-CN", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+ }
+-export default function LectureItem({
+-  lecture,
+-  collapsed,
+-}: {
+-  lecture: LectureHistory;
+-  collapsed: boolean;
+-}) {
+-  const selected = useHistoryStore((state) => state.currentLectureId);
++const labels: Record<LifecycleAction, string> = { archive: "归档", unarchive: "取消归档", trash: "删除", restore: "恢复" };
++export default function LectureItem({ lecture, collapsed }: { lecture: LectureLibraryItem; collapsed: boolean }) {
++  const selected = useHistoryStore(state => state.currentLectureId);
++  const pending = useLectureLibraryStore(state => state.pending[lecture.id]);
++  const error = useLectureLibraryStore(state => state.errors[lecture.id]);
++  const [menu, setMenu] = useState<{ top: number; left: number } | null>(null);
++  const [dialog, setDialog] = useState(false);
++  const trigger = useRef<HTMLButtonElement>(null);
++  const popup = useRef<HTMLDivElement>(null);
++  const actions: LifecycleAction[] = lecture.lifecycle === "trashed" ? ["restore"] : [lecture.lifecycle === "archived" ? "unarchive" : "archive", "trash"];
++  const focusTrigger = () => {
++    if (trigger.current?.isConnected) trigger.current.focus();
++    else document.querySelector<HTMLButtonElement>('[aria-label="课程分类"] button[aria-pressed="true"]')?.focus();
++  };
++  function closeMenu() { setMenu(null); focusTrigger(); }
++  useEffect(() => {
++    if (!menu) return;
++    const first = popup.current?.querySelector<HTMLButtonElement>('button:not(:disabled)');
++    (first || popup.current)?.focus();
++    const outside = (event: PointerEvent) => {
++      if (!popup.current?.contains(event.target as Node) && !trigger.current?.contains(event.target as Node)) { setMenu(null); trigger.current?.focus(); }
++    };
++    const reposition = () => { setMenu(null); trigger.current?.focus(); };
++    document.addEventListener("pointerdown", outside);
++    window.addEventListener("resize", reposition);
++    window.addEventListener("scroll", reposition, true);
++    return () => { document.removeEventListener("pointerdown", outside); window.removeEventListener("resize", reposition); window.removeEventListener("scroll", reposition, true); };
++  }, [menu]);
++  function perform(action: LifecycleAction) {
++    closeMenu();
++    if (action === "trash") setDialog(true);
++    else void LibraryService.mutate(useLectureLibraryStore.getState().entities[lecture.id] || lecture, action);
++  }
+   function select() {
+-    if (selected === lecture.id && useLectureStore.getState().id !== lecture.id)
+-      void LectureService.load(lecture.id);
++    if (selected === lecture.id && useLectureStore.getState().id !== lecture.id) void LectureService.load(lecture.id);
+     else useHistoryStore.getState().selectLecture(lecture.id);
+   }
+   return (
+-    <button
+-      className={`sidebarItem lectureHistoryItem${selected === lecture.id ? " activeSidebarItem" : ""}`}
+-      aria-pressed={selected === lecture.id}
+-      title={lecture.title}
+-      onClick={select}
+-    >
+-      {collapsed ? (
+-        <BookOpen size={18} />
+-      ) : (
+-        <>
+-          <span className="sidebarItemTitle">{lecture.title}</span>
+-          <time className="sidebarItemTime" dateTime={lecture.createdAt}>
+-            {formatDate(lecture.createdAt)}
+-          </time>
+-        </>
+-      )}
+-    </button>
++    <div className={`lectureLibraryRow${selected === lecture.id ? " activeLibraryRow" : ""}`}>
++      {lecture.lifecycle === "trashed" ? <div className="lectureTrashItem" title={lecture.title}>
++        {collapsed ? <BookOpen size={17} /> : <><span className="sidebarItemTitle">{lecture.title}</span><span className="sidebarItemTime">原分类：{lecture.archived_at ? "已归档" : "学习记录"} · {formatDate(lecture.deleted_at!)}</span></>}
++      </div> : <button type="button" className="sidebarItem lectureHistoryItem lectureSelect" aria-pressed={selected === lecture.id} title={lecture.title} onClick={select}>
++        {collapsed ? <BookOpen size={18} /> : <><span className="sidebarItemTitle">{lecture.title}</span><time className="sidebarItemTime" dateTime={lecture.created_at}>{formatDate(lecture.created_at)}</time></>}
++      </button>}
++      <button ref={trigger} type="button" className="iconButton lectureMore" aria-label={`更多操作 ${lecture.title}`} aria-haspopup="menu" aria-expanded={Boolean(menu)} disabled={pending}
++        title={lecture.blocked_reason || "更多操作"} onClick={() => {
++          if (menu) { closeMenu(); return; }
++          const rect = trigger.current!.getBoundingClientRect();
++          setMenu({ top: Math.max(8, Math.min(rect.bottom + 4, window.innerHeight - 155)), left: Math.max(8, Math.min(rect.right - 176, window.innerWidth - 184)) });
++        }}><MoreHorizontal size={18} /></button>
++      {!collapsed && pending && <span className="libraryRowStatus" role="status">正在更新…</span>}
++      {!collapsed && lecture.blocked_reason && <span className="libraryRowStatus">{lecture.blocked_reason}</span>}
++      {error && <div className="libraryRowError" role="alert">{error.message}<button className="textButton" disabled={pending} onClick={() => perform(error.action)}>重试</button></div>}
++      {menu && createPortal(<div ref={popup} className="lectureActionMenu" role="menu" tabIndex={-1} aria-label={`${lecture.title} 操作`} style={menu}
++        onKeyDown={event => {
++          if (event.key === "Escape" || event.key === "Tab") { if (event.key === "Escape") event.preventDefault(); closeMenu(); }
++          if (["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) {
++            event.preventDefault(); const buttons = Array.from(popup.current!.querySelectorAll<HTMLButtonElement>('button:not(:disabled)'));
++            if (!buttons.length) return;
++            const index = buttons.indexOf(document.activeElement as HTMLButtonElement);
++            const next = event.key === "Home" ? 0 : event.key === "End" ? buttons.length - 1 : (index + (event.key === "ArrowDown" ? 1 : -1) + buttons.length) % buttons.length;
++            buttons[next].focus();
++          }
++        }}>
++        {actions.map(action => <button key={action} type="button" role="menuitem" className={action === "trash" ? "dangerAction" : ""} disabled={!lecture.allowed_actions.includes(action)} onClick={() => perform(action)}>{labels[action]}</button>)}
++        {lecture.blocked_reason && <p>{lecture.blocked_reason}</p>}
++      </div>, document.body)}
++      {dialog && <DeleteLectureDialog lecture={lecture} close={() => { setDialog(false); focusTrigger(); }} confirm={() => {
++        setDialog(false); focusTrigger(); void LibraryService.mutate(useLectureLibraryStore.getState().entities[lecture.id] || lecture, "trash");
++      }} />}
++    </div>
+   );
+ }
+diff --git a/frontend/src/components/sidebar/Sidebar.tsx b/frontend/src/components/sidebar/Sidebar.tsx
+--- a/frontend/src/components/sidebar/Sidebar.tsx
++++ b/frontend/src/components/sidebar/Sidebar.tsx
+@@ -1,6 +1,5 @@
+-import { useCallback, useEffect, useRef, useState } from "react";
++import { useEffect, useState } from "react";
+ import {
+-  BookOpen,
+   FileText,
+   PanelLeftClose,
+   PanelLeftOpen,
+@@ -11,40 +10,19 @@
+ import { useHistoryStore } from "../../store/historyStore";
+ import { useLectureStore } from "../../store/lectureStore";
+ import { usePDFStore } from "../../store/pdfStore";
+-import { fetchLectureHistory, fetchPDFHistory } from "../../api/history";
++import { useLectureLibraryStore } from "../../store/lectureLibraryStore";
++import LibraryService from "../../services/lectureLibraryService";
++import type { LibraryView } from "../../api/lectureLibrary";
+ import LectureService from "../../services/lectureService";
+ export default function Sidebar() {
+   const [collapsed, setCollapsed] = useState(false);
+-  const [loading, setLoading] = useState(true);
+-  const [error, setError] = useState("");
+-  const lectures = useHistoryStore((state) => state.lectures);
+-  const pdfs = useHistoryStore((state) => state.pdfs);
+-  const active = useRef(false);
+-  const version = useRef(0);
+-  const load = useCallback(() => {
+-    const request = ++version.current;
+-    return Promise.allSettled([fetchLectureHistory(), fetchPDFHistory()]).then(
+-      (results) => {
+-        if (!active.current || request !== version.current) return;
+-        if (results[0].status === "fulfilled")
+-          useHistoryStore.getState().setLectures(results[0].value);
+-        if (results[1].status === "fulfilled")
+-          useHistoryStore.getState().setPDFs(results[1].value);
+-        if (results.some((result) => result.status === "rejected"))
+-          setError("部分历史加载失败，请重试。");
+-        setLoading(false);
+-      },
+-    );
+-  }, []);
+-  useEffect(() => {
+-    const counter = version;
+-    active.current = true;
+-    void load();
+-    return () => {
+-      active.current = false;
+-      counter.current++;
+-    };
+-  }, [load]);
++  const view = useLectureLibraryStore(state => state.view);
++  const page = useLectureLibraryStore(state => state.pages[state.view]);
++  const counts = useLectureLibraryStore(state => state.counts);
++  const notice = useLectureLibraryStore(state => state.notice);
++  const pdfs = useHistoryStore(state => state.pdfs);
++  useEffect(() => { void LibraryService.refresh(view); }, [view]);
++  useEffect(() => { void LibraryService.refreshPDFs(); }, []);
+   function selectPDF(id: number) {
+     if (useHistoryStore.getState().currentLectureId === id) {
+       if (
+@@ -82,21 +60,20 @@
+           )}
+         </button>
+       </header>
+-      {!collapsed && loading && (
++      {!collapsed && page.loading && (
+         <p className="sidebarEmpty" role="status">
+           正在读取历史…
+         </p>
+       )}
+-      {!collapsed && error && (
++      {!collapsed && page.error && (
+         <p className="notice error" role="alert">
+-          {error}
++          {page.error}
+           <button
+             className="textButton"
+-            disabled={loading}
++            disabled={page.loading}
+             onClick={() => {
+-              setLoading(true);
+-              setError("");
+-              void load();
++              void LibraryService.refresh(view);
++              void LibraryService.refreshPDFs();
+             }}
+           >
+             <RefreshCw size={13} />
+@@ -106,22 +83,18 @@
+       )}
+       <div className="sidebarBody">
+         <section className="sidebarSection">
+-          {!collapsed && (
+-            <h2 className="sidebarSectionHeading">
+-              <BookOpen size={15} />
+-              学习记录<span>{lectures.length}</span>
+-            </h2>
+-          )}
+-          {!collapsed && !loading && !lectures.length && (
+-            <p className="sidebarEmpty">你的课程会保存在这里</p>
+-          )}
+-          {lectures.map((lecture) => (
+-            <LectureItem
+-              key={lecture.id}
+-              lecture={lecture}
+-              collapsed={collapsed}
+-            />
+-          ))}
++          <div className="libraryViews" aria-label="课程分类">
++            {(["active", "archived", "trash"] as LibraryView[]).map(category => (
++              <button key={category} type="button" aria-label={{ active: "学习记录", archived: "已归档", trash: "回收站" }[category]} aria-pressed={view === category} title={{ active: "学习记录", archived: "已归档", trash: "回收站" }[category]} onClick={() => useLectureLibraryStore.getState().setView(category)}>
++                {collapsed ? { active: "学", archived: "档", trash: "收" }[category] : <>{ { active: "学习记录", archived: "已归档", trash: "回收站" }[category]} <span>{counts[category]}</span></>}
++              </button>
++            ))}
++          </div>
++          {!collapsed && view === "trash" && <p className="libraryTrashNote">课程可恢复，文件仍保留；本操作不会释放磁盘空间。</p>}
++          {!collapsed && notice && <p className="libraryNotice" role="status">{notice}</p>}
++          {!collapsed && !page.loading && !page.items.length && <p className="sidebarEmpty">{{ active: "你的课程会保存在这里", archived: "暂无已归档课程", trash: "回收站为空" }[view]}</p>}
++          {page.items.map(lecture => <LectureItem key={lecture.id} lecture={lecture} collapsed={collapsed} />)}
++          {page.cursor && <button className="textButton libraryLoadMore" disabled={page.loading} onClick={() => void LibraryService.loadMore(view)} aria-label="加载更多课程">{collapsed ? "更多" : "加载更多"}</button>}
+         </section>
+         <section className="sidebarSection">
+           {!collapsed && (
+@@ -130,7 +103,7 @@
+               我的教材<span>{pdfs.length}</span>
+             </h2>
+           )}
+-          {!collapsed && !loading && !pdfs.length && (
++          {!collapsed && !page.loading && !pdfs.length && (
+             <p className="sidebarEmpty">添加 PDF，让课堂更贴近教材</p>
+           )}
+           {pdfs.map((pdf) => (
+diff --git a/frontend/src/pages/LecturePage.tsx b/frontend/src/pages/LecturePage.tsx
+--- a/frontend/src/pages/LecturePage.tsx
++++ b/frontend/src/pages/LecturePage.tsx
+@@ -11,11 +11,13 @@
+ import { useHistoryStore } from "../store/historyStore";
+ import { useLectureStore } from "../store/lectureStore";
+ import LectureService from "../services/lectureService";
++import { useLectureLibraryStore } from "../store/lectureLibraryStore";
+ import ThemeSwitcher from "../components/ui/ThemeSwitcher";
+ export default function LecturePage() {
+   const showPDF = usePDFStore((state) => state.showPDF);
+   const pdf = usePDFStore((state) => state.currentPDF);
+   const currentLectureId = useHistoryStore((state) => state.currentLectureId);
++  const archived = useLectureLibraryStore(state => currentLectureId ? state.entities[currentLectureId]?.lifecycle === "archived" : false);
+   const [chatCollapsed, setChatCollapsed] = useState(false);
+   useEffect(() => {
+     if (currentLectureId && useLectureStore.getState().id !== currentLectureId)
+@@ -27,7 +29,7 @@
+       <Sidebar />
+       <main className="centerPanel">
+         <nav className="courseNav" aria-label="学习导航">
+-          <span className="workspaceLabel">我的课堂</span>
++          <span className="workspaceLabel">我的课堂</span>{archived && <span className="lectureArchivedBadge">已归档</span>}
+           <div className="navActions">
+             <ThemeSwitcher />
+             {pdf && (
+diff --git a/frontend/src/services/chatService.ts b/frontend/src/services/chatService.ts
+--- a/frontend/src/services/chatService.ts
++++ b/frontend/src/services/chatService.ts
+@@ -2,6 +2,7 @@
+ import { useChatStore } from "../store/chatStore";
+ import { useLectureStore } from "../store/lectureStore";
+ import { usePDFStore } from "../store/pdfStore";
++import LectureService from "./lectureService";
+ class ChatService {
+   async ask(question: string) {
+     const lecture = useLectureStore.getState();
+@@ -9,11 +10,15 @@
+       throw new Error("请先加载已完成的课程");
+     const chat = useChatStore.getState();
+     const epoch = chat.epoch;
+-    const res = await askQuestion({
++    let res;
++    try { res = await askQuestion({
+       lecture_id: lecture.id,
+       section_id: usePDFStore.getState().selectedSectionId,
+       question,
+-    });
++    }); } catch (error) {
++      if ((error as { response?: { status?: number } })?.response?.status === 404 && useChatStore.getState().epoch === epoch) await LectureService.verifyAccess(lecture.id);
++      throw error;
++    }
+     if (
+       useLectureStore.getState().id === lecture.id &&
+       useChatStore.getState().epoch === epoch
+diff --git a/frontend/src/services/lectureLibraryService.ts b/frontend/src/services/lectureLibraryService.ts
+new file mode 100644
+--- /dev/null
++++ b/frontend/src/services/lectureLibraryService.ts
+@@ -0,0 +1,112 @@
++import { fetchLectureLibrary, changeLectureLifecycle, libraryError } from "../api/lectureLibrary";
++import type { LectureLibraryItem, LibraryView, LifecycleAction } from "../api/lectureLibrary";
++import { fetchPDFHistory } from "../api/history";
++import { fetchLectureDetail } from "../api/lecture";
++import { useLectureLibraryStore as store } from "../store/lectureLibraryStore";
++import { useHistoryStore } from "../store/historyStore";
++import LectureService from "./lectureService";
++
++let pdfVersion = 0;
++let countsVersion = 0;
++let metadataVersion = 0;
++let channel: BroadcastChannel | undefined;
++const views: LibraryView[] = ["active", "archived", "trash"];
++const is404 = (error: unknown) => (error as { response?: { status?: number } })?.response?.status === 404;
++async function read(view: LibraryView, append = false) {
++  const current = store.getState().pages[view];
++  if (append && (current.loading || !current.cursor || !current.valid)) return;
++  const version = current.version + 1;
++  const countRequest = ++countsVersion;
++  store.setState(state => ({ pages: { ...state.pages, [view]: { ...current, loading: true, error: "", version } } }));
++  try {
++    const data = await fetchLectureLibrary(view, append ? current.cursor! : undefined);
++    if (store.getState().pages[view].version !== version) return;
++    store.setState(state => {
++      const items = append ? [...current.items, ...data.items.filter(item => !current.items.some(old => old.id === item.id))] : data.items;
++      const entities = { ...state.entities };
++      data.items.forEach(item => { entities[item.id] = item; });
++      return { entities, ...(countRequest === countsVersion ? { counts: data.counts } : {}), pages: { ...state.pages, [view]: { items, cursor: data.next_cursor, loading: false, error: "", version, valid: true } } };
++    });
++    if (view === "active") useHistoryStore.getState().setLectures(store.getState().pages.active.items.map(i => ({ id: i.id, title: i.title, createdAt: i.created_at })));
++  } catch (error) {
++    if (store.getState().pages[view].version !== version) return;
++    store.setState(state => ({ pages: { ...state.pages, [view]: { ...state.pages[view], loading: false, error: libraryError(error) } } }));
++  }
++}
++async function refreshPDFs() {
++  const version = ++pdfVersion;
++  try {
++    const pdfs = await fetchPDFHistory();
++    if (version === pdfVersion) useHistoryStore.getState().setPDFs(pdfs);
++  } catch {
++    if (version === pdfVersion) store.setState({ notice: "教材列表加载失败，请刷新重试。" });
++  }
++}
++async function revalidate() {
++  const selected = useHistoryStore.getState().currentLectureId;
++  const readingRevision = LectureService.readingRevision();
++  const metadata = ++metadataVersion;
++  const stillSelected = () => metadata === metadataVersion && readingRevision === LectureService.readingRevision() && useHistoryStore.getState().currentLectureId === selected;
++  await Promise.all([read(store.getState().view), refreshPDFs(), (async () => {
++    if (!selected) return;
++    try {
++      await fetchLectureDetail(selected);
++      // Detail keeps its historical contract. Locate authoritative management
++      // metadata, even when the selected course is beyond the first page.
++      for (const view of views.filter(v => v !== "trash")) {
++        let cursor: string | undefined;
++        do {
++          if (!stillSelected()) return;
++          const data = await fetchLectureLibrary(view, cursor);
++          if (!stillSelected()) return;
++          const found = data.items.find(item => item.id === selected);
++          if (found) { store.setState(state => ({ entities: { ...state.entities, [selected]: found } })); return; }
++          cursor = data.next_cursor || undefined;
++        } while (cursor);
++      }
++    }
++    catch (error) { if (is404(error) && stillSelected()) LectureService.clearSelection(selected, "课程已移入回收站或不可用"); }
++  })()]);
++}
++const service = {
++  refresh: read,
++  loadMore: (view: LibraryView) => read(view, true),
++  refreshPDFs,
++  revalidate,
++  async invalidate() {
++    store.getState().invalidate(); ++pdfVersion; ++countsVersion; ++metadataVersion;
++    await Promise.all([read(store.getState().view), refreshPDFs()]);
++  },
++  async mutate(item: LectureLibraryItem, action: LifecycleAction) {
++    if (store.getState().pending[item.id]) return false;
++    store.getState().invalidate(); ++pdfVersion; ++countsVersion; ++metadataVersion;
++    store.setState(state => { const errors = { ...state.errors }; delete errors[item.id]; return { pending: { ...state.pending, [item.id]: true }, errors, notice: "" }; });
++    try {
++      const { lecture } = await changeLectureLifecycle(item.id, action, item.lifecycle_revision);
++      store.getState().invalidate(); ++pdfVersion; ++countsVersion; ++metadataVersion;
++      store.setState(state => ({ entities: { ...state.entities, [item.id]: lecture }, pages: Object.fromEntries(views.map(view => [view, { ...state.pages[view], items: state.pages[view].items.filter(i => i.id !== item.id) }])) as typeof state.pages, notice: { archive: "已归档，可在已归档中查看", unarchive: "已移回学习记录", trash: "已移入回收站，可恢复", restore: "已恢复到原分类" }[action] }));
++      if (lecture.lifecycle === "trashed") LectureService.clearSelection(item.id);
++      await Promise.all([read(store.getState().view), refreshPDFs()]);
++      channel?.postMessage({ type: "lecture-library-invalidated" });
++      return true;
++    } catch (error) {
++      store.setState(state => ({ errors: { ...state.errors, [item.id]: { message: libraryError(error), action } } }));
++      // A conflict refreshes server facts. Retrying uses that revision, never an invented one.
++      await Promise.all([read(store.getState().view), refreshPDFs()]);
++      return false;
++    } finally {
++      store.setState(state => { const pending = { ...state.pending }; delete pending[item.id]; return { pending }; });
++    }
++  },
++  startSync() {
++    const focus = () => { void revalidate(); };
++    window.addEventListener("focus", focus);
++    if (typeof BroadcastChannel !== "undefined") {
++      channel = new BroadcastChannel("professorai-lecture-library");
++      channel.onmessage = () => { store.getState().invalidate(); void revalidate(); };
++    }
++    void revalidate();
++    return () => { window.removeEventListener("focus", focus); channel?.close(); channel = undefined; };
++  },
++};
++export default service;
+diff --git a/frontend/src/services/lectureService.ts b/frontend/src/services/lectureService.ts
+--- a/frontend/src/services/lectureService.ts
++++ b/frontend/src/services/lectureService.ts
+@@ -11,6 +11,8 @@
+ import { usePDFStore } from "../store/pdfStore";
+ import { useChatStore } from "../store/chatStore";
+ import { useHistoryStore } from "../store/historyStore";
++import { usePracticeStore } from "../store/practiceStore";
++import LibraryService from "./lectureLibraryService";
+ 
+ let controller: AbortController | undefined;
+ let revision = 0;
+@@ -34,16 +36,8 @@
+   });
+ }
+ 
+-function addResultToHistory(result: LectureResult) {
+-  const history = useHistoryStore.getState();
+-  history.addLecture({ id: result.id, title: result.title, createdAt: result.created_at });
+-  if (result.pdf_path) {
+-    history.addPDF({
+-      id: result.id,
+-      filename: result.pdf_name || "教材.pdf",
+-      path: result.pdf_path,
+-    });
+-  }
++function refreshResultHistory() {
++  void LibraryService.invalidate();
+ }
+ 
+ function statusError(error: unknown) {
+@@ -91,6 +85,8 @@
+     const id = result?.id ?? lectureId ?? null;
+     useTaskStore.getState().setStatus(taskId, "completed", { error: null, lectureId: id });
+     cleanup();
++    const completionRevision = revision;
++    refreshResultHistory();
+     try {
+       let completedResult = result;
+       if (!completedResult && id !== null) {
+@@ -101,7 +97,6 @@
+         };
+       }
+       if (completedResult) {
+-        addResultToHistory(completedResult);
+         const history = useHistoryStore.getState();
+         const shouldSelect = startRevision === revision || history.currentLectureId === completedResult.id
+           || (selectWhenNoLecture && !history.currentLectureId);
+@@ -109,9 +104,10 @@
+           const detail = await fetchLectureDetail(completedResult.id);
+           const selected = useHistoryStore.getState().currentLectureId;
+           const stillCurrent = startRevision === revision || !selected || selected === completedResult.id;
+-          if (stillCurrent) {
++          if (stillCurrent && completionRevision === revision) {
+             applyLecture(detail);
+             history.selectLecture(completedResult.id);
++            void LibraryService.revalidate();
+           }
+         }
+       }
+@@ -239,6 +235,31 @@
+ }
+ 
+ class LectureService {
++  readingRevision() { return revision; }
++  async verifyAccess(id: number) {
++    const readRevision = revision;
++    try { await fetchLectureDetail(id); return true; }
++    catch (error) {
++      if (statusError(error) && readRevision === revision) {
++        this.clearSelection(id, "课程已移入回收站或不可用"); return false;
++      }
++      return true; // An unrelated resource 404 or network failure cannot delete selection.
++    }
++  }
++  clearSelection(id: number, message: string | null = null) {
++    usePracticeStore.getState().clearLecture(id);
++    Object.values(useTaskStore.getState().tasksById).forEach(task => {
++      if (task.lectureId === id && (task.status === "completed" || task.status === "failed")) useTaskStore.getState().clearTask(task.taskId);
++    });
++    const history = useHistoryStore.getState();
++    history.removeLecture(id); history.removePDF(id);
++    if (history.currentLectureId !== id && useLectureStore.getState().id !== id) return;
++    revision++; controller?.abort(); controller = undefined;
++    history.clearSelection(); useLectureStore.getState().clear();
++    useLectureStore.getState().setDetailError(message);
++    useChatStore.getState().clear(); usePDFStore.getState().setPDF("");
++  }
++
+   async load(id: number) {
+     revision++;
+     controller?.abort();
+@@ -252,10 +273,18 @@
+     useChatStore.getState().clear();
+     try {
+       const detail = await fetchLectureDetail(id, request.signal);
+-      if (!request.signal.aborted) applyLecture(detail);
++      if (!request.signal.aborted) {
++        applyLecture(detail);
++        void LibraryService.revalidate();
++      }
+     } catch (error) {
+-      if (!request.signal.aborted)
+-        useLectureStore.getState().setDetailError(errorMessage(error));
++      if (!request.signal.aborted) {
++        if (statusError(error)) {
++          this.clearSelection(id, "课程已移入回收站或不可用");
++          useLectureStore.getState().setDetailError("课程已移入回收站或不可用");
++        }
++        else useLectureStore.getState().setDetailError(errorMessage(error));
++      }
+     } finally {
+       if (!request.signal.aborted)
+         useLectureStore.getState().setDetailLoading(false);
+@@ -277,17 +306,15 @@
+           error: status.error, lectureId: status.lecture_id,
+         });
+         if (status.status === "completed") {
++          const readRevision = revision;
++          refreshResultHistory();
+           const detail = status.lecture_id ? await fetchLectureDetail(status.lecture_id) : null;
+           if (detail) {
+-            const result: LectureResult = {
+-              id: detail.id, title: detail.title, markdown: detail.markdown,
+-              pdf_path: detail.pdf_path, pdf_name: detail.pdf_name, created_at: detail.created_at,
+-            };
+-            addResultToHistory(result);
+             const selected = useHistoryStore.getState().currentLectureId;
+-            if (!selected || selected === detail.id) {
++            if (readRevision === revision && (!selected || selected === detail.id)) {
+               applyLecture(detail);
+               useHistoryStore.getState().selectLecture(detail.id);
++              void LibraryService.revalidate();
+             }
+           }
+         } else if (status.status === "failed") {
+diff --git a/frontend/src/store/historyStore.ts b/frontend/src/store/historyStore.ts
+--- a/frontend/src/store/historyStore.ts
++++ b/frontend/src/store/historyStore.ts
+@@ -19,6 +19,7 @@
+   addLecture: (item: LectureHistory) => void;
+   removeLecture: (id: number) => void;
+   selectLecture: (id: number) => void;
++  clearSelection: () => void;
+   setPDFs: (items: PDFHistory[]) => void;
+   addPDF: (item: PDFHistory) => void;
+   removePDF: (id: number) => void;
+@@ -36,8 +37,7 @@
+     (set) => ({
+       lectures: [],
+       pdfs: [],
+-      setLectures: (lectures) =>
+-        set((state) => ({ lectures: merge(lectures, state.lectures) })),
++      setLectures: (lectures) => set({ lectures: merge(lectures, []) }),
+       addLecture: (item) =>
+         set((state) => ({ lectures: merge([item], state.lectures) })),
+       removeLecture: (id) =>
+@@ -45,7 +45,8 @@
+           lectures: state.lectures.filter((item) => item.id !== id),
+         })),
+       selectLecture: (currentLectureId) => set({ currentLectureId }),
+-      setPDFs: (pdfs) => set((state) => ({ pdfs: merge(pdfs, state.pdfs) })),
++      clearSelection: () => set({ currentLectureId: undefined, currentPDFId: undefined }),
++      setPDFs: (pdfs) => set({ pdfs: merge(pdfs, []) }),
+       addPDF: (item) => set((state) => ({ pdfs: merge([item], state.pdfs) })),
+       removePDF: (id) =>
+         set((state) => ({ pdfs: state.pdfs.filter((item) => item.id !== id) })),
+diff --git a/frontend/src/store/lectureLibraryStore.ts b/frontend/src/store/lectureLibraryStore.ts
+new file mode 100644
+--- /dev/null
++++ b/frontend/src/store/lectureLibraryStore.ts
+@@ -0,0 +1,27 @@
++import { create } from "zustand";
++import type { LectureLibraryItem, LibraryView, LifecycleAction } from "../api/lectureLibrary";
++export interface LibraryPage {
++  items: LectureLibraryItem[];
++  cursor: string | null;
++  loading: boolean;
++  error: string;
++  version: number;
++  valid: boolean;
++}
++const emptyPage = (): LibraryPage => ({ items: [], cursor: null, loading: false, error: "", version: 0, valid: false });
++const initial = () => ({ view: "active" as LibraryView, pages: { active: emptyPage(), archived: emptyPage(), trash: emptyPage() }, counts: { active: 0, archived: 0, trash: 0 }, entities: {} as Record<number, LectureLibraryItem>, pending: {} as Record<number, boolean>, errors: {} as Record<number, { message: string; action: LifecycleAction }>, notice: "" });
++interface LibraryStore extends ReturnType<typeof initial> {
++  setView: (view: LibraryView) => void;
++  invalidate: () => void;
++  reset: () => void;
++}
++export const useLectureLibraryStore = create<LibraryStore>((set) => ({
++  ...initial(),
++  setView: (view) => set({ view }),
++  invalidate: () => set(state => ({ pages: Object.fromEntries(Object.entries(state.pages).map(([view, page]) => [view, { ...page, version: page.version + 1, valid: false, loading: false }])) as Record<LibraryView, LibraryPage> })),
++  reset: () => set(state => {
++    const next = initial();
++    for (const view of ["active", "archived", "trash"] as const) next.pages[view].version = state.pages[view].version + 1;
++    return next;
++  }),
++}));
+diff --git a/frontend/src/store/practiceStore.ts b/frontend/src/store/practiceStore.ts
+--- a/frontend/src/store/practiceStore.ts
++++ b/frontend/src/store/practiceStore.ts
+@@ -2,6 +2,7 @@
+ import { generatePractice, submitPractice } from "../api/practice";
+ import type { GeneratedPractice, PracticeResult } from "../api/practice";
+ import { errorMessage } from "../api/axios";
++import LectureService from "../services/lectureService";
+ export interface PracticeSession {
+   practice?: GeneratedPractice;
+   answers: Record<number, string>;
+@@ -19,8 +20,10 @@
+   answer: (lectureId: number, questionId: number, value: string) => void;
+   generate: (lectureId: number) => Promise<void>;
+   submit: (lectureId: number) => Promise<void>;
++  clearLecture: (lectureId: number) => void;
+ }
+ export const usePracticeStore = create<PracticeStore>((set, get) => {
++  const versions = new Map<number, number>();
+   const patch = (id: number, values: Partial<PracticeSession>) =>
+     set((state) => ({
+       sessions: {
+@@ -30,6 +33,10 @@
+     }));
+   return {
+     sessions: {},
++    clearLecture: (id) => {
++      versions.set(id, (versions.get(id) || 0) + 1);
++      set(state => { const sessions = { ...state.sessions }; delete sessions[id]; return { sessions }; });
++    },
+     answer: (id, questionId, value) => {
+       const session = get().sessions[id];
+       if (!session || session.busy || session.result) return;
+@@ -37,22 +44,30 @@
+     },
+     generate: async (id) => {
+       if (!id || get().sessions[id]?.busy) return;
++      const version = versions.get(id) || 0;
+       patch(id, { busy: "generate", error: "" });
+       try {
++        const practice = await generatePractice(id);
++        if ((versions.get(id) || 0) !== version) return;
+         patch(id, {
+-          practice: await generatePractice(id),
++          practice,
+           answers: {},
+           result: undefined,
+         });
+       } catch (error) {
+-        patch(id, { error: errorMessage(error) });
++        if ((versions.get(id) || 0) !== version) return;
++        if ((error as { response?: { status?: number } })?.response?.status === 404) {
++          if (!await LectureService.verifyAccess(id)) return;
++        }
++        if ((versions.get(id) || 0) === version) patch(id, { error: errorMessage(error) });
+       } finally {
+-        patch(id, { busy: null });
++        if ((versions.get(id) || 0) === version) patch(id, { busy: null });
+       }
+     },
+     submit: async (id) => {
+       const session = get().sessions[id];
+       if (!session?.practice || session.busy || session.result) return;
++      const version = versions.get(id) || 0;
+       patch(id, { busy: "submit", error: "" });
+       try {
+         const result = await submitPractice({
+@@ -62,11 +77,15 @@
+             answer: session.answers[q.id] || "",
+           })),
+         });
+-        patch(id, { result });
++        if ((versions.get(id) || 0) === version) patch(id, { result });
+       } catch (error) {
+-        patch(id, { error: errorMessage(error) });
++        if ((versions.get(id) || 0) !== version) return;
++        if ((error as { response?: { status?: number } })?.response?.status === 404) {
++          if (!await LectureService.verifyAccess(id)) return;
++        }
++        if ((versions.get(id) || 0) === version) patch(id, { error: errorMessage(error) });
+       } finally {
+-        patch(id, { busy: null });
++        if ((versions.get(id) || 0) === version) patch(id, { busy: null });
+       }
+     },
+   };
+diff --git a/frontend/src/styles/globals.css b/frontend/src/styles/globals.css
+--- a/frontend/src/styles/globals.css
++++ b/frontend/src/styles/globals.css
+@@ -17,3 +17,4 @@
+ @import "./refinements.css";
+ @import "./appearance.css";
+ @import "./teaching-template.css";
++@import "./lecture-library.css";
+diff --git a/frontend/src/styles/lecture-library.css b/frontend/src/styles/lecture-library.css
+new file mode 100644
+--- /dev/null
++++ b/frontend/src/styles/lecture-library.css
+@@ -0,0 +1,43 @@
++.libraryViews { display: flex; gap: 3px; margin: 10px 0; }
++.libraryViews button { flex: 1; min-width: 0; padding: 8px 2px; border: 1px solid transparent; border-radius: 9px; color: var(--muted); background: transparent; font-size: 11px; white-space: nowrap; }
++.libraryViews button[aria-pressed="true"] { color: var(--accent); border-color: var(--line); background: var(--paper, #fcfaff); }
++.libraryViews span { font-size: 10px; }
++.lectureLibraryRow { display: flex; flex-wrap: wrap; align-items: center; margin: 4px 0; border: 1px solid transparent; border-radius: 10px; }
++.lectureLibraryRow:hover, .activeLibraryRow { background: rgba(128,128,128,.06); border-color: var(--line); }
++.lectureLibraryRow .lectureSelect, .lectureTrashItem { flex: 1; min-width: 0; width: auto; margin: 0; padding: 10px 8px; background: transparent; border: 0; box-shadow: none; }
++.lectureTrashItem { display: flex; flex-direction: column; gap: 5px; }
++.lectureLibraryRow .lectureMore { flex-shrink: 0; min-width: 30px; min-height: 32px; width: 30px; margin-right: 3px; opacity: .72; }
++.lectureLibraryRow:hover .lectureMore, .lectureMore:focus-visible { opacity: 1; }
++.libraryRowStatus, .libraryRowError { width: 100%; padding: 2px 8px 8px; font-size: 11px; overflow-wrap: anywhere; color: var(--muted); }
++.libraryRowError { color: #96434f; }
++.libraryNotice, .libraryTrashNote { padding: 5px 4px; font-size: 11px; line-height: 1.7; color: var(--muted); overflow-wrap: anywhere; }
++.libraryNotice { color: var(--accent); }
++.libraryLoadMore { width: 100%; justify-content: center; margin-top: 8px; }
++.lectureActionMenu { position: fixed; z-index: 200; width: 176px; padding: 6px; border: 1px solid var(--line); border-radius: 12px; background: var(--paper, #fcfaff); color: var(--ink); box-shadow: 0 10px 35px rgba(0,0,0,.18); backdrop-filter: blur(24px); }
++.lectureActionMenu button { display: block; width: 100%; padding: 10px; text-align: left; border: 0; border-radius: 7px; background: transparent; color: var(--ink); font-size: 13px; }
++.lectureActionMenu button:hover, .lectureActionMenu button:focus-visible { background: rgba(128,128,128,.12); }
++.lectureActionMenu button:disabled { opacity: .5; cursor: not-allowed; }
++.lectureActionMenu p { padding: 3px 8px; font-size: 11px; color: var(--muted); }
++.lectureActionMenu .dangerAction { color: #96434f; }
++.lectureDialogBackdrop { position: fixed; inset: 0; z-index: 300; display: flex; align-items: center; justify-content: center; padding: 20px; background: rgba(0,0,0,.32); backdrop-filter: blur(5px); }
++.lectureDeleteDialog { width: min(430px, 100%); max-height: calc(100dvh - 40px); overflow-y: auto; padding: 25px; background: var(--paper, #fcfaff); color: var(--ink); border: 1px solid var(--line); border-radius: 18px; box-shadow: 0 16px 50px rgba(0,0,0,.2); }
++.lectureDeleteDialog h2 { margin: 0 0 14px; font-size: 19px; }
++.lectureDeleteTitle { font-weight: 600; overflow-wrap: anywhere; }
++.lectureDeleteDialog p { line-height: 1.8; font-size: 13px; }
++.lectureDialogActions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 22px; }
++.lectureDangerButton { padding: 10px 15px; border: 1px solid #96434f; border-radius: 9px; color: #96434f; background: transparent; }
++.lectureArchivedBadge { display: inline-block; margin-left: 7px; padding: 3px 7px; font-size: 10px; color: var(--accent); border: 1px solid var(--line); border-radius: 6px; white-space: nowrap; }
++.leftSidebar.collapsed .libraryViews { flex-direction: column; }
++.leftSidebar.collapsed .lectureLibraryRow { justify-content: center; }
++.leftSidebar.collapsed .lectureSelect, .leftSidebar.collapsed .lectureTrashItem { flex: 0 0 100%; align-items: center; display: flex; justify-content: center; padding: 7px 0; }
++.leftSidebar.collapsed .lectureMore { margin: 0; }
++@media (hover: none) { .lectureLibraryRow .lectureMore { opacity: 1; min-height: 44px; } }
++@media (max-width: 700px) {
++  .lectureDeleteDialog { padding: 20px; }
++  .lectureDialogActions { flex-wrap: wrap; }
++  .leftSidebar.collapsed .sidebarBody { display: flex; }
++  .leftSidebar.collapsed .sidebarSection { display: flex; align-items: flex-start; gap: 6px; }
++  .leftSidebar.collapsed .libraryViews { flex-direction: row; flex: 0 0 auto; }
++  .leftSidebar.collapsed .libraryViews button { min-width: 28px; }
++  .leftSidebar.collapsed .lectureLibraryRow { min-width: 40px; }
++}
+diff --git a/frontend/src/test/frontend.test.tsx b/frontend/src/test/frontend.test.tsx
+--- a/frontend/src/test/frontend.test.tsx
++++ b/frontend/src/test/frontend.test.tsx
+@@ -9,6 +9,7 @@
+ import { MemoryRouter } from "react-router-dom";
+ import Home from "../pages/Home";
+ import LectureService from "../services/lectureService";
++import { fetchLectureLibrary } from "../api/lectureLibrary";
+ import { fetchLectureDetail } from "../api/lecture";
+ import { fetchLectureTask, subscribeLectureProgress } from "../services/lectureTaskClient";
+ import type { LectureDetail } from "../api/lecture";
+@@ -36,6 +37,8 @@
+   fetchLectureTask: vi.fn(),
+   subscribeLectureProgress: vi.fn(),
+ }));
++vi.mock("../api/lectureLibrary", () => ({ fetchLectureLibrary: vi.fn() }));
++vi.mock("../api/history", () => ({ fetchPDFHistory: vi.fn(async () => []) }));
+ vi.mock("../api/chat", () => ({ askQuestion: vi.fn() }));
+ vi.mock("../api/practice", () => ({
+   generatePractice: vi.fn(),
+@@ -66,6 +69,7 @@
+ };
+ beforeEach(() => {
+   vi.resetAllMocks();
++  vi.mocked(fetchLectureLibrary).mockResolvedValue({ items: [], next_cursor: null, counts: { active: 0, archived: 0, trash: 0 } });
+   useLectureStore.getState().clear();
+   useTaskStore.setState({ tasksById: {}, activeTaskIds: [], currentTaskId: null, submitting: false, submissionError: null });
+   useComposerStore.setState({ mode: "template", templateId: "universal-teaching", topic: "", customPrompt: "", draftRevision: 0 });
+@@ -327,6 +331,7 @@
+   await waitFor(() => expect(subscribeLectureProgress).toHaveBeenCalledWith("saved-task", expect.any(Object)));
+   handlers.onInit(["需求", "教材"]);
+   handlers.onStep(0);
++  vi.mocked(fetchLectureLibrary).mockResolvedValue({ items: [{ id: 3, title: "恢复课程", status: "completed", lifecycle: "active", created_at: "2026-10-10T00:00:00Z", archived_at: null, deleted_at: null, lifecycle_revision: 0, allowed_actions: ["archive", "trash"], blocked_reason: null }], next_cursor: null, counts: { active: 1, archived: 0, trash: 0 } });
+   handlers.onResult({ id: 3, title: "恢复课程", markdown: "正文", pdf_path: null, pdf_name: null, created_at: "2026-10-10" });
+   await restore;
+   expect(useTaskStore.getState().tasksById["saved-task"].status).toBe("completed");
+diff --git a/frontend/src/test/lectureLibrary.test.tsx b/frontend/src/test/lectureLibrary.test.tsx
+new file mode 100644
+--- /dev/null
++++ b/frontend/src/test/lectureLibrary.test.tsx
+@@ -0,0 +1,180 @@
++import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
++import { beforeEach, expect, it, vi } from "vitest";
++import { fetchLectureLibrary, changeLectureLifecycle } from "../api/lectureLibrary";
++import { fetchPDFHistory } from "../api/history";
++import { fetchLectureDetail } from "../api/lecture";
++import { generatePractice } from "../api/practice";
++import { askQuestion } from "../api/chat";
++import { fetchLectureTask, subscribeLectureProgress } from "../services/lectureTaskClient";
++import ChatService from "../services/chatService";
++import LectureItem from "../components/sidebar/LectureItem";
++import LibraryService from "../services/lectureLibraryService";
++import LectureService from "../services/lectureService";
++import { useLectureLibraryStore } from "../store/lectureLibraryStore";
++import { useHistoryStore } from "../store/historyStore";
++import { useLectureStore } from "../store/lectureStore";
++import { usePracticeStore } from "../store/practiceStore";
++import { useChatStore } from "../store/chatStore";
++import { usePDFStore } from "../store/pdfStore";
++import { useTaskStore } from "../store/taskStore";
++import { useComposerStore } from "../store/composerStore";
++import type { LectureLibraryItem, LectureLibraryResponse } from "../api/lectureLibrary";
++vi.mock("../api/lectureLibrary", () => ({ fetchLectureLibrary: vi.fn(), changeLectureLifecycle: vi.fn(), libraryError: (e: Error) => e.message }));
++vi.mock("../api/history", () => ({ fetchPDFHistory: vi.fn() }));
++vi.mock("../api/lecture", () => ({ fetchLectureDetail: vi.fn(), startLecture: vi.fn() }));
++vi.mock("../api/practice", () => ({ generatePractice: vi.fn(), submitPractice: vi.fn() }));
++vi.mock("../api/chat", () => ({ askQuestion: vi.fn() }));
++vi.mock("../services/lectureTaskClient", () => ({ fetchLectureTask: vi.fn(), subscribeLectureProgress: vi.fn() }));
++const item: LectureLibraryItem = { id: 1, title: "SQL 入门", status: "completed", lifecycle: "active", created_at: "2026-10-11T00:00:00Z", archived_at: null, deleted_at: null, lifecycle_revision: 0, allowed_actions: ["archive", "trash"], blocked_reason: null };
++const page = (items: LectureLibraryItem[] = [], next_cursor: string | null = null): LectureLibraryResponse => ({ items, next_cursor, counts: { active: items.filter(i => i.lifecycle === "active").length, archived: 0, trash: 0 } });
++const detail = { id: 1, title: item.title, markdown: "正文", status: "completed", error: null, sections: [], chats: [], pdf_path: null, pdf_name: null, created_at: item.created_at };
++function deferred<T>() { let resolve!: (v: T) => void; const promise = new Promise<T>(yes => { resolve = yes; }); return { promise, resolve }; }
++beforeEach(() => {
++  vi.resetAllMocks();
++  useLectureLibraryStore.getState().reset();
++  useHistoryStore.getState().clear(); useLectureStore.getState().clear(); useChatStore.getState().clear(); usePDFStore.getState().setPDF("");
++  usePracticeStore.setState({ sessions: {} }); useTaskStore.setState({ tasksById: {}, activeTaskIds: [], currentTaskId: null });
++  vi.mocked(fetchLectureLibrary).mockResolvedValue(page()); vi.mocked(fetchPDFHistory).mockResolvedValue([]); vi.mocked(fetchLectureDetail).mockResolvedValue(detail);
++});
++it("首屏是权威替换，下一页按 ID 去重", async () => {
++  vi.mocked(fetchLectureLibrary).mockResolvedValueOnce(page([item], "next"));
++  await LibraryService.refresh("active");
++  vi.mocked(fetchLectureLibrary).mockResolvedValueOnce(page([item, { ...item, id: 2 }]));
++  await LibraryService.loadMore("active");
++  expect(useLectureLibraryStore.getState().pages.active.items.map(i => i.id)).toEqual([1, 2]);
++  await LibraryService.refresh("active");
++  expect(useLectureLibraryStore.getState().pages.active.items).toEqual([]);
++  useHistoryStore.getState().addLecture({ id: 1, title: "旧记录", createdAt: "" });
++  useHistoryStore.getState().setLectures([]);
++  expect(useHistoryStore.getState().lectures).toEqual([]);
++});
++it("菜单使用并列按钮，方向键及 Escape 返回焦点，取消删除不请求", () => {
++  render(<LectureItem lecture={item} collapsed={false} />);
++  const more = screen.getByRole("button", { name: "更多操作 SQL 入门" });
++  fireEvent.click(more);
++  expect(useHistoryStore.getState().currentLectureId).toBeUndefined();
++  expect(document.querySelector("button button")).toBeNull();
++  expect(screen.getByRole("menu").parentElement).toBe(document.body);
++  fireEvent.keyDown(screen.getByRole("menu"), { key: "ArrowDown" });
++  expect(document.activeElement?.textContent).toBe("删除");
++  fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
++  expect(document.activeElement).toBe(more);
++  fireEvent.click(more); fireEvent.click(screen.getByRole("menuitem", { name: "删除" }));
++  expect(screen.getByRole("dialog").textContent).toContain("SQL 入门");
++  expect(screen.getByRole("dialog").textContent).toContain("不会释放磁盘空间");
++  expect(screen.getByRole("dialog").textContent).toContain("学习画像");
++  fireEvent.click(screen.getByRole("button", { name: "取消" }));
++  expect(changeLectureLifecycle).not.toHaveBeenCalled();
++});
++it("失败保留课程与阅读，并显示可重试错误", async () => {
++  useHistoryStore.getState().selectLecture(1); useLectureStore.getState().setLecture(1, item.title, "正文");
++  vi.mocked(changeLectureLifecycle).mockRejectedValue(new Error("网络异常"));
++  render(<LectureItem lecture={item} collapsed={false} />);
++  fireEvent.click(screen.getByRole("button", { name: /更多操作/ })); fireEvent.click(screen.getByRole("menuitem", { name: "归档" }));
++  expect((await screen.findByRole("alert")).textContent).toContain("网络异常");
++  expect(useHistoryStore.getState().currentLectureId).toBe(1); expect(useLectureStore.getState().markdown).toBe("正文");
++  expect((screen.getByRole("button", { name: "重试" }) as HTMLButtonElement).disabled).toBe(false);
++});
++it("归档当前课继续阅读，删除后有界清理，旧列表和详情不能回写", async () => {
++  const lateList = deferred<LectureLibraryResponse>(); const lateDetail = deferred<typeof detail>();
++  vi.mocked(fetchLectureLibrary).mockReturnValueOnce(lateList.promise);
++  const listing = LibraryService.refresh("active");
++  useHistoryStore.getState().selectLecture(1); useLectureStore.getState().setLecture(1, item.title, "正文");
++  const archived = { ...item, lifecycle: "archived" as const, archived_at: item.created_at, lifecycle_revision: 1, allowed_actions: ["unarchive", "trash"] as LectureLibraryItem["allowed_actions"] };
++  vi.mocked(changeLectureLifecycle).mockResolvedValueOnce({ success: true, lecture: archived });
++  await LibraryService.mutate(item, "archive");
++  expect(useLectureStore.getState().markdown).toBe("正文");
++  expect(useLectureLibraryStore.getState().entities[1].lifecycle).toBe("archived");
++  vi.mocked(fetchLectureDetail).mockReturnValueOnce(lateDetail.promise);
++  const loading = LectureService.load(1);
++  usePDFStore.getState().setPDF("/教材.pdf"); usePDFStore.getState().setSection(8, "旧章");
++  useChatStore.getState().addMessage({ role: "assistant", content: "旧回答" });
++  usePracticeStore.setState({ sessions: { 1: { answers: {}, busy: null, error: "" }, 2: { answers: { 9: "另课答案" }, busy: null, error: "" } } });
++  useTaskStore.getState().startTask("done"); useTaskStore.getState().setStatus("done", "completed", { lectureId: 1 });
++  useTaskStore.getState().startTask("running"); useComposerStore.setState({ customPrompt: "新课草稿" });
++  vi.mocked(changeLectureLifecycle).mockResolvedValueOnce({ success: true, lecture: { ...archived, lifecycle: "trashed", deleted_at: item.created_at, lifecycle_revision: 2, allowed_actions: ["restore"] } });
++  await LibraryService.mutate(archived, "trash");
++  lateList.resolve(page([item])); lateDetail.resolve(detail); await Promise.all([listing, loading]);
++  expect(useLectureLibraryStore.getState().pages.active.items).toEqual([]);
++  expect(useLectureStore.getState().id).toBe(0); expect(useHistoryStore.getState().currentLectureId).toBeUndefined();
++  expect(useChatStore.getState().messages).toEqual([]); expect(usePDFStore.getState().selectedSectionId).toBeNull();
++  expect(usePracticeStore.getState().sessions[1]).toBeUndefined(); expect(usePracticeStore.getState().sessions[2].answers[9]).toBe("另课答案");
++  expect(useTaskStore.getState().tasksById.done).toBeUndefined(); expect(useTaskStore.getState().tasksById.running.status).toBe("queued");
++  expect(useComposerStore.getState().customPrompt).toBe("新课草稿");
++});
++it("删除其他课不抢阅读，已清理练习拒绝迟到回复", async () => {
++  const pending = deferred<{ practice_id: number; questions: [] }>(); vi.mocked(generatePractice).mockReturnValueOnce(pending.promise);
++  const generating = usePracticeStore.getState().generate(1);
++  useHistoryStore.getState().selectLecture(2); useLectureStore.getState().setLecture(2, "另课", "另课正文");
++  vi.mocked(changeLectureLifecycle).mockResolvedValue({ success: true, lecture: { ...item, lifecycle: "trashed", deleted_at: item.created_at, lifecycle_revision: 1, allowed_actions: ["restore"] } });
++  await LibraryService.mutate(item, "trash"); pending.resolve({ practice_id: 8, questions: [] }); await generating;
++  expect(usePracticeStore.getState().sessions[1]).toBeUndefined(); expect(useLectureStore.getState().id).toBe(2);
++});
++it("focus 重验证只在真实 404 清理当前课，网络失败保留", async () => {
++  useHistoryStore.getState().selectLecture(1); useLectureStore.getState().setLecture(1, item.title, "正文");
++  vi.mocked(fetchLectureDetail).mockRejectedValueOnce(new Error("断网"));
++  await LibraryService.revalidate(); expect(useLectureStore.getState().id).toBe(1);
++  vi.mocked(fetchLectureDetail).mockRejectedValueOnce({ response: { status: 404 } });
++  await LibraryService.revalidate(); expect(useLectureStore.getState().id).toBe(0);
++  expect(useLectureStore.getState().detailError).toBe("课程已移入回收站或不可用");
++});
++it("广播只触发服务端查询，不接受广播传入的课程状态", async () => {
++  class Channel { static current: Channel; onmessage?: () => void; postMessage = vi.fn(); close = vi.fn(); constructor() { Channel.current = this; } }
++  vi.stubGlobal("BroadcastChannel", Channel);
++  const stop = LibraryService.startSync();
++  await act(async () => { Channel.current.onmessage?.(); });
++  expect(fetchLectureLibrary).toHaveBeenCalled(); expect(useLectureLibraryStore.getState().entities).toEqual({});
++  stop(); vi.unstubAllGlobals();
++});
++it("忙碌及收起侧栏的菜单仍可访问，外部点击关闭", () => {
++  render(<LectureItem lecture={{ ...item, allowed_actions: [], blocked_reason: "练习正在批改，完成后再操作" }} collapsed />);
++  const trigger = screen.getByRole("button", { name: /更多操作/ }); fireEvent.click(trigger);
++  expect((screen.getByRole("menuitem", { name: "归档" }) as HTMLButtonElement).disabled).toBe(true);
++  expect(document.activeElement).toBe(screen.getByRole("menu"));
++  fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" }); expect(document.activeElement).toBe(trigger);
++  fireEvent.click(trigger); fireEvent.pointerDown(document.body); expect(screen.queryByRole("menu")).toBeNull();
++});
++it("已删除当前课拒绝迟到聊天，原始练习和 PDF 清理有边界", async () => {
++  const pending = deferred<{ answer: string }>(); vi.mocked(askQuestion).mockReturnValueOnce(pending.promise);
++  useHistoryStore.getState().selectLecture(1); useLectureStore.getState().setLecture(1, item.title, "正文");
++  const request = ChatService.ask("未完成的问题"); LectureService.clearSelection(1);
++  pending.resolve({ answer: "迟到回复" }); await request; expect(useChatStore.getState().messages).toEqual([]);
++});
++it("任务完成刷新服务端分类，归档课不插回学习记录", async () => {
++  const archived: LectureLibraryItem = { ...item, lifecycle: "archived", archived_at: item.created_at, allowed_actions: ["unarchive", "trash"], lifecycle_revision: 1 };
++  vi.mocked(fetchLectureLibrary).mockImplementation(async view => ({ ...page(view === "archived" ? [archived] : []), counts: { active: 0, archived: 1, trash: 0 } }));
++  vi.mocked(fetchLectureTask).mockResolvedValue({ task_id: "task", lecture_id: 1, status: "running", error: null });
++  let handlers!: Parameters<typeof subscribeLectureProgress>[1];
++  vi.mocked(subscribeLectureProgress).mockImplementation((_id, value) => { handlers = value; return vi.fn(); });
++  useTaskStore.getState().startTask("task"); const restore = LectureService.restoreTasks();
++  for (let n = 0; n < 12; n++) await Promise.resolve();
++  handlers.onResult({ ...detail }); await restore; await LibraryService.refresh("archived");
++  expect(useHistoryStore.getState().lectures).toEqual([]); expect(useLectureLibraryStore.getState().pages.archived.items[0].id).toBe(1);
++  expect(useLectureStore.getState().markdown).toBe("正文");
++});
++it("刷新初始化重新读取当前归档课的管理状态，不覆盖聊天", async () => {
++  useHistoryStore.getState().selectLecture(1); useLectureStore.getState().setLecture(1, item.title, "正文");
++  useChatStore.getState().addMessage({ role: "user", content: "当前问题" });
++  vi.mocked(fetchLectureLibrary).mockImplementation(async view => page(view === "archived" ? [{ ...item, lifecycle: "archived", archived_at: item.created_at }] : []));
++  const stop = LibraryService.startSync();
++  await waitFor(() => expect(useLectureLibraryStore.getState().entities[1]?.lifecycle).toBe("archived"));
++  expect(useChatStore.getState().messages[0].content).toBe("当前问题"); stop();
++});
++it("章节 404 不误判为整课删除，课程详情 404 才清理", async () => {
++  useHistoryStore.getState().selectLecture(1); useLectureStore.getState().setLecture(1, item.title, "正文");
++  vi.mocked(askQuestion).mockRejectedValue({ response: { status: 404 } });
++  await expect(ChatService.ask("问题")).rejects.toBeDefined();
++  expect(useLectureStore.getState().id).toBe(1);
++  vi.mocked(fetchLectureDetail).mockRejectedValueOnce({ response: { status: 404 } });
++  await expect(ChatService.ask("问题")).rejects.toBeDefined();
++  expect(useLectureStore.getState().id).toBe(0);
++});
++it("初始管理查询早于懒加载阅读时，读取完成仍核对归档标识", async () => {
++  const older = deferred<typeof detail>(); useHistoryStore.getState().selectLecture(1);
++  vi.mocked(fetchLectureDetail).mockReturnValueOnce(older.promise);
++  vi.mocked(fetchLectureLibrary).mockImplementation(async view => page(view === "archived" ? [{ ...item, lifecycle: "archived", archived_at: item.created_at }] : []));
++  const stop = LibraryService.startSync();
++  await LectureService.load(1); older.resolve(detail);
++  await waitFor(() => expect(useLectureLibraryStore.getState().entities[1]?.lifecycle).toBe("archived"));
++  stop();
++});
+diff --git a/frontend/src/test/taskLifecycle.test.ts b/frontend/src/test/taskLifecycle.test.ts
+--- a/frontend/src/test/taskLifecycle.test.ts
++++ b/frontend/src/test/taskLifecycle.test.ts
+@@ -2,6 +2,8 @@
+ const mocks = vi.hoisted(() => ({ detail: vi.fn(), start: vi.fn(), status: vi.fn(), stream: vi.fn() }));
+ vi.mock("../api/lecture", () => ({ fetchLectureDetail: mocks.detail, startLecture: mocks.start }));
+ vi.mock("../services/lectureTaskClient", () => ({ fetchLectureTask: mocks.status, subscribeLectureProgress: mocks.stream }));
++vi.mock("../api/lectureLibrary", () => ({ fetchLectureLibrary: vi.fn(async () => ({ items: [], next_cursor: null, counts: { active: 0, archived: 0, trash: 0 } })) }));
++vi.mock("../api/history", () => ({ fetchPDFHistory: vi.fn(async () => []) }));
+ const detail = { id: 7, title: "SQL", markdown: "完成的正文", status: "completed", error: null, sections: [], chats: [], pdf_path: null, pdf_name: null, created_at: "2026-10-10" };
+ const running = { task_id: "task", lecture_id: 7, status: "running", error: null };
+ const flush = async () => { for (let n = 0; n < 12; n++) await Promise.resolve(); };
+diff --git a/tests/test_agent_skills.py b/tests/test_agent_skills.py
+--- a/tests/test_agent_skills.py
++++ b/tests/test_agent_skills.py
+@@ -349,10 +349,20 @@
+ 
+ def test_openapi_and_frontend_api_sources_match_frozen_baseline():
+     root = Path(__file__).resolve().parents[1]
+-    assert app.openapi() == json.loads((root / "docs/evidence/refactor/openapi-baseline.json").read_text())
++    expected_openapi = json.loads((root / "docs/evidence/refactor/openapi-baseline.json").read_text())
++    extension = json.loads((root / "docs/evidence/lecture-lifecycle-2026-10-11/openapi-extension.json").read_text())
++    assert set(extension['paths']) == {'/api/lecture-library', '/api/lecture/{lecture_id}/lifecycle'}
++    assert not set(extension['paths']) & set(expected_openapi['paths'])
++    assert not set(extension['schemas']) & set(expected_openapi['components']['schemas'])
++    expected_openapi['paths'].update(extension['paths'])
++    expected_openapi['components']['schemas'].update(extension['schemas'])
++    assert app.openapi() == expected_openapi
+     baseline = json.loads((root / "docs/evidence/refactor/frontend-baseline.json").read_text())
+     # UI changes are now explicitly authorized; protect the API contracts instead.
+     expected = {name: sha for name, sha in baseline.items() if name.startswith("frontend/src/api/")}
++    api_extension = json.loads((root / "docs/evidence/lecture-lifecycle-2026-10-11/frontend-api-extension.json").read_text())
++    assert set(api_extension) == {'frontend/src/api/lectureLibrary.ts'}
++    expected.update(api_extension)
+     actual = {str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest()
+               for p in sorted((root / "frontend/src/api").rglob("*")) if p.is_file()}
+     assert actual == expected
+diff --git a/tests/test_lecture_lifecycle.py b/tests/test_lecture_lifecycle.py
+new file mode 100644
+--- /dev/null
++++ b/tests/test_lecture_lifecycle.py
+@@ -0,0 +1,365 @@
++"""Lifecycle state, access, transactional races and additive business migrations."""
++import asyncio
++from concurrent.futures import ThreadPoolExecutor
++from pathlib import Path
++import sqlite3
++import threading
++
++import pytest
++from sqlalchemy import create_engine, inspect, text
++
++from test_phase1 import system, make_lecture, FakeCrew, practice_output
++from backend.database.init_db import init_database
++from backend.database.models import Lecture, ChatHistory, Practice, PracticeQuestion, StudentProfile, GenerationTask
++from backend.runtime.agent_manager import AgentManager
++from backend.runtime.task_store import TaskStore
++from backend.core.progress_store import ProgressStore
++from backend.services.profile_service import ProfileService
++
++
++def change(client, lecture_id, action, revision=0):
++    return client.patch(f'/api/lecture/{lecture_id}/lifecycle',
++                        json={'action': action, 'expected_revision': revision})
++
++
++def library(client, view='active', **params):
++    return client.get('/api/lecture-library', params={'view': view, **params})
++
++
++def item(client, lecture_id, view='active'):
++    return next(row for row in library(client, view).json()['items'] if row['id'] == lecture_id)
++
++
++@pytest.mark.parametrize('initial_archived', [False, True])
++def test_archive_trash_restore_preserves_original_category_and_files(system, initial_archived):
++    client, sessions, directory = system
++    lecture_id = make_lecture(sessions, directory)
++    pdf = directory/'book.pdf'; pdf.write_bytes(b'%PDF-synthetic')
++    with sessions() as db:
++        lecture = db.get(Lecture, lecture_id); lecture.pdf_path = str(pdf)
++        db.add(ChatHistory(lecture_id=lecture_id, question='Q', answer='A'))
++        db.add(Practice(lecture_id=lecture_id)); db.commit()
++    revision = 0
++    if initial_archived:
++        result = change(client, lecture_id, 'archive', revision)
++        assert result.status_code == 200
++        revision += 1
++        assert client.get(f'/api/lecture/{lecture_id}').status_code == 200
++        assert client.get(f'/api/lecture/{lecture_id}/pdf').content == b'%PDF-synthetic'
++        assert client.get('/api/history/pdfs').json() == []
++    result = change(client, lecture_id, 'trash', revision)
++    assert result.status_code == 200
++    deleted = result.json()['lecture']
++    assert deleted['lifecycle'] == 'trashed' and deleted['deleted_at'].endswith('Z')
++    assert library(client, 'trash').json()['counts'] == {'active': 0, 'archived': 0, 'trash': 1}
++    assert client.get('/api/history/lectures').json() == []
++    assert client.get('/api/history/pdfs').json() == []
++    assert client.get(f'/api/lecture/{lecture_id}').status_code == 404
++    assert client.get(f'/api/lecture/{lecture_id}/pdf').status_code == 404
++    assert pdf.read_bytes() == b'%PDF-synthetic' and (directory/'lesson.md').exists()
++    restored = change(client, lecture_id, 'restore', revision+1)
++    assert restored.status_code == 200
++    row = restored.json()['lecture']
++    assert row['lifecycle'] == ('archived' if initial_archived else 'active')
++    assert row['deleted_at'] is None and row['id'] == lecture_id
++    assert row['status'] == 'completed' and row['lifecycle_revision'] == revision+2
++    with sessions() as db:
++        assert db.query(ChatHistory).count() == 1 and db.query(Practice).count() == 1
++        assert db.get(Lecture, lecture_id).prompt == '学习'
++    if initial_archived:
++        assert change(client, lecture_id, 'unarchive', revision+2).json()['lecture']['lifecycle'] == 'active'
++
++
++def test_idempotency_revision_and_invalid_transitions(system):
++    client, sessions, directory = system
++    lecture_id = make_lecture(sessions, directory)
++    assert change(client, lecture_id, 'unarchive').json()['lecture']['lifecycle_revision'] == 0
++    assert change(client, lecture_id, 'restore').json()['lecture']['lifecycle_revision'] == 0
++    assert change(client, lecture_id, 'archive').status_code == 200
++    assert change(client, lecture_id, 'archive', 1).json()['lecture']['lifecycle_revision'] == 1
++    stale = change(client, lecture_id, 'archive', 0)
++    assert stale.status_code == 409 and stale.json()['detail']['code'] == 'LECTURE_REVISION_CONFLICT'
++    assert change(client, lecture_id, 'trash', 1).status_code == 200
++    assert change(client, lecture_id, 'trash', 2).json()['lecture']['lifecycle_revision'] == 2
++    invalid = change(client, lecture_id, 'archive', 2)
++    assert invalid.status_code == 409 and invalid.json()['detail']['code'] == 'LECTURE_ACTION_INVALID'
++    assert change(client, lecture_id, 'unarchive', 2).status_code == 409
++    assert change(client, 99999, 'trash').status_code == 404
++    for body in ({'action': 'purge', 'expected_revision': 2}, {'action': 'trash'},
++                 {'action': 'trash', 'expected_revision': -1},
++                 {'action': 'trash', 'expected_revision': True},
++                 {'action': 'trash', 'expected_revision': 2, 'deleted_at': 'fake'}):
++        assert client.patch(f'/api/lecture/{lecture_id}/lifecycle', json=body).status_code == 422
++
++
++@pytest.mark.parametrize('busy', ['generating', 'queued', 'running', 'grading'])
++def test_busy_courses_are_independently_rejected(system, busy):
++    client, sessions, directory = system
++    lecture_id = make_lecture(sessions, directory)
++    with sessions() as db:
++        if busy == 'generating': db.get(Lecture, lecture_id).status = busy
++        elif busy == 'grading': db.add(Practice(lecture_id=lecture_id, status='grading'))
++        else: db.add(GenerationTask(id=f'busy-{busy}', lecture_id=lecture_id, status=busy))
++        db.commit()
++    row = item(client, lecture_id)
++    assert row['allowed_actions'] == [] and row['blocked_reason']
++    for action in ('archive', 'trash'):
++        response = change(client, lecture_id, action)
++        assert response.status_code == 409 and response.json()['detail']['code'] == 'LECTURE_BUSY'
++
++
++def test_failed_courses_can_be_organized_and_concurrent_cas_has_one_winner(system):
++    client, sessions, directory = system
++    lecture_id = make_lecture(sessions, directory)
++    with sessions() as db: db.get(Lecture, lecture_id).status = 'failed'; db.commit()
++    with ThreadPoolExecutor(max_workers=2) as pool:
++        responses = list(pool.map(lambda action: change(client, lecture_id, action), ('archive', 'trash')))
++    assert sorted(r.status_code for r in responses) == [200, 409]
++    with sessions() as db:
++        assert db.get(Lecture, lecture_id).lifecycle_revision == 1
++        assert db.get(Lecture, lecture_id).status == 'failed'
++
++
++def test_pagination_counts_and_cursor_validation(system):
++    client, sessions, _ = system
++    from datetime import datetime
++    with sessions() as db:
++        for index in range(5):
++            db.add(Lecture(title=f'课{index}', status='completed', created_at=datetime(2026,1,1)))
++        db.commit()
++    first = library(client, limit=2).json()
++    assert [row['id'] for row in first['items']] == [5,4]
++    assert first['counts']['active'] == 5 and first['next_cursor']
++    second = library(client, limit=2, cursor=first['next_cursor']).json()
++    third = library(client, limit=2, cursor=second['next_cursor']).json()
++    assert [r['id'] for r in second['items']+third['items']] == [3,2,1]
++    assert third['next_cursor'] is None
++    for params in ({'cursor':'bad'}, {'cursor':first['next_cursor']+'x'}, {'limit':0}, {'limit':101}):
++        assert library(client, **params).status_code == 422
++    assert library(client, 'trash', cursor=first['next_cursor']).status_code == 422
++    assert library(client, 'unknown').status_code == 422
++
++
++def test_archived_courses_allow_qa_practice_and_deleted_submitted_result_is_blocked(system, monkeypatch):
++    client, sessions, directory = system
++    lecture_id = make_lecture(sessions, directory)
++    monkeypatch.setattr(AgentManager, 'qa', lambda: FakeCrew('回答'))
++    monkeypatch.setattr(AgentManager, 'practice', lambda: FakeCrew(practice_output()))
++    assert change(client, lecture_id, 'archive').status_code == 200
++    assert client.post('/api/chat', json={'lecture_id':lecture_id,'question':'为什么'}).status_code == 200
++    practice = client.post('/api/practice/generate', json={'lecture_id':lecture_id}).json()
++    with sessions() as db:
++        db.get(Practice, practice['practice_id']).status = 'submitted'; db.commit()
++    assert change(client, lecture_id, 'trash', 1).status_code == 200
++    assert client.post('/api/chat', json={'lecture_id':lecture_id,'question':'为什么'}).status_code == 404
++    assert client.post('/api/practice/generate', json={'lecture_id':lecture_id}).status_code == 404
++    answers = [{'question_id':q['id'],'answer':'A'} for q in practice['questions']]
++    assert client.post('/api/practice/submit', json={'practice_id':practice['practice_id'],'answers':answers}).status_code == 404
++
++
++@pytest.mark.parametrize('operation', ['chat', 'practice', 'profile'])
++def test_model_call_does_not_lock_delete_and_late_writes_are_rejected(system, monkeypatch, operation):
++    client, sessions, directory = system
++    lecture_id = make_lecture(sessions, directory)
++    if operation == 'profile':
++        with sessions() as db:
++            db.add(ChatHistory(lecture_id=lecture_id, question='Q',answer='A'));db.commit()
++    def delete_during_call(_inputs):
++        assert change(client, lecture_id, 'trash').status_code == 200
++        if operation == 'chat': return '迟到回答'
++        if operation == 'practice': return practice_output()
++        return {'mastered':['迟到知识'],'weak':[],'misconceptions':[], 'learning_style':'',
++                'preferred_examples':'','difficulty':'','teaching_speed':''}
++    monkeypatch.setattr(AgentManager, {'chat':'qa','practice':'practice','profile':'profile'}[operation],
++                        lambda: FakeCrew(handler=delete_during_call))
++    if operation == 'profile':
++        with sessions() as db: ProfileService.update(db, lecture_id)
++    else:
++        url = '/api/chat' if operation == 'chat' else '/api/practice/generate'
++        response = client.post(url,json={'lecture_id':lecture_id,'question':'Q'} if operation=='chat' else {'lecture_id':lecture_id})
++        assert response.status_code == 404
++    with sessions() as db:
++        assert db.query(ChatHistory).count() == int(operation == 'profile')
++        assert db.query(Practice).count() == 0 and db.query(StudentProfile).count() == 0
++
++
++def test_grading_claim_blocks_delete_until_finished(system, monkeypatch):
++    client, sessions, directory = system
++    lecture_id = make_lecture(sessions, directory)
++    monkeypatch.setattr(AgentManager,'practice',lambda:FakeCrew(practice_output()))
++    generated = client.post('/api/practice/generate',json={'lecture_id':lecture_id}).json()
++    entered, release = threading.Event(), threading.Event()
++    def grade(inputs):
++        import json
++        entered.set(); assert release.wait(5)
++        return {'questions':[{'question_id':a['question_id'],'score':90,'explanation':'模拟'}
++                             for a in json.loads(inputs['student_answers'])], 'explanation':'模拟'}
++    monkeypatch.setattr(AgentManager,'evaluate',lambda:FakeCrew(handler=grade))
++    body={'practice_id':generated['practice_id'],'answers':[{'question_id':q['id'],'answer':'A'} for q in generated['questions']]}
++    with ThreadPoolExecutor(max_workers=1) as pool:
++        future=pool.submit(client.post,'/api/practice/submit',json=body)
++        try:
++            assert entered.wait(5)
++            assert change(client,lecture_id,'trash').status_code == 409
++        finally: release.set()
++        assert future.result(timeout=5).status_code == 200
++    assert change(client,lecture_id,'trash').status_code == 200
++
++
++def test_deleted_course_never_replays_terminal_task_body(system):
++    client, sessions, directory=system
++    lecture_id=make_lecture(sessions,directory)
++    journal=TaskStore.for_sessions(sessions)
++    journal.create('terminal',{'prompt':'synthetic'},'')
++    with sessions() as db:
++        db.add(GenerationTask(id='terminal',lecture_id=lecture_id,status='completed'));db.commit()
++    ProgressStore.create('terminal',journal=journal)
++    ProgressStore.push('terminal',{'type':'result','data':{'id':lecture_id,'markdown':'synthetic-private-body'}})
++    ProgressStore.push_done('terminal')
++    assert change(client,lecture_id,'archive').status_code == 200
++    assert 'synthetic-private-body' in client.get('/api/lecture/stream/terminal').text
++    assert change(client,lecture_id,'trash',1).status_code == 200
++    assert client.get('/api/lecture/tasks/terminal').status_code == 404
++    stream=client.get('/api/lecture/stream/terminal').text
++    assert 'synthetic-private-body' not in stream and '"type"' in stream and 'error' in stream
++    assert journal.get('terminal') is not None
++
++
++def test_deleted_course_is_not_republished_by_recovery(system):
++    client,sessions,directory=system
++    lecture_id=make_lecture(sessions,directory)
++    journal=TaskStore.for_sessions(sessions)
++    journal.create('reconcile',{'prompt':'synthetic','pdf_name':''},'')
++    with sessions() as db:
++        db.add(GenerationTask(id='reconcile',lecture_id=lecture_id,status='completed'));db.commit()
++    assert change(client,lecture_id,'trash').status_code == 200
++    from backend.services.lecture_service import LectureService
++    asyncio.run(LectureService.recover())
++    assert not any(event['type']=='result' for event in journal.get('reconcile')['events'])
++    with sessions() as db: assert db.query(Lecture).count()==1
++
++
++def test_business_migration_backups_old_data_and_is_repeatable(tmp_path):
++    path=tmp_path/'old.db';engine=create_engine(f'sqlite:///{path}')
++    with engine.begin() as conn:
++        conn.execute(text('CREATE TABLE lectures (id INTEGER PRIMARY KEY,title TEXT,prompt TEXT,markdown_path TEXT,pdf_path TEXT,created_at DATETIME)'))
++        conn.execute(text("INSERT INTO lectures(id,title) VALUES(7,'旧课')"))
++    init_database(engine); init_database(engine)
++    with engine.connect() as conn:
++        assert conn.execute(text('SELECT id,title,archived_at,deleted_at,lifecycle_revision FROM lectures')).one()==(7,'旧课',None,None,0)
++        assert conn.execute(text('SELECT version,length(checksum) FROM schema_migrations')).all()==[(1,64)]
++    backups=list(tmp_path.glob('old.db.backups/*.sqlite'))
++    assert len(backups)==1
++    with sqlite3.connect(backups[0]) as conn:
++        assert conn.execute('SELECT id,title FROM lectures').fetchall()==[(7,'旧课')]
++        assert 'deleted_at' not in {r[1] for r in conn.execute('PRAGMA table_info(lectures)')}
++    with engine.begin() as conn: conn.execute(text("UPDATE schema_migrations SET checksum='tampered'"))
++    with pytest.raises(RuntimeError,match='checksum'): init_database(engine)
++    engine.dispose()
++
++
++def test_empty_business_migration_and_interrupted_old_upgrade(tmp_path,monkeypatch):
++    import backend.database.migration_runner as migrator
++    engine=create_engine(f'sqlite:///{tmp_path}/empty.db')
++    init_database(engine);init_database(engine)
++    columns={c['name']:c for c in inspect(engine).get_columns('lectures')}
++    assert not columns['lifecycle_revision']['nullable'] and str(columns['lifecycle_revision']['default'])=='0'
++    assert 'idx_lectures_library' in {i['name'] for i in inspect(engine).get_indexes('lectures')}
++    legacy=create_engine(f'sqlite:///{tmp_path}/interrupted.db')
++    with legacy.begin() as conn:
++        conn.execute(text('CREATE TABLE lectures(id INTEGER PRIMARY KEY,title TEXT,prompt TEXT,markdown_path TEXT,pdf_path TEXT,created_at DATETIME)'))
++        conn.execute(text("INSERT INTO lectures(id,title) VALUES(3,'保留')"))
++    directory=tmp_path/'migration';directory.mkdir()
++    original=(Path(migrator.__file__).parent/'migrations/001_lecture_lifecycle.sql').read_text()
++    script=directory/'001_lecture_lifecycle.sql';script.write_text(original+'\nINVALID SQL;\n')
++    monkeypatch.setattr(migrator,'MIGRATIONS_DIR',directory)
++    with pytest.raises(Exception): init_database(legacy)
++    assert 'archived_at' not in {c['name'] for c in inspect(legacy).get_columns('lectures')}
++    script.write_text(original);init_database(legacy)
++    with legacy.connect() as conn: assert conn.execute(text('SELECT title FROM lectures')).scalar_one()=='保留'
++    engine.dispose();legacy.dispose()
++
++
++def test_existing_wrong_column_definition_is_not_silently_accepted(tmp_path):
++    engine=create_engine(f'sqlite:///{tmp_path}/wrong.db')
++    with engine.begin() as conn:
++        conn.execute(text('CREATE TABLE lectures(id INTEGER PRIMARY KEY,title TEXT,prompt TEXT,markdown_path TEXT,pdf_path TEXT,created_at DATETIME,archived_at TEXT)'))
++    with pytest.raises(RuntimeError,match='archived_at'): init_database(engine)
++    engine.dispose()
++
++
++def test_library_rows_and_counts_share_one_sqlite_snapshot(system):
++    from sqlalchemy import event
++    client, sessions, directory = system
++    first = make_lecture(sessions, directory)
++    make_lecture(sessions, directory)
++    engine = sessions.kw['bind']
++    with engine.connect() as connection:
++        connection.exec_driver_sql('PRAGMA journal_mode=WAL')
++    changed = False
++    def after_counts(connection, cursor, statement, parameters, context, executemany):
++        nonlocal changed
++        if not changed and statement.startswith('SELECT sum(CASE'):
++            changed = True
++            assert change(client, first, 'trash').status_code == 200
++    event.listen(engine, 'after_cursor_execute', after_counts)
++    try:
++        snapshot = library(client).json()
++    finally:
++        event.remove(engine, 'after_cursor_execute', after_counts)
++    assert changed and snapshot['counts']['active'] == 2
++    assert len(snapshot['items']) == 2
++    assert library(client).json()['counts']['active'] == 1
++
++
++def test_archived_and_trash_pagination_use_lifecycle_time(system):
++    from datetime import datetime, timedelta
++    client, sessions, directory = system
++    ids = [make_lecture(sessions, directory) for _ in range(3)]
++    with sessions() as db:
++        for offset, lecture_id in enumerate(reversed(ids)):
++            row = db.get(Lecture, lecture_id)
++            row.archived_at = datetime(2026, 1, 1) + timedelta(days=offset)
++        db.commit()
++    first = library(client, 'archived', limit=1).json()
++    assert first['items'][0]['id'] == ids[0]
++    second = library(client, 'archived', limit=1, cursor=first['next_cursor']).json()
++    assert second['items'][0]['id'] == ids[1] and second['counts']['archived'] == 3
++    for lecture_id in reversed(ids): assert change(client, lecture_id, 'trash').status_code == 200
++    first = library(client, 'trash', limit=1).json()
++    assert first['items'][0]['id'] == ids[0]
++    assert library(client, 'trash', cursor=first['next_cursor']).json()['items'][0]['id'] == ids[1]
++
++
++def test_generation_final_commit_rechecks_deleted_course_even_with_cached_identity(system, monkeypatch):
++    from datetime import datetime
++    from backend.services.lecture_service import LectureService
++    from backend.core.model_manager import ModelManager
++    client, sessions, directory = system
++    lecture_id = make_lecture(sessions, directory, markdown='# 原始讲义\n保留')
++    journal = TaskStore.for_sessions(sessions)
++    journal.create('late-generation', {'prompt':'synthetic', 'model':'test', 'local':True,
++        'pdf_path':'', 'pdf_name':'', 'pdf_content':'synthetic', 'student_profile':'{}'}, '')
++    with sessions() as db:
++        db.add(GenerationTask(id='late-generation', lecture_id=lecture_id, status='queued'))
++        db.commit()
++    def model(inputs):
++        # Normal lifecycle API rejects busy courses. Simulate an already-deleted
++        # legacy/external row to exercise the worker's independent final guard.
++        with sessions() as db:
++            db.get(Lecture, lecture_id).deleted_at = datetime(2026, 10, 11)
++            db.commit()
++        return '# 迟到内容\n不能写回'
++    monkeypatch.setattr(ModelManager, 'configure', lambda *args: None)
++    monkeypatch.setattr(AgentManager, 'lecture', lambda **kwargs: FakeCrew(handler=model))
++    from backend.services.lecture_service import _slots
++    assert _slots.acquire(timeout=1)  # Worker entry follows the admission contract.
++    LectureService._run_sync('late-generation')
++    with sessions() as db:
++        row = db.get(Lecture, lecture_id)
++        assert row.markdown_path == str(directory/'lesson.md')
++        assert db.query(Lecture).count() == 1
++    assert (directory/'lesson.md').read_text() == '# 原始讲义\n保留'
++    assert not (directory/'markdown'/f'{lecture_id}.md').exists()
++    assert not any(event['type'] == 'result' for event in journal.get('late-generation')['events'])
++    assert client.get(f'/api/lecture/{lecture_id}').status_code == 404
+diff --git a/tests/test_phase1.py b/tests/test_phase1.py
+--- a/tests/test_phase1.py
++++ b/tests/test_phase1.py
+@@ -93,7 +93,11 @@
+ def test_lifespan_and_profile_settings(system):
+     client, sessions, _ = system
+     with sessions() as db:
+-        assert len(inspect(db.bind).get_table_names()) == 9
++        assert set(inspect(db.bind).get_table_names()) == {
++            'settings', 'lectures', 'chat_history', 'profile', 'lecture_sections',
++            'practice', 'student_profile', 'practice_questions', 'generation_tasks',
++            'schema_migrations',
++        }
+     assert client.get("/api/settings").json() == {"success": False}
+     assert client.get("/api/profile").json()["nickname"] == ""
+     assert client.put("/api/profile", json={"nickname": "学生", "difficulty": "初学者"}).status_code == 200

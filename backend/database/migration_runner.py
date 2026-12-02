@@ -1,0 +1,94 @@
+"""Transactional, checksummed migrations for the business SQLite database."""
+from datetime import datetime, UTC
+import hashlib
+from pathlib import Path
+import re
+import sqlite3
+import uuid
+
+from sqlalchemy import inspect, text
+
+MIGRATIONS_DIR = Path(__file__).with_name('migrations')
+
+
+def migration_plan(connection):
+    paths = sorted(MIGRATIONS_DIR.glob('[0-9][0-9][0-9]_*.sql'))
+    versions = [int(p.name.split('_', 1)[0]) for p in paths]
+    if not paths or versions != list(range(1, len(paths)+1)):
+        raise RuntimeError('Business migration versions must be contiguous')
+    applied = {}
+    if inspect(connection).has_table('schema_migrations'):
+        applied = dict(connection.execute(text('SELECT version,checksum FROM schema_migrations')).all())
+    if set(applied) - set(versions):
+        raise RuntimeError('Unknown business migration version')
+    for path, version in zip(paths, versions):
+        checksum = hashlib.sha256(path.read_bytes()).hexdigest()
+        if version in applied and applied[version] != checksum:
+            raise RuntimeError(f'Business migration checksum mismatch: {version}')
+    if sorted(applied) != list(range(1, len(applied)+1)):
+        raise RuntimeError('Business migration prerequisite missing')
+    return paths, applied
+
+
+def backup_before_upgrade(connection):
+    """SQLite's backup API includes committed WAL data in a consistent snapshot."""
+    database = connection.engine.url.database
+    if not database or database == ':memory:':
+        return None
+    directory = Path(database).resolve().with_name(Path(database).name+'.backups')
+    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+    target = directory/(datetime.now(UTC).strftime('%Y%m%dT%H%M%S')+'-'+uuid.uuid4().hex+'.sqlite')
+    try:
+        with sqlite3.connect(target) as destination:
+            connection.connection.driver_connection.backup(destination)
+        target.chmod(0o600)
+    except BaseException:
+        target.unlink(missing_ok=True)
+        raise
+    return target
+
+
+def _validate_lifecycle_schema(connection):
+    columns = {column['name']: column for column in inspect(connection).get_columns('lectures')}
+    for name in ('archived_at', 'deleted_at'):
+        column = columns.get(name)
+        if not column or str(column['type']).upper() != 'DATETIME' or not column['nullable'] or column['default'] is not None:
+            raise RuntimeError(f'Invalid business migration column: {name}')
+    revision = columns.get('lifecycle_revision')
+    if (not revision or str(revision['type']).upper() != 'INTEGER' or revision['nullable']
+            or str(revision['default']).strip('()\'" ') != '0'):
+        raise RuntimeError('Invalid business migration column: lifecycle_revision')
+    indexes = {index['name']: index for index in inspect(connection).get_indexes('lectures')}
+    index = indexes.get('idx_lectures_library')
+    if not index or index['column_names'] != ['deleted_at', 'archived_at', 'created_at', 'id']:
+        raise RuntimeError('Invalid business migration index: idx_lectures_library')
+
+
+def apply_migrations(connection):
+    paths, applied = migration_plan(connection)
+    connection.execute(text('''CREATE TABLE IF NOT EXISTS schema_migrations (
+        version INTEGER PRIMARY KEY, checksum TEXT NOT NULL, applied_at TEXT NOT NULL)'''))
+    for version, path in enumerate(paths, start=1):
+        if version in applied:
+            continue
+        script = path.read_text()
+        statement = ''
+        for line in script.splitlines(keepends=True):
+            statement += line
+            if not sqlite3.complete_statement(statement):
+                continue
+            # Fresh ORM tables already have the columns. Validate their exact definition
+            # below; this skip is restricted to recognized additive column statements.
+            addition = re.fullmatch(r'\s*ALTER TABLE lectures ADD COLUMN (\w+) .+;\s*', statement, re.S)
+            existing = {column['name'] for column in inspect(connection).get_columns('lectures')}
+            recognized = addition and addition.group(1) in {'archived_at', 'deleted_at', 'lifecycle_revision'}
+            if not (recognized and addition.group(1) in existing):
+                connection.exec_driver_sql(statement)
+            statement = ''
+        if statement.strip():
+            raise RuntimeError(f'Incomplete business migration: {version}')
+        _validate_lifecycle_schema(connection)
+        connection.execute(text('INSERT INTO schema_migrations(version,checksum,applied_at) VALUES(:v,:c,:t)'),
+                           {'v':version, 'c':hashlib.sha256(path.read_bytes()).hexdigest(),
+                            't':datetime.now(UTC).isoformat().replace('+00:00','Z')})
+    _validate_lifecycle_schema(connection)

@@ -68,7 +68,7 @@ if not exist .env copy .env.example .env
 
 这条命令只在 `.env` 不存在时复制，已有设置会保留。第一次安装通常会显示“已复制 1 个文件”。
 
-**初次使用不用修改里面的内容。** 默认设置会把数据保存在项目文件夹里，单个 PDF 最大 20 MiB。需要查看时，可以执行 `notepad .env`，用记事本打开。
+**初次使用不用修改里面的内容。** 默认设置会把数据保存在项目文件夹里，PDF 不设置文件大小上限。需要查看时，可以执行 `notepad .env`，用记事本打开。
 
 AI 模型的密钥和模型名称，稍后在网页首页填写。即使把密钥写进 `.env`，网页也不会自动读出这份配置，仍然需要在网页中保存一次。
 
@@ -77,12 +77,12 @@ AI 模型的密钥和模型名称，稍后在网页首页填写。即使把密�
 后端负责接收网页请求、调用 AI 和保存课程。在同一个窗口执行：
 
 ```bat
-.venv\Scripts\python.exe -m uvicorn backend.app:app --host 127.0.0.1 --port 8000 --workers 1
+.venv\Scripts\python.exe -m uvicorn backend.app:app --host 127.0.0.1 --port 8001 --workers 1
 ```
 
-看到 `Application startup complete` 和 `Uvicorn running on http://127.0.0.1:8000`，说明后端已经启动。
+看到 `Application startup complete` 和 `Uvicorn running on http://127.0.0.1:8001`，说明后端已经启动。
 
-**让这个窗口保持打开。** 命令一直运行、没有回到输入提示符是正常的。可以在浏览器打开 [后端检查地址](http://127.0.0.1:8000/)，看到包含 `"status":"running"` 的文字就说明能连接到后端。
+**让这个窗口保持打开。** 命令一直运行、没有回到输入提示符是正常的。可以在浏览器打开 [后端检查地址](http://127.0.0.1:8001/)，看到包含 `"status":"running"` 的文字就说明能连接到后端。
 
 ### 6. 启动网页
 
@@ -122,7 +122,7 @@ ProfessorAI 需要连接一个 AI 模型才能生成内容。可以使用云端 
 在项目文件夹打开第一个命令窗口，启动后端：
 
 ```bat
-.venv\Scripts\python.exe -m uvicorn backend.app:app --host 127.0.0.1 --port 8000 --workers 1
+.venv\Scripts\python.exe -m uvicorn backend.app:app --host 127.0.0.1 --port 8001 --workers 1
 ```
 
 在项目文件夹再打开第二个命令窗口，启动网页：
@@ -147,7 +147,7 @@ python -m pip install --upgrade pip
 python -m pip install -r requirements.txt
 python -m pip check
 [ -f .env ] || cp .env.example .env
-python -m uvicorn backend.app:app --host 127.0.0.1 --port 8000 --workers 1
+python -m uvicorn backend.app:app --host 127.0.0.1 --port 8001 --workers 1
 ```
 
 创建 `.env` 的命令同样会保留已有文件。让这个终端保持运行，再打开第二个终端，进入同一项目文件夹：
@@ -170,10 +170,10 @@ npm run dev -- --host 127.0.0.1 --port 5173 --strictPort
 | PowerShell 提示禁止运行 `npm.ps1` | 按本文方式打开 `cmd` 再执行命令，或者在 PowerShell 中用 `npm.cmd` 替代 `npm`。 |
 | 安装包长时间没有完成 | 首次会下载较多文件。若已经报网络超时，检查网络后重试对应安装命令。 |
 | 网页提示无法连接服务器 | 检查第一个窗口里的后端是否还在运行，以及后端检查地址能否打开。 |
-| 提示 8000 或 5173 端口已被占用 | 检查是否已经启动过本项目，先停止之前的窗口，再启动一次。 |
+| 提示 8001 或 5173 端口已被占用 | 检查是否已经启动过本项目，先停止之前的窗口，再启动一次。 |
 | 显示 `401 User not found` | 检查 OpenRouter 密钥是否有效、是否误用了管理密钥，改好后在网页重新保存。 |
 | 课程生成失败，但密钥看起来没问题 | 查看第一个命令窗口最后的错误。页面上的“检查模型配置”只是通用提示，也可能是模型超时、网络问题或程序错误。 |
-| PDF 上传失败 | 默认单个文件最大 20 MiB。教材需要能提取文字；纯扫描图片暂不支持识别文字。 |
+| PDF 上传失败 | 教材需要能提取文字；纯扫描图片暂不支持识别文字。 |
 
 如果需要别人帮你排查，请提供失败时的页面提示和后端窗口最后一段报错，先遮住其中的密钥。
 

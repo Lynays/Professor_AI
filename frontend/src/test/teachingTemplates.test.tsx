@@ -4,11 +4,14 @@ import { MemoryRouter } from "react-router-dom";
 import LectureInput from "../components/lecture/lectureInput";
 import LectureService from "../services/lectureService";
 import { useLectureStore } from "../store/lectureStore";
+import { useTaskStore } from "../store/taskStore";
+import { useComposerStore } from "../store/composerStore";
 import { useSettingsStore } from "../store/settingsStore";
 import { teachingPrompt, universalTeachingStyle, TEMPLATE_PREFIX } from "../teachingTemplates";
 
 beforeEach(() => {
   useLectureStore.getState().clear();
+  useComposerStore.setState({ mode: "template", templateId: universalTeachingStyle.id, topic: "", customPrompt: "", draftRevision: 0 });
   useSettingsStore.getState().update({ apiKey: "", model: "test-model", local: true });
 });
 afterEach(() => vi.restoreAllMocks());
@@ -50,15 +53,18 @@ describe("可选的通用教学方式", () => {
     const pdf = new File(["%PDF-test"], "SQL.pdf", { type: "application/pdf" });
     fireEvent.change(screen.getByLabelText("选择 PDF 教材"), { target: { files: [pdf] } });
     mode("");
-    expect((screen.getByLabelText("学习主题") as HTMLTextAreaElement).value).toBe("我的 SQL 课程");
+    expect((screen.getByLabelText("学习主题") as HTMLTextAreaElement).value).toBe("");
+    topic("我自己的教学要求");
     expect(screen.getByText("SQL.pdf")).toBeTruthy();
     mode(universalTeachingStyle.id);
     expect(screen.getByText(/^将优先使用上传课件/)).toBeTruthy();
     expect((screen.getByLabelText("学习主题") as HTMLTextAreaElement).value).toBe("我的 SQL 课程");
+    mode("");
+    expect((screen.getByLabelText("学习主题") as HTMLTextAreaElement).value).toBe("我自己的教学要求");
   });
 
   it("生成期间锁定模式和主题；未知模板不能静默回退", () => {
-    show(); act(() => useLectureStore.getState().setLoading(true));
+    show(); act(() => useTaskStore.getState().beginSubmission());
     expect(screen.getByLabelText("授课方式").hasAttribute("disabled")).toBe(true);
     expect(screen.getByLabelText("学习主题").hasAttribute("disabled")).toBe(true);
     expect(() => teachingPrompt("unknown", "需求")).toThrow("不可用");

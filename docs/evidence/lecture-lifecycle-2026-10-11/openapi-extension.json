@@ -1,0 +1,327 @@
+{
+  "paths": {
+    "/api/lecture-library": {
+      "get": {
+        "tags": [
+          "Lecture library"
+        ],
+        "summary": "List Library",
+        "operationId": "list_library_api_lecture_library_get",
+        "parameters": [
+          {
+            "name": "view",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "active",
+                "archived",
+                "trash"
+              ],
+              "type": "string",
+              "default": "active",
+              "title": "View"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100,
+              "minimum": 1,
+              "default": 30,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 1024
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LectureLibraryResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/lecture/{lecture_id}/lifecycle": {
+      "patch": {
+        "tags": [
+          "Lecture library"
+        ],
+        "summary": "Change Lifecycle",
+        "operationId": "change_lifecycle_api_lecture__lecture_id__lifecycle_patch",
+        "parameters": [
+          {
+            "name": "lecture_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "title": "Lecture Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LectureLifecycleRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LectureLifecycleResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "schemas": {
+    "LectureLibraryCounts": {
+      "properties": {
+        "active": {
+          "type": "integer",
+          "title": "Active"
+        },
+        "archived": {
+          "type": "integer",
+          "title": "Archived"
+        },
+        "trash": {
+          "type": "integer",
+          "title": "Trash"
+        }
+      },
+      "type": "object",
+      "required": [
+        "active",
+        "archived",
+        "trash"
+      ],
+      "title": "LectureLibraryCounts"
+    },
+    "LectureLibraryItem": {
+      "properties": {
+        "id": {
+          "type": "integer",
+          "title": "Id"
+        },
+        "title": {
+          "type": "string",
+          "title": "Title"
+        },
+        "status": {
+          "type": "string",
+          "title": "Status"
+        },
+        "lifecycle": {
+          "type": "string",
+          "enum": [
+            "active",
+            "archived",
+            "trashed"
+          ],
+          "title": "Lifecycle"
+        },
+        "created_at": {
+          "type": "string",
+          "title": "Created At"
+        },
+        "archived_at": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Archived At"
+        },
+        "deleted_at": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Deleted At"
+        },
+        "lifecycle_revision": {
+          "type": "integer",
+          "title": "Lifecycle Revision"
+        },
+        "allowed_actions": {
+          "items": {
+            "type": "string",
+            "enum": [
+              "archive",
+              "unarchive",
+              "trash",
+              "restore"
+            ]
+          },
+          "type": "array",
+          "title": "Allowed Actions"
+        },
+        "blocked_reason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Blocked Reason"
+        }
+      },
+      "type": "object",
+      "required": [
+        "id",
+        "title",
+        "status",
+        "lifecycle",
+        "created_at",
+        "archived_at",
+        "deleted_at",
+        "lifecycle_revision",
+        "allowed_actions",
+        "blocked_reason"
+      ],
+      "title": "LectureLibraryItem"
+    },
+    "LectureLibraryResponse": {
+      "properties": {
+        "items": {
+          "items": {
+            "$ref": "#/components/schemas/LectureLibraryItem"
+          },
+          "type": "array",
+          "title": "Items"
+        },
+        "next_cursor": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Next Cursor"
+        },
+        "counts": {
+          "$ref": "#/components/schemas/LectureLibraryCounts"
+        }
+      },
+      "type": "object",
+      "required": [
+        "items",
+        "next_cursor",
+        "counts"
+      ],
+      "title": "LectureLibraryResponse"
+    },
+    "LectureLifecycleRequest": {
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "archive",
+            "unarchive",
+            "trash",
+            "restore"
+          ],
+          "title": "Action"
+        },
+        "expected_revision": {
+          "type": "integer",
+          "minimum": 0.0,
+          "title": "Expected Revision"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "action",
+        "expected_revision"
+      ],
+      "title": "LectureLifecycleRequest"
+    },
+    "LectureLifecycleResponse": {
+      "properties": {
+        "success": {
+          "type": "boolean",
+          "title": "Success",
+          "default": true
+        },
+        "lecture": {
+          "$ref": "#/components/schemas/LectureLibraryItem"
+        }
+      },
+      "type": "object",
+      "required": [
+        "lecture"
+      ],
+      "title": "LectureLifecycleResponse"
+    }
+  }
+}

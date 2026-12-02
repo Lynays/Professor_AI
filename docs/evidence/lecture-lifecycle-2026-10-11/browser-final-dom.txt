@@ -1,0 +1,197 @@
+- complementary "课程与教材历史":
+  - generic: Professor AI
+  - button "收起历史" [expanded]:
+  - generic "课程分类":
+    - button "学习记录" [pressed]: 学习记录 37
+    - button "已归档": 已归档 0
+    - button "回收站": 回收站 0
+  - button "可恢复的概率课 10月11日 13:10":
+    - generic: 可恢复的概率课
+    - time: 10月11日 13:10
+  - button "更多操作 可恢复的概率课":
+  - button "已归档的线性代数 10月11日 13:10":
+    - generic: 已归档的线性代数
+    - time: 10月11日 13:10
+  - button "更多操作 已归档的线性代数":
+  - button "生命周期验收课程 35 10月10日 09:35" [pressed]:
+    - generic: 生命周期验收课程 35
+    - time: 10月10日 09:35
+  - button "更多操作 生命周期验收课程 35" [active]:
+  - button "生命周期验收课程 34 10月10日 09:34":
+    - generic: 生命周期验收课程 34
+    - time: 10月10日 09:34
+  - button "更多操作 生命周期验收课程 34":
+  - button "生命周期验收课程 33 10月10日 09:33":
+    - generic: 生命周期验收课程 33
+    - time: 10月10日 09:33
+  - button "更多操作 生命周期验收课程 33":
+  - button "生命周期验收课程 32 10月10日 09:32":
+    - generic: 生命周期验收课程 32
+    - time: 10月10日 09:32
+  - button "更多操作 生命周期验收课程 32":
+  - button "生命周期验收课程 31 10月10日 09:31":
+    - generic: 生命周期验收课程 31
+    - time: 10月10日 09:31
+  - button "更多操作 生命周期验收课程 31":
+  - button "生命周期验收课程 30 10月10日 09:30":
+    - generic: 生命周期验收课程 30
+    - time: 10月10日 09:30
+  - button "更多操作 生命周期验收课程 30":
+  - button "生命周期验收课程 29 10月10日 09:29":
+    - generic: 生命周期验收课程 29
+    - time: 10月10日 09:29
+  - button "更多操作 生命周期验收课程 29":
+  - button "生命周期验收课程 28 10月10日 09:28":
+    - generic: 生命周期验收课程 28
+    - time: 10月10日 09:28
+  - button "更多操作 生命周期验收课程 28":
+  - button "生命周期验收课程 27 10月10日 09:27":
+    - generic: 生命周期验收课程 27
+    - time: 10月10日 09:27
+  - button "更多操作 生命周期验收课程 27":
+  - button "生命周期验收课程 26 10月10日 09:26":
+    - generic: 生命周期验收课程 26
+    - time: 10月10日 09:26
+  - button "更多操作 生命周期验收课程 26":
+  - button "生命周期验收课程 25 10月10日 09:25":
+    - generic: 生命周期验收课程 25
+    - time: 10月10日 09:25
+  - button "更多操作 生命周期验收课程 25":
+  - button "生命周期验收课程 24 10月10日 09:24":
+    - generic: 生命周期验收课程 24
+    - time: 10月10日 09:24
+  - button "更多操作 生命周期验收课程 24":
+  - button "生命周期验收课程 23 10月10日 09:23":
+    - generic: 生命周期验收课程 23
+    - time: 10月10日 09:23
+  - button "更多操作 生命周期验收课程 23":
+  - button "生命周期验收课程 22 10月10日 09:22":
+    - generic: 生命周期验收课程 22
+    - time: 10月10日 09:22
+  - button "更多操作 生命周期验收课程 22":
+  - button "生命周期验收课程 21 10月10日 09:21":
+    - generic: 生命周期验收课程 21
+    - time: 10月10日 09:21
+  - button "更多操作 生命周期验收课程 21":
+  - button "生命周期验收课程 20 10月10日 09:20":
+    - generic: 生命周期验收课程 20
+    - time: 10月10日 09:20
+  - button "更多操作 生命周期验收课程 20":
+  - button "生命周期验收课程 19 10月10日 09:19":
+    - generic: 生命周期验收课程 19
+    - time: 10月10日 09:19
+  - button "更多操作 生命周期验收课程 19":
+  - button "生命周期验收课程 18 10月10日 09:18":
+    - generic: 生命周期验收课程 18
+    - time: 10月10日 09:18
+  - button "更多操作 生命周期验收课程 18":
+  - button "生命周期验收课程 17 10月10日 09:17":
+    - generic: 生命周期验收课程 17
+    - time: 10月10日 09:17
+  - button "更多操作 生命周期验收课程 17":
+  - button "生命周期验收课程 16 10月10日 09:16":
+    - generic: 生命周期验收课程 16
+    - time: 10月10日 09:16
+  - button "更多操作 生命周期验收课程 16":
+  - button "生命周期验收课程 15 10月10日 09:15":
+    - generic: 生命周期验收课程 15
+    - time: 10月10日 09:15
+  - button "更多操作 生命周期验收课程 15":
+  - button "生命周期验收课程 14 10月10日 09:14":
+    - generic: 生命周期验收课程 14
+    - time: 10月10日 09:14
+  - button "更多操作 生命周期验收课程 14":
+  - button "生命周期验收课程 13 10月10日 09:13":
+    - generic: 生命周期验收课程 13
+    - time: 10月10日 09:13
+  - button "更多操作 生命周期验收课程 13":
+  - button "生命周期验收课程 12 10月10日 09:12":
+    - generic: 生命周期验收课程 12
+    - time: 10月10日 09:12
+  - button "更多操作 生命周期验收课程 12":
+  - button "生命周期验收课程 11 10月10日 09:11":
+    - generic: 生命周期验收课程 11
+    - time: 10月10日 09:11
+  - button "更多操作 生命周期验收课程 11":
+  - button "生命周期验收课程 10 10月10日 09:10":
+    - generic: 生命周期验收课程 10
+    - time: 10月10日 09:10
+  - button "更多操作 生命周期验收课程 10":
+  - button "生命周期验收课程 09 10月10日 09:09":
+    - generic: 生命周期验收课程 09
+    - time: 10月10日 09:09
+  - button "更多操作 生命周期验收课程 09":
+  - button "生命周期验收课程 08 10月10日 09:08":
+    - generic: 生命周期验收课程 08
+    - time: 10月10日 09:08
+  - button "更多操作 生命周期验收课程 08":
+  - button "加载更多课程": 加载更多
+  - heading "我的教材 1" [level=2]:
+    - text: 我的教材
+    - generic: "1"
+  - button "打开教材 教材-fixture.pdf":
+    - generic: 教材-fixture.pdf
+  - generic: 为你的好奇心，留一间课堂
+- main:
+  - navigation "学习导航":
+    - generic: 我的课堂
+    - group "界面风格":
+      - button "轻盈":
+        - generic: 轻盈
+      - button "书香" [pressed]:
+        - generic: 书香
+    - button "收起教材" [pressed]:
+      - generic: 收起教材
+    - link "课后练习":
+      - /url: /practice
+      - generic: 课后练习
+    - link "学习资料":
+      - /url: /profile
+      - generic: 学习资料
+    - link "模型设置":
+      - /url: /
+  - text: 开始新的学习
+  - link "配置模型":
+    - /url: /
+  - generic: 授课方式
+  - combobox "授课方式":
+    - option "教授式教学模板 · 自动适配主题" [selected]
+    - option "自定义 Prompt · 使用自己的要求"
+  - generic "从问题出发，讲清为什么 · 查看教学方式"
+  - paragraph: 未添加课件时使用明确标注的自拟例子。输入任何学习主题即可，目标与大纲会自动适配。长课按单元生成，请留出等待时间。
+  - textbox "学习主题":
+    - /placeholder: 今天想学什么？例如：SQL 查询基础，重点讲清 JOIN 与 GROUP BY。也可以补充你的基础和要求…
+    - text: 保留的新课主题
+  - button "添加教材":
+    - generic: 添加教材
+  - button "生成课程":
+  - region "PDF 教材预览":
+    - generic "教材-fixture.pdf"
+    - button "PDF 上一页" [disabled]:
+    - generic: 1 / 1
+    - button "PDF 下一页" [disabled]:
+    - button "关闭 PDF":
+    - generic: Synthetic textbook for lifecycle acceptance. No user data.
+  - heading "生命周期验收课程 35" [level=1]
+  - paragraph: 点击章节标题，聚焦问答范围
+  - heading "生命周期验收" [level=1]:
+    - button "生命周期验收"
+  - paragraph: 这份讲义仅用于临时浏览器验收。
+  - heading "保留学习资料" [level=2]:
+    - button "保留学习资料"
+  - paragraph: 归档仍可阅读教材与问答。删除可恢复，文件仍保留。
+  - heading "练习" [level=2]:
+    - button "练习"
+  - paragraph: 恢复不会新建课程 ID。
+- complementary:
+  - heading "随堂问答" [level=2]
+  - paragraph: 把不懂的地方，聊明白
+  - button "收起问答" [expanded]:
+  - generic "课程问答记录":
+    - paragraph: 归档是否可继续学习？
+    - paragraph: 可以，课程内容和教材均保留。
+  - generic "全课问答"
+  - textbox "课程问题":
+    - /placeholder: 有什么想进一步理解的？
+  - button "发送问题" [disabled]:
+  - paragraph: Enter 发送 · Shift + Enter 换行

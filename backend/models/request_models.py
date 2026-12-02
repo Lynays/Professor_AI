@@ -1,4 +1,11 @@
 from pydantic import BaseModel, Field, field_validator
+from typing import Literal
+
+
+class LectureLifecycleRequest(BaseModel):
+    action: Literal['archive', 'unarchive', 'trash', 'restore']
+    expected_revision: int = Field(ge=0, strict=True)
+    model_config = {'extra': 'forbid'}
 
 
 class ChatRequest(BaseModel):

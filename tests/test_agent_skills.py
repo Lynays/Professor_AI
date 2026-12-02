@@ -1,7 +1,10 @@
 """Real Flow orchestration, a deterministic Agent boundary, and durable API recovery."""
 import hashlib
+import asyncio
 import json
+import sqlite3
 import threading
+import time
 from copy import deepcopy
 from pathlib import Path
 from types import SimpleNamespace
@@ -162,6 +165,95 @@ def test_journal_encrypts_credentials_and_preserves_absolute_cursor(tmp_path):
     assert (store.directory / "credentials.key").stat().st_mode & 0o777 == 0o600
 
 
+def test_task_journal_migration_is_repeatable_and_keeps_legacy_terminal_time(tmp_path):
+    directory=tmp_path/'legacy-workflow';directory.mkdir()
+    database=directory/'tasks.db'
+    with sqlite3.connect(database) as connection:
+        connection.execute("""CREATE TABLE tasks (
+            id TEXT PRIMARY KEY, payload TEXT NOT NULL, credential BLOB,
+            state TEXT, events TEXT NOT NULL DEFAULT '[]',
+            done INTEGER NOT NULL DEFAULT 0, updated REAL NOT NULL)""")
+        connection.execute("INSERT INTO tasks(id,payload,done,updated) VALUES('old','{}',1,12)")
+        connection.commit()
+    store=TaskStore(directory)
+    assert store.get('old')['finished_at']==12
+    reopened=TaskStore(directory)
+    assert reopened.get('old')['finished_at']==12
+    with sqlite3.connect(database) as connection:
+        assert connection.execute('SELECT version,checksum FROM schema_migrations').fetchall()[0][0]==1
+
+
+def test_task_journal_migration_rolls_back_interruption_and_checks_checksum(tmp_path,monkeypatch):
+    import backend.runtime.task_store as task_store_module
+    directory=tmp_path/'interrupt-workflow'
+    migrations=tmp_path/'migrations';migrations.mkdir()
+    script=migrations/'001_interrupted.sql'
+    script.write_text('ALTER TABLE tasks ADD COLUMN finished_at REAL;\nINVALID SQL;\n')
+    monkeypatch.setattr(task_store_module,'_MIGRATIONS_DIR',migrations)
+    with pytest.raises(sqlite3.OperationalError): TaskStore(directory)
+    script.write_text('ALTER TABLE tasks ADD COLUMN finished_at REAL;\n')
+    store=TaskStore(directory)
+    assert 'finished_at' in {row[1] for row in sqlite3.connect(store.path).execute('PRAGMA table_info(tasks)')}
+    with sqlite3.connect(store.path) as connection:
+        connection.execute("UPDATE schema_migrations SET checksum='wrong'")
+    with pytest.raises(RuntimeError,match='checksum mismatch'): TaskStore(directory)
+
+
+def test_expired_task_cleanup_is_bounded_and_preserves_active_rows(tmp_path,monkeypatch):
+    store=TaskStore(tmp_path/'workflow')
+    monkeypatch.setattr('backend.runtime.task_store.settings.TASK_TTL_SECONDS',10)
+    for task_id in ('old-a','old-b','recent','active'):
+        store.create(task_id,{'prompt':'synthetic'},'')
+    for task_id in ('old-a','old-b','recent'):
+        store.finish(task_id)
+    with store._connection(write=True) as connection:
+        connection.execute("UPDATE tasks SET finished_at=0,updated=0 WHERE id IN ('old-a','old-b')")
+        connection.execute("UPDATE tasks SET finished_at=15,updated=15 WHERE id='recent'")
+    assert store.prune(limit=1,now=20)==1
+    assert store.get('old-a') is None and store.get('old-b') is not None
+    assert store.get('active') is not None and store.get('recent') is not None
+    assert store.prune(limit=1,now=20)==1
+    assert store.get('old-b') is None and store.get('active') is not None
+
+
+def test_expired_progress_read_does_not_extend_task_retention(tmp_path,monkeypatch):
+    store=TaskStore(tmp_path/'workflow')
+    store.create('expired',{'prompt':'synthetic'},'');store.finish('expired')
+    with store._connection(write=True) as connection:
+        connection.execute("UPDATE tasks SET finished_at=0,updated=0 WHERE id='expired'")
+    monkeypatch.setattr('backend.runtime.task_store.settings.TASK_TTL_SECONDS',10)
+    monkeypatch.setattr('backend.runtime.task_store.time.time',lambda:10)
+    assert store.progress('expired') is None
+    assert store.get('expired')['updated']==0
+
+
+def test_lifespan_maintenance_retries_and_runs_until_cancelled(monkeypatch):
+    import backend.app as app_module
+    from backend.config import settings
+    calls=[]
+    def prune():
+        calls.append(1)
+        if len(calls)==1:
+            raise RuntimeError('synthetic failure')
+    monkeypatch.setattr(app_module,'_prune_task_logs',prune)
+    monkeypatch.setattr(settings,'TASK_CLEANUP_INTERVAL_SECONDS',1)
+    real_sleep=asyncio.sleep
+    async def yield_soon(_seconds):
+        await real_sleep(0)
+    monkeypatch.setattr(app_module.asyncio,'sleep',yield_soon)
+    async def exercise():
+        worker=asyncio.create_task(app_module._maintain_task_logs())
+        while len(calls)<3:
+            await real_sleep(.001)
+        worker.cancel()
+        try:
+            await worker
+        except asyncio.CancelledError:
+            pass
+    asyncio.run(exercise())
+    assert len(calls)>=3
+
+
 def seed_recoverable(sessions, directory, *, prefix=3, status="running", pdf=False):
     snapshot = completed_state(pdf=pdf)
     snapshot["completed"] = list(STEPS[:prefix])
@@ -257,10 +349,20 @@ def test_new_job_routes_through_real_flow_and_keeps_contract(system, monkeypatch
 
 def test_openapi_and_frontend_api_sources_match_frozen_baseline():
     root = Path(__file__).resolve().parents[1]
-    assert app.openapi() == json.loads((root / "docs/evidence/refactor/openapi-baseline.json").read_text())
+    expected_openapi = json.loads((root / "docs/evidence/refactor/openapi-baseline.json").read_text())
+    extension = json.loads((root / "docs/evidence/lecture-lifecycle-2026-10-11/openapi-extension.json").read_text())
+    assert set(extension['paths']) == {'/api/lecture-library', '/api/lecture/{lecture_id}/lifecycle'}
+    assert not set(extension['paths']) & set(expected_openapi['paths'])
+    assert not set(extension['schemas']) & set(expected_openapi['components']['schemas'])
+    expected_openapi['paths'].update(extension['paths'])
+    expected_openapi['components']['schemas'].update(extension['schemas'])
+    assert app.openapi() == expected_openapi
     baseline = json.loads((root / "docs/evidence/refactor/frontend-baseline.json").read_text())
     # UI changes are now explicitly authorized; protect the API contracts instead.
     expected = {name: sha for name, sha in baseline.items() if name.startswith("frontend/src/api/")}
+    api_extension = json.loads((root / "docs/evidence/lecture-lifecycle-2026-10-11/frontend-api-extension.json").read_text())
+    assert set(api_extension) == {'frontend/src/api/lectureLibrary.ts'}
+    expected.update(api_extension)
     actual = {str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest()
               for p in sorted((root / "frontend/src/api").rglob("*")) if p.is_file()}
     assert actual == expected

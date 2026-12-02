@@ -1,0 +1,125 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+const mocks = vi.hoisted(() => ({ detail: vi.fn(), start: vi.fn(), status: vi.fn(), stream: vi.fn() }));
+vi.mock("../api/lecture", () => ({ fetchLectureDetail: mocks.detail, startLecture: mocks.start }));
+vi.mock("../services/lectureTaskClient", () => ({ fetchLectureTask: mocks.status, subscribeLectureProgress: mocks.stream }));
+vi.mock("../api/lectureLibrary", () => ({ fetchLectureLibrary: vi.fn(async () => ({ items: [], next_cursor: null, counts: { active: 0, archived: 0, trash: 0 } })) }));
+vi.mock("../api/history", () => ({ fetchPDFHistory: vi.fn(async () => []) }));
+const detail = { id: 7, title: "SQL", markdown: "完成的正文", status: "completed", error: null, sections: [], chats: [], pdf_path: null, pdf_name: null, created_at: "2026-10-10" };
+const running = { task_id: "task", lecture_id: 7, status: "running", error: null };
+const flush = async () => { for (let n = 0; n < 12; n++) await Promise.resolve(); };
+async function setup() {
+  const service = (await import("../services/lectureService")).default;
+  const tasks = (await import("../store/taskStore")).useTaskStore;
+  const reader = (await import("../store/lectureStore")).useLectureStore;
+  const history = (await import("../store/historyStore")).useHistoryStore;
+  tasks.getState().startTask("task");
+  mocks.detail.mockResolvedValue(detail);
+  mocks.stream.mockReturnValue(vi.fn());
+  return { service, tasks, reader, history };
+}
+beforeEach(() => { vi.resetModules(); vi.resetAllMocks(); sessionStorage.clear(); vi.useFakeTimers(); });
+afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
+describe("任务恢复边界", () => {
+  it("已完成任务刷新当前正在阅读的同一课程", async () => {
+    const { service, reader, history } = await setup();
+    history.getState().selectLecture(7);
+    reader.getState().setLecture(7, "SQL", "", [], "generating");
+    mocks.status.mockResolvedValue({ ...running, status: "completed" });
+    await service.restoreTasks();
+    expect(reader.getState().status).toBe("completed");
+    expect(reader.getState().markdown).toBe(detail.markdown);
+  });
+  it("恢复中的任务失败后不重新订阅已失败任务", async () => {
+    const { service, tasks } = await setup();
+    mocks.status.mockResolvedValueOnce(running).mockResolvedValue({ ...running, status: "failed", error: "模型失败" });
+    const restored = service.restoreTasks();
+    await flush();
+    mocks.stream.mock.calls[0][1].onError("连接结束");
+    await flush();
+    const subscriptions = mocks.stream.mock.calls.length;
+    if (subscriptions > 1) mocks.stream.mock.calls.at(-1)![1].onResult(detail);
+    await restored;
+    expect(subscriptions).toBe(1);
+    expect(tasks.getState().tasksById.task.status).toBe("failed");
+  });
+  it("终态之后迟到的运行中查询不能重新激活任务", async () => {
+    const { service, tasks } = await setup();
+    let respond!: (value: typeof running) => void;
+    mocks.status.mockResolvedValueOnce(running).mockReturnValueOnce(new Promise(resolve => { respond = resolve; }));
+    const restored = service.restoreTasks();
+    await flush();
+    const handlers = mocks.stream.mock.calls[0][1];
+    handlers.onDisconnect();
+    await flush();
+    handlers.onResult(detail);
+    await restored;
+    respond(running);
+    await flush();
+    expect(tasks.getState().tasksById.task.status).toBe("completed");
+    expect(tasks.getState().activeTaskIds).toEqual([]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+  it("多次联网通知只共用一次在途状态查询", async () => {
+    const { service } = await setup();
+    let respond!: (value: typeof running) => void;
+    mocks.status.mockResolvedValueOnce(running).mockReturnValue(new Promise(resolve => { respond = resolve; }));
+    const restored = service.restoreTasks();
+    await flush();
+    mocks.stream.mock.calls[0][1].onDisconnect();
+    window.dispatchEvent(new Event("online"));
+    window.dispatchEvent(new Event("online"));
+    await flush();
+    const count = mocks.status.mock.calls.length;
+    respond({ ...running, status: "completed" });
+    await restored;
+    expect(count).toBe(2);
+  });
+  it("恢复期间切换到其他课程时不抢占阅读", async () => {
+    const { service, reader, history } = await setup();
+    let respond!: (value: typeof detail) => void;
+    mocks.status.mockResolvedValue({ ...running, status: "completed" });
+    mocks.detail.mockReturnValueOnce(new Promise(resolve => { respond = resolve; }));
+    history.getState().selectLecture(7);
+    const restored = service.restoreTasks();
+    await flush();
+    history.getState().selectLecture(8);
+    reader.getState().setLecture(8, "另一门课", "其他正文");
+    respond(detail);
+    await restored;
+    expect(reader.getState().id).toBe(8);
+    expect(history.getState().currentLectureId).toBe(8);
+  });
+  it("离线恢复不创建流，联网核对后只创建一个连接", async () => {
+    const { service, tasks } = await setup();
+    const online = vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+    mocks.status.mockRejectedValueOnce(new Error("离线")).mockResolvedValue(running);
+    const restored = service.restoreTasks();
+    await flush();
+    expect(mocks.stream).not.toHaveBeenCalled();
+    expect(tasks.getState().tasksById.task.connectionState).toBe("offline");
+    online.mockReturnValue(true);
+    window.dispatchEvent(new Event("online"));
+    await flush();
+    expect(mocks.stream).toHaveBeenCalledTimes(1);
+    mocks.stream.mock.calls[0][1].onResult(detail);
+    await restored;
+    expect(vi.getTimerCount()).toBe(0);
+  });
+  it("终态后迟到的查询错误不覆盖完成状态", async () => {
+    const { service, tasks } = await setup();
+    let reject!: (value: unknown) => void;
+    mocks.status.mockResolvedValueOnce(running).mockReturnValueOnce(new Promise((_resolve, no) => { reject = no; }));
+    const restored = service.restoreTasks();
+    await flush();
+    const handlers = mocks.stream.mock.calls[0][1];
+    handlers.onDisconnect();
+    await flush();
+    handlers.onResult(detail);
+    await restored;
+    reject({ response: { status: 404 } });
+    await flush();
+    expect(tasks.getState().tasksById.task.status).toBe("completed");
+    expect(tasks.getState().tasksById.task.error).toBeNull();
+  });
+
+});

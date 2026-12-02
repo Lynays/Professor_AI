@@ -1,25 +1,36 @@
 import { LoaderCircle, Check, Circle } from "lucide-react";
 import { useLectureStore } from "../../store/lectureStore";
+import { useTaskStore } from "../../store/taskStore";
 export default function LectureProgress() {
-  const progress = useLectureStore((state) => state.progress);
-  const loading = useLectureStore((state) => state.loading);
-  if (!progress.error && !loading) return null;
+  const detailError = useLectureStore((state) => state.detailError);
+  const submitting = useTaskStore((state) => state.submitting);
+  const submissionError = useTaskStore((state) => state.submissionError);
+  const currentTaskId = useTaskStore((state) => state.currentTaskId);
+  const task = useTaskStore((state) => currentTaskId ? state.tasksById[currentTaskId] : undefined);
+  const progress = task || { steps: [], completedCount: 0, error: null, status: "failed", connectionState: "connecting" };
+  const error = progress.error || submissionError;
+  const loading = submitting || task?.status === "queued" || task?.status === "running";
+  if (!error && !loading && task?.status !== "completed") return detailError ? <p className="notice error" role="alert">{detailError}</p> : null;
   const current =
     progress.steps[progress.completedCount] ||
-    (progress.steps.length ? "正在保存课程…" : "正在准备课程…");
+    (task?.status === "completed" ? "课程已生成" : progress.steps.length ? "正在保存课程…" : "正在准备课程…");
   return (
-    <section className="lectureProgress">
-      {progress.error ? (
+    <>
+      {detailError && <p className="notice error" role="alert">{detailError}</p>}
+      <section className="lectureProgress">
+      {error ? (
         <p className="notice error" role="alert">
-          {progress.error}
+          {error}
         </p>
       ) : (
         <>
           <div className="progressHeading" role="status">
-            <LoaderCircle size={17} className="spin" />
+            {task?.status === "completed" ? <Check size={17} /> : <LoaderCircle size={17} className="spin" />}
             <span>{current}</span>
+            {task?.connectionState === "polling" && <span className="muted">正在核对任务状态…</span>}
+            {task?.connectionState === "offline" && <span className="muted">网络已断开，恢复后继续连接</span>}
             <span className="muted">
-              {progress.completedCount} / {progress.steps.length || "…"}
+              {progress.completedCount} / {progress.steps.length || (loading ? "…" : 0)}
             </span>
           </div>
           {progress.steps.length > 0 && (
@@ -51,6 +62,6 @@ export default function LectureProgress() {
           )}
         </>
       )}
-    </section>
+    </section></>
   );
 }

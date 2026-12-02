@@ -1,0 +1,7 @@
+COMMAND: npm run lint
+
+> frontend@0.0.0 lint
+> eslint .
+
+
+EXIT_CODE: 0

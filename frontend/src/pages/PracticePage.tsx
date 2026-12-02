@@ -23,7 +23,7 @@ export default function PracticePage() {
   const title = useLectureStore((state) => state.title);
   const status = useLectureStore((state) => state.status);
   const loading = useLectureStore((state) => state.detailLoading);
-  const loadError = useLectureStore((state) => state.progress.error);
+  const loadError = useLectureStore((state) => state.detailError);
   const selectedId = useHistoryStore((state) => state.currentLectureId);
   const session = usePracticeStore(
     (state) => state.sessions[lectureId] || emptyPractice,

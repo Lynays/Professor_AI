@@ -2,6 +2,7 @@ import { create } from "zustand";
 import { generatePractice, submitPractice } from "../api/practice";
 import type { GeneratedPractice, PracticeResult } from "../api/practice";
 import { errorMessage } from "../api/axios";
+import LectureService from "../services/lectureService";
 export interface PracticeSession {
   practice?: GeneratedPractice;
   answers: Record<number, string>;
@@ -19,8 +20,10 @@ interface PracticeStore {
   answer: (lectureId: number, questionId: number, value: string) => void;
   generate: (lectureId: number) => Promise<void>;
   submit: (lectureId: number) => Promise<void>;
+  clearLecture: (lectureId: number) => void;
 }
 export const usePracticeStore = create<PracticeStore>((set, get) => {
+  const versions = new Map<number, number>();
   const patch = (id: number, values: Partial<PracticeSession>) =>
     set((state) => ({
       sessions: {
@@ -30,6 +33,10 @@ export const usePracticeStore = create<PracticeStore>((set, get) => {
     }));
   return {
     sessions: {},
+    clearLecture: (id) => {
+      versions.set(id, (versions.get(id) || 0) + 1);
+      set(state => { const sessions = { ...state.sessions }; delete sessions[id]; return { sessions }; });
+    },
     answer: (id, questionId, value) => {
       const session = get().sessions[id];
       if (!session || session.busy || session.result) return;
@@ -37,22 +44,30 @@ export const usePracticeStore = create<PracticeStore>((set, get) => {
     },
     generate: async (id) => {
       if (!id || get().sessions[id]?.busy) return;
+      const version = versions.get(id) || 0;
       patch(id, { busy: "generate", error: "" });
       try {
+        const practice = await generatePractice(id);
+        if ((versions.get(id) || 0) !== version) return;
         patch(id, {
-          practice: await generatePractice(id),
+          practice,
           answers: {},
           result: undefined,
         });
       } catch (error) {
-        patch(id, { error: errorMessage(error) });
+        if ((versions.get(id) || 0) !== version) return;
+        if ((error as { response?: { status?: number } })?.response?.status === 404) {
+          if (!await LectureService.verifyAccess(id)) return;
+        }
+        if ((versions.get(id) || 0) === version) patch(id, { error: errorMessage(error) });
       } finally {
-        patch(id, { busy: null });
+        if ((versions.get(id) || 0) === version) patch(id, { busy: null });
       }
     },
     submit: async (id) => {
       const session = get().sessions[id];
       if (!session?.practice || session.busy || session.result) return;
+      const version = versions.get(id) || 0;
       patch(id, { busy: "submit", error: "" });
       try {
         const result = await submitPractice({
@@ -62,11 +77,15 @@ export const usePracticeStore = create<PracticeStore>((set, get) => {
             answer: session.answers[q.id] || "",
           })),
         });
-        patch(id, { result });
+        if ((versions.get(id) || 0) === version) patch(id, { result });
       } catch (error) {
-        patch(id, { error: errorMessage(error) });
+        if ((versions.get(id) || 0) !== version) return;
+        if ((error as { response?: { status?: number } })?.response?.status === 404) {
+          if (!await LectureService.verifyAccess(id)) return;
+        }
+        if ((versions.get(id) || 0) === version) patch(id, { error: errorMessage(error) });
       } finally {
-        patch(id, { busy: null });
+        if ((versions.get(id) || 0) === version) patch(id, { busy: null });
       }
     },
   };
