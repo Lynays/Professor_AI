@@ -86,7 +86,7 @@ sudo systemctl reload nginx
 - `proxy_pass http://127.0.0.1:8000` 不带尾部 URI，保留 FastAPI 要求的 `/api` 前缀。
 - `proxy_buffering off`，让 SSE 进度逐条到达浏览器。
 - `proxy_read_timeout 1800s`，容纳长任务；后端 SSE 还会发送心跳。
-- `client_max_body_size 25m`，为 20 MiB PDF 加 multipart 开销留空间。
+- `client_max_body_size 0`，不限制 PDF 上传体积。
 - `try_files ... /index.html`，支持刷新 `/lecture` 等 React 路由。
 
 参数语义见 [Nginx 官方代理文档](https://nginx.org/en/docs/http/ngx_http_proxy_module.html) 和 [Uvicorn 部署文档](https://www.uvicorn.org/deployment/)。
@@ -119,7 +119,7 @@ Node 只用于安装、测试和构建前端；生产用 Nginx 托管静态产�
 
 ## 需要调整后端设置时
 
-打开项目根目录的 `.env`，修改后重启后端。一般只在修改文件存放位置、上传大小或模型请求等待时间时需要这些设置。
+打开项目根目录的 `.env`，修改后重启后端。一般只在修改文件存放位置或模型请求等待时间时需要这些设置。
 
 | 后端变量 | 默认值 / 用途 |
 | --- | --- |
@@ -129,10 +129,8 @@ Node 只用于安装、测试和构建前端；生产用 Nginx 托管静态产�
 | `STORAGE_DIR` | `backend/storage` |
 | `UPLOAD_DIR` / `MARKDOWN_DIR` | `backend/storage/uploads` / `backend/storage/markdown` |
 | `VECTOR_DIR` / `PROFILE_DIR` | 预留的数据子目录 |
-| `MAX_UPLOAD_BYTES` | `20971520`，即单个 PDF 上限 20 MiB |
-| `MAX_PDF_TEXT_CHARS` | `200000`，PDF 文本与提取表格总长度上限 |
 | `MAX_GENERATION_CONCURRENCY` | `2`，同一进程同时生成课程的上限 |
-| `MODEL_REQUEST_TIMEOUT_SECONDS` | `180`，单次模型请求超时 |
+| `MODEL_REQUEST_TIMEOUT_SECONDS` | `360`，单次模型请求超时 |
 | `TASK_TTL_SECONDS` | `3600`，已结束任务进度的保留时间 |
 | `OTEL_SDK_DISABLED` / `CREWAI_DISABLE_TELEMETRY` | 示例设为 `true`，关闭 CrewAI 遥测 |
 

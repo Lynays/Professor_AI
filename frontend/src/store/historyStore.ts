@@ -19,6 +19,7 @@ interface HistoryStore {
   addLecture: (item: LectureHistory) => void;
   removeLecture: (id: number) => void;
   selectLecture: (id: number) => void;
+  clearSelection: () => void;
   setPDFs: (items: PDFHistory[]) => void;
   addPDF: (item: PDFHistory) => void;
   removePDF: (id: number) => void;
@@ -36,8 +37,7 @@ export const useHistoryStore = create<HistoryStore>()(
     (set) => ({
       lectures: [],
       pdfs: [],
-      setLectures: (lectures) =>
-        set((state) => ({ lectures: merge(lectures, state.lectures) })),
+      setLectures: (lectures) => set({ lectures: merge(lectures, []) }),
       addLecture: (item) =>
         set((state) => ({ lectures: merge([item], state.lectures) })),
       removeLecture: (id) =>
@@ -45,7 +45,8 @@ export const useHistoryStore = create<HistoryStore>()(
           lectures: state.lectures.filter((item) => item.id !== id),
         })),
       selectLecture: (currentLectureId) => set({ currentLectureId }),
-      setPDFs: (pdfs) => set((state) => ({ pdfs: merge(pdfs, state.pdfs) })),
+      clearSelection: () => set({ currentLectureId: undefined, currentPDFId: undefined }),
+      setPDFs: (pdfs) => set({ pdfs: merge(pdfs, []) }),
       addPDF: (item) => set((state) => ({ pdfs: merge([item], state.pdfs) })),
       removePDF: (id) =>
         set((state) => ({ pdfs: state.pdfs.filter((item) => item.id !== id) })),

@@ -1,5 +1,36 @@
 from pydantic import BaseModel, Field
 from backend.models.ai_models import LearningProfile
+from typing import Literal
+
+
+class LectureLibraryItem(BaseModel):
+    id: int
+    title: str
+    status: str
+    lifecycle: Literal['active', 'archived', 'trashed']
+    created_at: str
+    archived_at: str | None
+    deleted_at: str | None
+    lifecycle_revision: int
+    allowed_actions: list[Literal['archive', 'unarchive', 'trash', 'restore']]
+    blocked_reason: str | None
+
+
+class LectureLibraryCounts(BaseModel):
+    active: int
+    archived: int
+    trash: int
+
+
+class LectureLibraryResponse(BaseModel):
+    items: list[LectureLibraryItem]
+    next_cursor: str | None
+    counts: LectureLibraryCounts
+
+
+class LectureLifecycleResponse(BaseModel):
+    success: bool = True
+    lecture: LectureLibraryItem
 
 
 class ApiResponse(BaseModel):

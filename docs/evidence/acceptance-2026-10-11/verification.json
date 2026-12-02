@@ -1,0 +1,15 @@
+{
+  "target_branch": "codex/s1-compatibility-fixes",
+  "source_hashes_verified": 176,
+  "diff_check": "passed",
+  "reverse_patch_check": "passed",
+  "business_files_changed_this_acceptance": [
+    "frontend/src/services/lectureService.ts"
+  ],
+  "tests_added": [
+    "frontend/src/test/taskLifecycle.test.ts"
+  ],
+  "existing_markdown_modified": false,
+  "committed": false,
+  "pushed": false
+}

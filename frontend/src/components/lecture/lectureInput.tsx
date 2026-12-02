@@ -2,24 +2,31 @@ import { useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { Paperclip, X, Sparkles, LoaderCircle, ArrowUp } from "lucide-react";
 import { useSettingsStore } from "../../store/settingsStore";
-import { useLectureStore } from "../../store/lectureStore";
+import { useTaskStore } from "../../store/taskStore";
+import { useComposerStore } from "../../store/composerStore";
 import LectureService from "../../services/lectureService";
 import { teachingPrompt, universalTeachingStyle } from "../../teachingTemplates";
 export default function LectureInput() {
-  const [prompt, setPrompt] = useState("");
-  const [templateId, setTemplateId] = useState(universalTeachingStyle.id);
-  const template = templateId ? universalTeachingStyle : undefined;
+  const mode = useComposerStore((state) => state.mode);
+  const templateId = useComposerStore((state) => state.templateId);
+  const topic = useComposerStore((state) => state.topic);
+  const customPrompt = useComposerStore((state) => state.customPrompt);
+  const composer = useComposerStore.getState();
+  const prompt = mode === "template" ? topic : customPrompt;
+  const setPrompt = mode === "template" ? composer.setTopic : composer.setCustomPrompt;
+  const template = mode === "template" ? universalTeachingStyle : undefined;
   const [pdf, setPDF] = useState<File>();
   const [error, setError] = useState("");
   const fileInput = useRef<HTMLInputElement>(null);
   const settings = useSettingsStore((state) => state.settings);
-  const loading = useLectureStore((state) => state.loading);
+  const loading = useTaskStore((state) => state.submitting || state.activeTaskIds.length > 0);
   function removePDF() {
     setPDF(undefined);
     if (fileInput.current) fileInput.current.value = "";
   }
   async function start() {
-    if (useLectureStore.getState().loading || !prompt.trim()) return;
+    const taskState = useTaskStore.getState();
+    if (taskState.submitting || taskState.activeTaskIds.length > 0 || !prompt.trim()) return;
     if (!settings.model.trim()) {
       setError("请先在模型设置中选择模型。");
       return;
@@ -32,13 +39,13 @@ export default function LectureInput() {
     setError("");
     try {
       await LectureService.start(
-        teachingPrompt(templateId, prompt),
+        mode === "template" ? teachingPrompt(templateId, prompt) : prompt,
         pdf,
         settings.apiKey,
         settings.model,
         settings.local,
       );
-      setPrompt("");
+      useComposerStore.getState().clearDraft(mode);
       removePDF();
     } catch {
       /* The progress panel retains the generation error. */
@@ -58,8 +65,13 @@ export default function LectureInput() {
         </div>
         <div className="teachingTemplateRow">
           <label htmlFor="teaching-template">授课方式</label>
-          <select id="teaching-template" value={templateId} disabled={loading}
-            onChange={(event) => setTemplateId(event.target.value)}>
+          <select id="teaching-template" value={mode === "template" ? templateId : ""} disabled={loading}
+            onChange={(event) => {
+              if (event.target.value) {
+                useComposerStore.getState().setTemplateId(event.target.value);
+                useComposerStore.getState().setMode("template");
+              } else useComposerStore.getState().setMode("custom");
+            }}>
             <option value={universalTeachingStyle.id}>教授式教学模板 · 自动适配主题</option>
             <option value="">自定义 Prompt · 使用自己的要求</option>
           </select>
@@ -80,14 +92,14 @@ export default function LectureInput() {
           </div>
         </details>}
         {template && <p className="teachingTemplateHint">
-          {pdf ? "将优先使用上传课件中的表格与例子。" : "未添加课件时使用明确标注的自拟例子。"}
+          {pdf ? "将优先使用上传课件中的表格与例子。刷新页面后需重新选择 PDF。" : "未添加课件时使用明确标注的自拟例子。"}
           输入任何学习主题即可，目标与大纲会自动适配。长课按单元生成，请留出等待时间。
         </p>}
         {!template && <p className="teachingTemplateHint">直接输入你的完整 Prompt，可自行指定角色、学生背景、授课方法、范围和长度。</p>}
         <textarea
           className="lecturePrompt"
           aria-label="学习主题"
-          placeholder={template ? "今天想学什么？例如：SQL 查询基础，重点讲清 JOIN 与 GROUP BY。也可以补充你的基础和要求…" : "输入你自己的完整 Prompt：学习主题、角色、学生背景、教学目标与授课要求…"}
+          placeholder={mode === "template" ? "今天想学什么？例如：SQL 查询基础，重点讲清 JOIN 与 GROUP BY。也可以补充你的基础和要求…" : "输入你自己的完整 Prompt：学习主题、角色、学生背景、教学目标与授课要求…"}
           value={prompt}
           disabled={loading}
           onChange={(e) => setPrompt(e.target.value)}
@@ -115,11 +127,6 @@ export default function LectureInput() {
                 if (!file) return;
                 if (!/\.pdf$/i.test(file.name)) {
                   setError("请上传 PDF 文件。");
-                  e.target.value = "";
-                  return;
-                }
-                if (file.size > 20 * 1024 * 1024) {
-                  setError("PDF 不能超过 20MB。");
                   e.target.value = "";
                   return;
                 }

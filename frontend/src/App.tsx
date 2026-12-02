@@ -1,10 +1,16 @@
-import { lazy, Suspense } from "react";
+import { lazy, Suspense, useEffect } from "react";
 import { BrowserRouter, Navigate, Routes, Route } from "react-router-dom";
 import Home from "./pages/Home";
+import LectureService from "./services/lectureService";
+import LibraryService from "./services/lectureLibraryService";
 const LecturePage = lazy(() => import("./pages/LecturePage"));
 const PracticePage = lazy(() => import("./pages/PracticePage"));
 const ProfilePage = lazy(() => import("./pages/ProfilePage"));
 export default function App() {
+  useEffect(() => {
+    void LectureService.restoreTasks();
+    return LibraryService.startSync();
+  }, []);
   return (
     <BrowserRouter>
       <Suspense

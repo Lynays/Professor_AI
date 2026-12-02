@@ -1,5 +1,6 @@
 """Durable lecture admission, execution, recovery and business-data delivery."""
 import asyncio
+import re
 import threading
 import uuid
 from pathlib import Path
@@ -16,12 +17,35 @@ from backend.database.models import Lecture, GenerationTask, Practice
 from backend.services.markdown_service import MarkdownService
 from backend.services.content_service import pdf_url, read_markdown
 from backend.services.profile_service import ProfileService
+from backend.services.lecture_access import get_accessible_lecture, lecture_write_transaction
 from backend.workflows.models import STEP_LABELS, LectureState
 from backend.teaching_templates.registry import resolve_request, course_prompt
 from backend.teaching_templates.models import TeachingSpec
 
 _slots = threading.BoundedSemaphore(settings.MAX_GENERATION_CONCURRENCY)
 _background = set()
+_STRUCTURED_PROMPT = re.compile(
+    r"^(?:role|student|teacher|professor|objective|objectives|requirements|context|角色|学生|教师|目标|要求|背景)\s*[:：]",
+    re.IGNORECASE,
+)
+_EXPLICIT_TITLE = re.compile(r"^(?:course\s+title|title|课程标题|课程主题)\s*[:：]\s*(.+)$", re.IGNORECASE)
+
+
+def _initial_lecture_title(spec, prompt):
+    if spec.title and spec.title.strip():
+        return spec.title.strip()[:120]
+    request = (spec.raw_request or prompt or "").strip()
+    lines = [line.strip() for line in request.splitlines() if line.strip()]
+    for line in lines[:20]:
+        match = _EXPLICIT_TITLE.match(line)
+        if match and match.group(1).strip():
+            return match.group(1).strip()[:120]
+    if not lines:
+        return "正在规划课程"
+    if _STRUCTURED_PROMPT.match(lines[0]):
+        return "自定义课程"
+    title = re.sub(r"^(?:主题|课程主题)\s*[:：]\s*", "", lines[0], flags=re.IGNORECASE)
+    return title[:120].strip() or "正在规划课程"
 
 
 class LectureService:
@@ -51,14 +75,16 @@ class LectureService:
             pdf_name = None
             if pdf_file:
                 pdf_name = Path(pdf_file.filename or "material.pdf").name
-                pdf_bytes = await pdf_file.read(settings.MAX_UPLOAD_BYTES + 1)
-                if len(pdf_bytes) > settings.MAX_UPLOAD_BYTES:
-                    raise HTTPException(413, "PDF 超过上传大小限制")
-                if not pdf_name.lower().endswith(".pdf") or not pdf_bytes.startswith(b"%PDF-"):
+                if not pdf_name.lower().endswith(".pdf"):
                     raise HTTPException(422, "请上传有效 PDF 文件")
                 settings.UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
                 pdf_path = settings.UPLOAD_DIR / f"{uuid.uuid4()}_{pdf_name}"
-                pdf_path.write_bytes(pdf_bytes)
+                with pdf_path.open("wb") as destination:
+                    while chunk := await pdf_file.read(1024 * 1024):
+                        destination.write(chunk)
+                with pdf_path.open("rb") as source:
+                    if source.read(5) != b"%PDF-":
+                        raise HTTPException(422, "请上传有效 PDF 文件")
             journal = TaskStore.for_sessions(SessionLocal)
             with SessionLocal() as db:
                 # Inputs and uploaded bytes are durable before the task ID is returned.
@@ -91,7 +117,7 @@ class LectureService:
                     raise ValueError("PDF requires a password")
                 import json
                 texts = []
-                has_content, total_chars = False, 0
+                has_content = False
                 for index, page in enumerate(document):
                     text = page.get_text(sort=True)
                     has_content |= bool(text.strip())
@@ -104,15 +130,12 @@ class LectureService:
                         text += "\n[Source tables, verbatim cells]\n" + json.dumps(tables, ensure_ascii=False)
                         has_content |= any(cell and str(cell).strip() for table in tables for row in table for cell in row)
                     texts.append(f"[Page {index + 1}]\n{text}")
-                    total_chars += len(texts[-1]) + 1
-                    if total_chars > settings.MAX_PDF_TEXT_CHARS:
-                        raise ValueError("Excessive PDF text/tables")
                 content = "\n".join(texts)
-                if not has_content or len(content) > settings.MAX_PDF_TEXT_CHARS:
-                    raise ValueError("Missing or excessive PDF text")
+                if not has_content:
+                    raise ValueError("Missing PDF text")
                 return content
         except Exception as exc:
-            raise HTTPException(422, "PDF 无法解析、需要密码或文本超过限制") from exc
+            raise HTTPException(422, "PDF 无法解析、需要密码或没有可提取内容") from exc
 
     @staticmethod
     def _result(lecture, markdown, pdf_name):
@@ -140,6 +163,10 @@ class LectureService:
                 return
             lecture_id = job.lecture_id
             lecture = db.get(Lecture, lecture_id) if lecture_id else None
+            if lecture and lecture.deleted_at is not None:
+                ProgressStore.push(task_id, {"type":"error", "message":"课程已移入回收站或不可用"})
+                terminal_recorded = True
+                return
             if job.status == "completed" and lecture and lecture.status == "completed":
                 # A crash between the business commit and SSE commit must preserve section IDs.
                 ProgressStore.push(task_id, cls._result(lecture, read_markdown(lecture), payload["pdf_name"]))
@@ -154,7 +181,7 @@ class LectureService:
                 payload["pdf_content"] = cls._extract_pdf(payload["pdf_path"])
                 journal.update_payload(task_id, payload)
             if lecture is None:
-                lecture = Lecture(title=(spec.title or payload["prompt"][:40]).strip(), prompt=course_prompt(spec),
+                lecture = Lecture(title=_initial_lecture_title(spec, payload["prompt"]), prompt=course_prompt(spec),
                                   status="generating", pdf_path=payload["pdf_path"] or None, markdown_path="")
                 db.add(lecture)
                 db.flush()
@@ -162,6 +189,7 @@ class LectureService:
             job.status, job.error = "running", None
             lecture.status, lecture.error = "generating", None
             db.commit()
+            db.rollback()
             count = len(state.completed) if state else 0
             credential = journal.credential(task_id) if count < len(STEP_LABELS) else ""
             ModelManager.configure(credential, payload["model"], payload["local"])
@@ -182,23 +210,26 @@ class LectureService:
             markdown = str(result).strip()
             if not markdown:
                 raise ValueError("Empty lecture")
-            md_path = settings.MARKDOWN_DIR / f"{lecture_id}.md"
-            MarkdownService.save_markdown(md_path, markdown)
-            lecture.markdown_path = str(md_path)
             if hasattr(workflow, "state") and workflow.state.teaching_spec:
                 spec = workflow.state.teaching_spec
                 if spec.adaptive and not spec.resolved:
                     raise ValueError("Unresolved teaching course")
-                lecture.prompt = course_prompt(spec)
+            with lecture_write_transaction(db):
+                lecture = get_accessible_lecture(db, lecture_id)
+                job = db.query(GenerationTask).populate_existing().filter_by(id=task_id).one()
+                md_path = settings.MARKDOWN_DIR / f"{lecture_id}.md"
+                MarkdownService.save_markdown(md_path, markdown)
+                lecture.markdown_path = str(md_path)
+                if hasattr(workflow, "state") and workflow.state.teaching_spec:
+                    lecture.prompt = course_prompt(spec)
                 if spec.title:
                     lecture.title = spec.title
-            if not spec.title:
-                topic = workflow.state.request.topic if hasattr(workflow, "state") and workflow.state.request else ""
-                if topic.strip():
-                    lecture.title = topic.strip()[:120]
-            MarkdownService.save_sections(db, lecture_id, markdown)
-            lecture.status, job.status = "completed", "completed"
-            db.commit()
+                else:
+                    topic = workflow.state.request.topic if hasattr(workflow, "state") and workflow.state.request else ""
+                    if topic.strip():
+                        lecture.title = topic.strip()[:120]
+                MarkdownService.save_sections(db, lecture_id, markdown)
+                lecture.status, job.status = "completed", "completed"
             completed = True
             ProgressStore.push(task_id, cls._result(lecture, markdown, payload["pdf_name"]))
             terminal_recorded = True
@@ -209,12 +240,16 @@ class LectureService:
                 md_path.unlink(missing_ok=True)
             message = exc.detail if isinstance(exc, HTTPException) else "课程生成失败，请检查模型配置并重试"
             job = db.get(GenerationTask, task_id)
+            lecture = db.get(Lecture, lecture_id) if lecture_id else None
+            if lecture and lecture.deleted_at is not None:
+                ProgressStore.push(task_id, {"type":"error", "message":"课程已移入回收站或不可用"})
+                terminal_recorded = True
+                return
             # Do not turn a committed course into a failure if event publication failed.
             if job and job.status == "completed":
                 return
             if job:
                 job.status, job.error = "failed", message
-            lecture = db.get(Lecture, lecture_id) if lecture_id else None
             if lecture:
                 lecture.status, lecture.error = "failed", message
             elif journal:
@@ -237,14 +272,15 @@ class LectureService:
     @classmethod
     async def recover(cls):
         journal = TaskStore.for_sessions(SessionLocal)
-        journal.prune()
         resumable = []
         with SessionLocal() as db:
             tasks = db.query(GenerationTask).filter(GenerationTask.status.in_(["queued", "running"])).all()
             for job in tasks:
                 saved = journal.get(job.id)
                 lecture = db.get(Lecture, job.lecture_id) if job.lecture_id else None
-                if saved and not saved["done"]:
+                if lecture and lecture.deleted_at is not None:
+                    job.status, job.error = 'failed', '课程已移入回收站或不可用'
+                elif saved and not saved["done"]:
                     # Validation and credential loading happen inside the isolated worker.
                     resumable.append(job.id)
                 else:
@@ -253,18 +289,24 @@ class LectureService:
                         lecture.status, lecture.error = "failed", job.error
             # Legacy orphan courses have no task/checkpoint to recover.
             active_lectures = {job.lecture_id for job in tasks if job.id in resumable}
-            for lecture in db.query(Lecture).filter_by(status="generating"):
+            for lecture in db.query(Lecture).filter(Lecture.status == "generating", Lecture.deleted_at.is_(None)):
                 if lecture.id not in active_lectures:
                     lecture.status, lecture.error = "failed", "服务重启，任务已中断"
-            db.query(Practice).filter_by(status="grading").update({"status": "generated"})
+            db.query(Practice).filter(Practice.status == "grading", Practice.lecture_id.in_(
+                db.query(Lecture.id).filter(Lecture.deleted_at.is_(None)))).update({"status": "generated"}, synchronize_session=False)
             db.commit()
             # Reconcile a completed DB transaction whose terminal event was interrupted.
             for task_id in journal.unfinished_ids():
                 if task_id in resumable:
                     continue
                 job = db.get(GenerationTask, task_id)
+                lecture = db.get(Lecture, job.lecture_id) if job and job.lecture_id else None
                 if job is None:
                     journal.delete(task_id)
+                elif lecture and lecture.deleted_at is not None:
+                    ProgressStore.create(task_id, journal=journal)
+                    ProgressStore.push(task_id, {"type":"error", "message":"课程已移入回收站或不可用"})
+                    ProgressStore.push_done(task_id)
                 elif job.status in ("completed", "failed"):
                     resumable.append(task_id)
         for task_id in resumable:

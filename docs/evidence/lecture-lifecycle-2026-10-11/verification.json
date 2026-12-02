@@ -1,0 +1,44 @@
+{
+  "recorded_at": "2026-10-11T04:24:21.007340+00:00",
+  "branch": "codex/s1-compatibility-fixes",
+  "head": "7f33febe76d6375a4c8fa72d3e0f6502990a2c9c",
+  "backend": {
+    "passed": 128,
+    "failed": 3,
+    "skipped": 0,
+    "exit_code": 1,
+    "log": "backend-L3-verified.log",
+    "remaining": "same three B08 Markdown freeze failures as baseline"
+  },
+  "frontend": {
+    "passed": 49,
+    "failed": 0,
+    "skipped": 0,
+    "exit_code": 0,
+    "log": "frontend-L3-verified-1.log",
+    "lint_exit_code": 0,
+    "build_exit_code": 0
+  },
+  "existing_task_resume": {
+    "passed": 7,
+    "log": "frontend-L3-seven-resume-1.log",
+    "also_in_final_full_suite": true
+  },
+  "lifecycle_backend": {
+    "passed": 22,
+    "log": "backend-L3-worker-green.log"
+  },
+  "browser": {
+    "checks_file": "browser-checks.json",
+    "final_build": "frontend-L3-verified-3.log",
+    "isolated_fixture_pid": 24839,
+    "fixture_stopped_confirmed": true,
+    "console_errors": 0
+  },
+  "source_hashes_verified": true,
+  "commit_created": false,
+  "pushed": false,
+  "main_modified": false,
+  "user_database_migrated": false,
+  "user_services_changed": false
+}

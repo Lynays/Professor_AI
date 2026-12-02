@@ -1,0 +1,13 @@
+
+> frontend@0.0.0 test
+> vitest run --run
+
+
+ RUN  v5.0.3 /private/tmp/professorai-acceptance-eu_mmng8/repo/frontend
+
+
+ Test Files  5 passed (5)
+      Tests  36 passed (36)
+   Start at  21:31:26
+   Duration  3.35s (environment 52%, tests 18%, import 13%, transform 9%, setup 7%)
+

@@ -9,7 +9,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { MemoryRouter } from "react-router-dom";
 import Home from "../pages/Home";
 import LectureService from "../services/lectureService";
+import { fetchLectureLibrary } from "../api/lectureLibrary";
 import { fetchLectureDetail } from "../api/lecture";
+import { fetchLectureTask, subscribeLectureProgress } from "../services/lectureTaskClient";
 import type { LectureDetail } from "../api/lecture";
 import ProfilePage from "../pages/ProfilePage";
 import ChatInput from "../components/chat/ChatInput";
@@ -18,6 +20,8 @@ import ChatService from "../services/chatService";
 import SettingsService from "../services/settingsService";
 import { useChatStore } from "../store/chatStore";
 import { useLectureStore } from "../store/lectureStore";
+import { useTaskStore } from "../store/taskStore";
+import { useComposerStore } from "../store/composerStore";
 import { useSettingsStore } from "../store/settingsStore";
 import { usePracticeStore } from "../store/practiceStore";
 import { useProfileStore } from "../store/profileStore";
@@ -28,8 +32,13 @@ import { getProfile, getLearningProfile } from "../api/profile";
 vi.mock("../api/lecture", () => ({
   fetchLectureDetail: vi.fn(),
   startLecture: vi.fn(),
+}));
+vi.mock("../services/lectureTaskClient", () => ({
+  fetchLectureTask: vi.fn(),
   subscribeLectureProgress: vi.fn(),
 }));
+vi.mock("../api/lectureLibrary", () => ({ fetchLectureLibrary: vi.fn() }));
+vi.mock("../api/history", () => ({ fetchPDFHistory: vi.fn(async () => []) }));
 vi.mock("../api/chat", () => ({ askQuestion: vi.fn() }));
 vi.mock("../api/practice", () => ({
   generatePractice: vi.fn(),
@@ -60,7 +69,10 @@ const practice = {
 };
 beforeEach(() => {
   vi.resetAllMocks();
+  vi.mocked(fetchLectureLibrary).mockResolvedValue({ items: [], next_cursor: null, counts: { active: 0, archived: 0, trash: 0 } });
   useLectureStore.getState().clear();
+  useTaskStore.setState({ tasksById: {}, activeTaskIds: [], currentTaskId: null, submitting: false, submissionError: null });
+  useComposerStore.setState({ mode: "template", templateId: "universal-teaching", topic: "", customPrompt: "", draftRevision: 0 });
   useLectureStore.getState().setLecture(1, "课程 A", "正文");
   useChatStore.getState().clear();
   usePracticeStore.setState({ sessions: {} });
@@ -228,22 +240,6 @@ it("历史列表合并避免重复条目", () => {
   useHistoryStore.getState().setLectures([item]);
   expect(useHistoryStore.getState().lectures).toHaveLength(1);
 });
-it("拒绝过大的教材但保留已有合法文件", () => {
-  render(
-    <MemoryRouter>
-      <LectureInput />
-    </MemoryRouter>,
-  );
-  const input = screen.getByLabelText("选择 PDF 教材");
-  fireEvent.change(input, {
-    target: { files: [new File(["%PDF"], "已有.pdf")] },
-  });
-  const oversized = new File(["%PDF"], "超大.pdf");
-  Object.defineProperty(oversized, "size", { value: 21 * 1024 * 1024 });
-  fireEvent.change(input, { target: { files: [oversized] } });
-  expect(screen.getByRole("alert").textContent).toContain("20MB");
-  expect(screen.getByText("已有.pdf")).toBeTruthy();
-});
 it("生成请求互斥，失败保留上一轮练习及答案", async () => {
   vi.mocked(generatePractice).mockResolvedValueOnce(practice);
   await usePracticeStore.getState().generate(1);
@@ -289,4 +285,40 @@ it("较早课程请求完成时不能覆盖新课程或关闭新课程加载状�
   await second;
   expect(useLectureStore.getState().id).toBe(2);
   expect(useLectureStore.getState().detailLoading).toBe(false);
+});
+
+it("切换阅读课程不会清除独立任务进度", async () => {
+  const detail: LectureDetail = {
+    id: 2, title: "B", markdown: "B", sections: [], chats: [], status: "completed",
+    error: null, pdf_path: null, pdf_name: null, created_at: "2026-10-10",
+  };
+  vi.mocked(fetchLectureDetail).mockResolvedValue(detail);
+  useTaskStore.getState().startTask("task-1");
+  useTaskStore.getState().setSteps("task-1", ["需求", "教材", "大纲"]);
+  useTaskStore.getState().advance("task-1", 1);
+  await LectureService.load(2);
+  expect(useLectureStore.getState().id).toBe(2);
+  expect(useTaskStore.getState().tasksById["task-1"].completedCount).toBe(2);
+});
+
+it("刷新后查询并重新订阅仍在运行的任务", async () => {
+  vi.mocked(fetchLectureTask).mockResolvedValue({
+    task_id: "saved-task", lecture_id: null, status: "running", error: null,
+  });
+  let handlers!: Parameters<typeof subscribeLectureProgress>[1];
+  vi.mocked(subscribeLectureProgress).mockImplementation((_id, value) => {
+    handlers = value;
+    return vi.fn();
+  });
+  useTaskStore.getState().startTask("saved-task");
+  const restore = LectureService.restoreTasks();
+  await waitFor(() => expect(subscribeLectureProgress).toHaveBeenCalledWith("saved-task", expect.any(Object)));
+  handlers.onInit(["需求", "教材"]);
+  handlers.onStep(0);
+  vi.mocked(fetchLectureLibrary).mockResolvedValue({ items: [{ id: 3, title: "恢复课程", status: "completed", lifecycle: "active", created_at: "2026-10-10T00:00:00Z", archived_at: null, deleted_at: null, lifecycle_revision: 0, allowed_actions: ["archive", "trash"], blocked_reason: null }], next_cursor: null, counts: { active: 1, archived: 0, trash: 0 } });
+  handlers.onResult({ id: 3, title: "恢复课程", markdown: "正文", pdf_path: null, pdf_name: null, created_at: "2026-10-10" });
+  await restore;
+  expect(useTaskStore.getState().tasksById["saved-task"].status).toBe("completed");
+  expect(useTaskStore.getState().tasksById["saved-task"].completedCount).toBe(1);
+  expect(useHistoryStore.getState().lectures[0].id).toBe(3);
 });

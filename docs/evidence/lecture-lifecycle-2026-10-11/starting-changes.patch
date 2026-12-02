@@ -1,0 +1,1207 @@
+diff --git a/backend/app.py b/backend/app.py
+index 98f7cc3..59f9cef 100644
+--- a/backend/app.py
++++ b/backend/app.py
+@@ -1,6 +1,8 @@
+ from backend.database.db import engine
+ from backend.database.models import Base
+ from contextlib import asynccontextmanager
++import asyncio
++import logging
+ from fastapi import FastAPI
+ from fastapi.middleware.cors import CORSMiddleware
+ from backend.api.profile import router as profile_router
+@@ -9,15 +11,50 @@ from backend.api.settings import router as settings_router
+ from backend.api.history import router as history_router
+ from backend.api.chat import router as chat_router
+ from backend.api.practice import router as practice_router
++
++logger = logging.getLogger(__name__)
++
++
++def _prune_task_logs():
++    from backend.config import settings
++    from backend.core.progress_store import ProgressStore
++    from backend.database.db import SessionLocal
++    from backend.runtime.task_store import TaskStore
++
++    limit = max(1, settings.TASK_CLEANUP_BATCH_SIZE)
++    journal = TaskStore.for_sessions(SessionLocal)
++    deleted = journal.prune(limit=limit)
++    ProgressStore.prune_expired(limit=limit)
++    return deleted
++
++
++async def _maintain_task_logs():
++    from backend.config import settings
++
++    interval = max(1, settings.TASK_CLEANUP_INTERVAL_SECONDS)
++    while True:
++        try:
++            await asyncio.to_thread(_prune_task_logs)
++        except Exception as exc:
++            logger.warning("Task journal cleanup failed (%s)", type(exc).__name__)
++        await asyncio.sleep(interval)
++
++
+ @asynccontextmanager
+ async def lifespan(app: FastAPI):
+     from backend.database.init_db import init_database
+     from backend.services.lecture_service import LectureService
+     init_database()
+     await LectureService.recover()
++    maintenance = asyncio.create_task(_maintain_task_logs(), name="task-journal-maintenance")
+     try:
+         yield
+     finally:
++        maintenance.cancel()
++        try:
++            await maintenance
++        except asyncio.CancelledError:
++            pass
+         await LectureService.drain()
+ 
+ app = FastAPI(
+diff --git a/backend/config.py b/backend/config.py
+index 2d2fd07..6693144 100644
+--- a/backend/config.py
++++ b/backend/config.py
+@@ -35,6 +35,8 @@ class Settings(BaseSettings):
+     MAX_PDF_TEXT_CHARS: int = 200000
+     MAX_GENERATION_CONCURRENCY: int = 2
+     TASK_TTL_SECONDS: int = 3600
++    TASK_CLEANUP_INTERVAL_SECONDS: int = 300
++    TASK_CLEANUP_BATCH_SIZE: int = 100
+ 
+     model_config = {"env_file": ".env", "extra": "ignore"}
+ 
+@@ -48,4 +50,4 @@ for path in [
+     settings.VECTOR_DIR,
+     settings.PROFILE_DIR,
+ ]:
+-    path.mkdir(parents=True, exist_ok=True)
+\ No newline at end of file
++    path.mkdir(parents=True, exist_ok=True)
+diff --git a/backend/core/progress_store.py b/backend/core/progress_store.py
+index 651aa2d..a167299 100644
+--- a/backend/core/progress_store.py
++++ b/backend/core/progress_store.py
+@@ -11,10 +11,21 @@ class ProgressStore:
+     @classmethod
+     def create(cls, task_id, journal=None):
+         with cls._lock:
+-            now = time.monotonic()
+-            cls._tasks = {key: value for key, value in cls._tasks.items()
+-                          if not value["done"] or now - value["updated"] < settings.TASK_TTL_SECONDS}
+-            cls._tasks[task_id] = {"events": [], "done": False, "updated": now, "journal": journal}
++            cls._tasks[task_id] = {"events": [], "done": False, "updated": time.monotonic(), "journal": journal}
++
++    @classmethod
++    def prune_expired(cls, limit=100, now=None):
++        now = time.monotonic() if now is None else now
++        limit = max(1, int(limit))
++        with cls._lock:
++            expired = sorted(
++                ((task["updated"], key) for key, task in cls._tasks.items()
++                 if task["done"] and now - task["updated"] >= settings.TASK_TTL_SECONDS),
++                key=lambda item: item[0],
++            )[:limit]
++            for _, key in expired:
++                cls._tasks.pop(key, None)
++            return len(expired)
+ 
+     @classmethod
+     def push(cls, task_id, event):
+@@ -43,7 +54,10 @@ class ProgressStore:
+         with cls._lock:
+             task = cls._tasks.get(task_id)
+             if task and task.get("journal"):
+-                return task["journal"].progress(task_id, cursor)
++                result = task["journal"].progress(task_id, cursor)
++                if result is None and task["done"]:
++                    cls._tasks.pop(task_id, None)
++                return result
+             if task and task["done"] and time.monotonic() - task["updated"] >= settings.TASK_TTL_SECONDS:
+                 cls._tasks.pop(task_id)
+                 task = None
+diff --git a/backend/runtime/task_store.py b/backend/runtime/task_store.py
+index 6e02931..df5a232 100644
+--- a/backend/runtime/task_store.py
++++ b/backend/runtime/task_store.py
+@@ -4,6 +4,7 @@ This store is deliberately separate from the nine documented business tables.
+ Credentials are encrypted locally and removed as soon as the task terminates.
+ """
+ import json
++import hashlib
+ import os
+ import sqlite3
+ import threading
+@@ -16,6 +17,42 @@ from cryptography.fernet import Fernet
+ from backend.config import settings
+ 
+ _key_lock = threading.Lock()
++_MIGRATIONS_DIR = Path(__file__).with_name("migrations")
++
++
++def _apply_migrations(conn):
++    conn.execute("""CREATE TABLE IF NOT EXISTS schema_migrations (
++        version INTEGER PRIMARY KEY, checksum TEXT NOT NULL, applied_at REAL NOT NULL)""")
++    applied = {row["version"]: row["checksum"]
++               for row in conn.execute("SELECT version,checksum FROM schema_migrations")}
++    paths = sorted(_MIGRATIONS_DIR.glob("[0-9][0-9][0-9]_*.sql"))
++    expected_versions = list(range(1, len(paths) + 1))
++    versions = [int(path.name.split("_", 1)[0]) for path in paths]
++    if versions != expected_versions:
++        raise RuntimeError("Task journal migration versions must be contiguous")
++    if set(applied) - set(versions):
++        raise RuntimeError("Task journal has an unknown applied migration")
++    for path, version in zip(paths, versions):
++        script = path.read_text(encoding="utf-8")
++        checksum = hashlib.sha256(script.encode("utf-8")).hexdigest()
++        if version in applied:
++            if applied[version] != checksum:
++                raise RuntimeError(f"Task journal migration checksum mismatch: {version}")
++            continue
++        if any(previous not in applied for previous in range(1, version)):
++            raise RuntimeError(f"Task journal migration prerequisite missing: {version}")
++        statement = ""
++        for line in script.splitlines(keepends=True):
++            statement += line
++            if sqlite3.complete_statement(statement):
++                if statement.strip():
++                    conn.execute(statement)
++                statement = ""
++        if statement.strip():
++            raise RuntimeError(f"Incomplete task journal migration: {version}")
++        conn.execute("INSERT INTO schema_migrations(version,checksum,applied_at) VALUES(?,?,?)",
++                     (version, checksum, time.time()))
++        applied[version] = checksum
+ 
+ 
+ class TaskStore:
+@@ -28,6 +65,7 @@ class TaskStore:
+                 id TEXT PRIMARY KEY, payload TEXT NOT NULL, credential BLOB,
+                 state TEXT, events TEXT NOT NULL DEFAULT '[]',
+                 done INTEGER NOT NULL DEFAULT 0, updated REAL NOT NULL)""")
++            _apply_migrations(conn)
+         self.path.chmod(0o600)
+ 
+     @classmethod
+@@ -127,11 +165,14 @@ class TaskStore:
+ 
+     def finish(self, task_id):
+         with self._connection(write=True) as conn:
+-            conn.execute("UPDATE tasks SET done=1,credential=NULL,updated=? WHERE id=?", (time.time(), task_id))
++            finished = time.time()
++            conn.execute("UPDATE tasks SET done=1,credential=NULL,updated=?,finished_at=COALESCE(finished_at,?) WHERE id=?",
++                         (finished, finished, task_id))
+ 
+     def progress(self, task_id, cursor=0):
+         row = self.get(task_id)
+-        if row is None or (row["done"] and time.time() - row["updated"] >= settings.TASK_TTL_SECONDS):
++        finished_at = (row["finished_at"] or row["updated"]) if row and row["done"] else None
++        if row is None or (finished_at is not None and time.time() - finished_at >= settings.TASK_TTL_SECONDS):
+             return None
+         return row["events"][cursor:], len(row["events"]), bool(row["done"])
+ 
+@@ -139,9 +180,14 @@ class TaskStore:
+         with self._connection(write=True) as conn:
+             conn.execute("DELETE FROM tasks WHERE id=?", (task_id,))
+ 
+-    def prune(self):
++    def prune(self, limit=100, now=None):
++        cutoff = (time.time() if now is None else now) - settings.TASK_TTL_SECONDS
++        limit = max(1, int(limit))
+         with self._connection(write=True) as conn:
+-            conn.execute("DELETE FROM tasks WHERE done=1 AND updated<?", (time.time() - settings.TASK_TTL_SECONDS,))
++            cursor = conn.execute("""DELETE FROM tasks WHERE id IN (
++                SELECT id FROM tasks WHERE done=1 AND COALESCE(finished_at,updated)<?
++                ORDER BY COALESCE(finished_at,updated),id LIMIT ?)""", (cutoff, limit))
++            return cursor.rowcount
+ 
+     def unfinished_ids(self):
+         with self._connection() as conn:
+diff --git a/backend/services/lecture_service.py b/backend/services/lecture_service.py
+index a46d2a3..959e04a 100644
+--- a/backend/services/lecture_service.py
++++ b/backend/services/lecture_service.py
+@@ -1,5 +1,6 @@
+ """Durable lecture admission, execution, recovery and business-data delivery."""
+ import asyncio
++import re
+ import threading
+ import uuid
+ from pathlib import Path
+@@ -22,6 +23,28 @@ from backend.teaching_templates.models import TeachingSpec
+ 
+ _slots = threading.BoundedSemaphore(settings.MAX_GENERATION_CONCURRENCY)
+ _background = set()
++_STRUCTURED_PROMPT = re.compile(
++    r"^(?:role|student|teacher|professor|objective|objectives|requirements|context|角色|学生|教师|目标|要求|背景)\s*[:：]",
++    re.IGNORECASE,
++)
++_EXPLICIT_TITLE = re.compile(r"^(?:course\s+title|title|课程标题|课程主题)\s*[:：]\s*(.+)$", re.IGNORECASE)
++
++
++def _initial_lecture_title(spec, prompt):
++    if spec.title and spec.title.strip():
++        return spec.title.strip()[:120]
++    request = (spec.raw_request or prompt or "").strip()
++    lines = [line.strip() for line in request.splitlines() if line.strip()]
++    for line in lines[:20]:
++        match = _EXPLICIT_TITLE.match(line)
++        if match and match.group(1).strip():
++            return match.group(1).strip()[:120]
++    if not lines:
++        return "正在规划课程"
++    if _STRUCTURED_PROMPT.match(lines[0]):
++        return "自定义课程"
++    title = re.sub(r"^(?:主题|课程主题)\s*[:：]\s*", "", lines[0], flags=re.IGNORECASE)
++    return title[:120].strip() or "正在规划课程"
+ 
+ 
+ class LectureService:
+@@ -154,7 +177,7 @@ class LectureService:
+                 payload["pdf_content"] = cls._extract_pdf(payload["pdf_path"])
+                 journal.update_payload(task_id, payload)
+             if lecture is None:
+-                lecture = Lecture(title=(spec.title or payload["prompt"][:40]).strip(), prompt=course_prompt(spec),
++                lecture = Lecture(title=_initial_lecture_title(spec, payload["prompt"]), prompt=course_prompt(spec),
+                                   status="generating", pdf_path=payload["pdf_path"] or None, markdown_path="")
+                 db.add(lecture)
+                 db.flush()
+@@ -237,7 +260,6 @@ class LectureService:
+     @classmethod
+     async def recover(cls):
+         journal = TaskStore.for_sessions(SessionLocal)
+-        journal.prune()
+         resumable = []
+         with SessionLocal() as db:
+             tasks = db.query(GenerationTask).filter(GenerationTask.status.in_(["queued", "running"])).all()
+diff --git a/frontend/src/App.tsx b/frontend/src/App.tsx
+index 29c8a87..776d32d 100644
+--- a/frontend/src/App.tsx
++++ b/frontend/src/App.tsx
+@@ -1,10 +1,14 @@
+-import { lazy, Suspense } from "react";
++import { lazy, Suspense, useEffect } from "react";
+ import { BrowserRouter, Navigate, Routes, Route } from "react-router-dom";
+ import Home from "./pages/Home";
++import LectureService from "./services/lectureService";
+ const LecturePage = lazy(() => import("./pages/LecturePage"));
+ const PracticePage = lazy(() => import("./pages/PracticePage"));
+ const ProfilePage = lazy(() => import("./pages/ProfilePage"));
+ export default function App() {
++  useEffect(() => {
++    void LectureService.restoreTasks();
++  }, []);
+   return (
+     <BrowserRouter>
+       <Suspense
+diff --git a/frontend/src/components/lecture/LectureProgress.tsx b/frontend/src/components/lecture/LectureProgress.tsx
+index 3a630a9..a4541dc 100644
+--- a/frontend/src/components/lecture/LectureProgress.tsx
++++ b/frontend/src/components/lecture/LectureProgress.tsx
+@@ -1,25 +1,34 @@
+ import { LoaderCircle, Check, Circle } from "lucide-react";
+ import { useLectureStore } from "../../store/lectureStore";
++import { useTaskStore } from "../../store/taskStore";
+ export default function LectureProgress() {
+-  const progress = useLectureStore((state) => state.progress);
+-  const loading = useLectureStore((state) => state.loading);
+-  if (!progress.error && !loading) return null;
++  const detailError = useLectureStore((state) => state.detailError);
++  const submitting = useTaskStore((state) => state.submitting);
++  const submissionError = useTaskStore((state) => state.submissionError);
++  const currentTaskId = useTaskStore((state) => state.currentTaskId);
++  const task = useTaskStore((state) => currentTaskId ? state.tasksById[currentTaskId] : undefined);
++  const progress = task || { steps: [], completedCount: 0, error: null, status: "failed", connectionState: "connecting" };
++  const error = progress.error || submissionError || (task ? null : detailError);
++  const loading = submitting || task?.status === "queued" || task?.status === "running";
++  if (!error && !loading && task?.status !== "completed") return null;
+   const current =
+     progress.steps[progress.completedCount] ||
+-    (progress.steps.length ? "正在保存课程…" : "正在准备课程…");
++    (task?.status === "completed" ? "课程已生成" : progress.steps.length ? "正在保存课程…" : "正在准备课程…");
+   return (
+     <section className="lectureProgress">
+-      {progress.error ? (
++      {error ? (
+         <p className="notice error" role="alert">
+-          {progress.error}
++          {error}
+         </p>
+       ) : (
+         <>
+           <div className="progressHeading" role="status">
+-            <LoaderCircle size={17} className="spin" />
++            {task?.status === "completed" ? <Check size={17} /> : <LoaderCircle size={17} className="spin" />}
+             <span>{current}</span>
++            {task?.connectionState === "polling" && <span className="muted">正在核对任务状态…</span>}
++            {task?.connectionState === "offline" && <span className="muted">网络已断开，恢复后继续连接</span>}
+             <span className="muted">
+-              {progress.completedCount} / {progress.steps.length || "…"}
++              {progress.completedCount} / {progress.steps.length || (loading ? "…" : 0)}
+             </span>
+           </div>
+           {progress.steps.length > 0 && (
+diff --git a/frontend/src/components/lecture/lectureInput.tsx b/frontend/src/components/lecture/lectureInput.tsx
+index 0842a71..b441148 100644
+--- a/frontend/src/components/lecture/lectureInput.tsx
++++ b/frontend/src/components/lecture/lectureInput.tsx
+@@ -2,24 +2,31 @@ import { useRef, useState } from "react";
+ import { Link } from "react-router-dom";
+ import { Paperclip, X, Sparkles, LoaderCircle, ArrowUp } from "lucide-react";
+ import { useSettingsStore } from "../../store/settingsStore";
+-import { useLectureStore } from "../../store/lectureStore";
++import { useTaskStore } from "../../store/taskStore";
++import { useComposerStore } from "../../store/composerStore";
+ import LectureService from "../../services/lectureService";
+ import { teachingPrompt, universalTeachingStyle } from "../../teachingTemplates";
+ export default function LectureInput() {
+-  const [prompt, setPrompt] = useState("");
+-  const [templateId, setTemplateId] = useState(universalTeachingStyle.id);
+-  const template = templateId ? universalTeachingStyle : undefined;
++  const mode = useComposerStore((state) => state.mode);
++  const templateId = useComposerStore((state) => state.templateId);
++  const topic = useComposerStore((state) => state.topic);
++  const customPrompt = useComposerStore((state) => state.customPrompt);
++  const composer = useComposerStore.getState();
++  const prompt = mode === "template" ? topic : customPrompt;
++  const setPrompt = mode === "template" ? composer.setTopic : composer.setCustomPrompt;
++  const template = mode === "template" ? universalTeachingStyle : undefined;
+   const [pdf, setPDF] = useState<File>();
+   const [error, setError] = useState("");
+   const fileInput = useRef<HTMLInputElement>(null);
+   const settings = useSettingsStore((state) => state.settings);
+-  const loading = useLectureStore((state) => state.loading);
++  const loading = useTaskStore((state) => state.submitting || state.activeTaskIds.length > 0);
+   function removePDF() {
+     setPDF(undefined);
+     if (fileInput.current) fileInput.current.value = "";
+   }
+   async function start() {
+-    if (useLectureStore.getState().loading || !prompt.trim()) return;
++    const taskState = useTaskStore.getState();
++    if (taskState.submitting || taskState.activeTaskIds.length > 0 || !prompt.trim()) return;
+     if (!settings.model.trim()) {
+       setError("请先在模型设置中选择模型。");
+       return;
+@@ -32,13 +39,13 @@ export default function LectureInput() {
+     setError("");
+     try {
+       await LectureService.start(
+-        teachingPrompt(templateId, prompt),
++        mode === "template" ? teachingPrompt(templateId, prompt) : prompt,
+         pdf,
+         settings.apiKey,
+         settings.model,
+         settings.local,
+       );
+-      setPrompt("");
++      useComposerStore.getState().clearDraft(mode);
+       removePDF();
+     } catch {
+       /* The progress panel retains the generation error. */
+@@ -58,8 +65,13 @@ export default function LectureInput() {
+         </div>
+         <div className="teachingTemplateRow">
+           <label htmlFor="teaching-template">授课方式</label>
+-          <select id="teaching-template" value={templateId} disabled={loading}
+-            onChange={(event) => setTemplateId(event.target.value)}>
++          <select id="teaching-template" value={mode === "template" ? templateId : ""} disabled={loading}
++            onChange={(event) => {
++              if (event.target.value) {
++                useComposerStore.getState().setTemplateId(event.target.value);
++                useComposerStore.getState().setMode("template");
++              } else useComposerStore.getState().setMode("custom");
++            }}>
+             <option value={universalTeachingStyle.id}>教授式教学模板 · 自动适配主题</option>
+             <option value="">自定义 Prompt · 使用自己的要求</option>
+           </select>
+@@ -80,14 +92,14 @@ export default function LectureInput() {
+           </div>
+         </details>}
+         {template && <p className="teachingTemplateHint">
+-          {pdf ? "将优先使用上传课件中的表格与例子。" : "未添加课件时使用明确标注的自拟例子。"}
++          {pdf ? "将优先使用上传课件中的表格与例子。刷新页面后需重新选择 PDF。" : "未添加课件时使用明确标注的自拟例子。"}
+           输入任何学习主题即可，目标与大纲会自动适配。长课按单元生成，请留出等待时间。
+         </p>}
+         {!template && <p className="teachingTemplateHint">直接输入你的完整 Prompt，可自行指定角色、学生背景、授课方法、范围和长度。</p>}
+         <textarea
+           className="lecturePrompt"
+           aria-label="学习主题"
+-          placeholder={template ? "今天想学什么？例如：SQL 查询基础，重点讲清 JOIN 与 GROUP BY。也可以补充你的基础和要求…" : "输入你自己的完整 Prompt：学习主题、角色、学生背景、教学目标与授课要求…"}
++          placeholder={mode === "template" ? "今天想学什么？例如：SQL 查询基础，重点讲清 JOIN 与 GROUP BY。也可以补充你的基础和要求…" : "输入你自己的完整 Prompt：学习主题、角色、学生背景、教学目标与授课要求…"}
+           value={prompt}
+           disabled={loading}
+           onChange={(e) => setPrompt(e.target.value)}
+diff --git a/frontend/src/pages/PracticePage.tsx b/frontend/src/pages/PracticePage.tsx
+index 040318a..c2dca21 100644
+--- a/frontend/src/pages/PracticePage.tsx
++++ b/frontend/src/pages/PracticePage.tsx
+@@ -23,7 +23,7 @@ export default function PracticePage() {
+   const title = useLectureStore((state) => state.title);
+   const status = useLectureStore((state) => state.status);
+   const loading = useLectureStore((state) => state.detailLoading);
+-  const loadError = useLectureStore((state) => state.progress.error);
++  const loadError = useLectureStore((state) => state.detailError);
+   const selectedId = useHistoryStore((state) => state.currentLectureId);
+   const session = usePracticeStore(
+     (state) => state.sessions[lectureId] || emptyPractice,
+diff --git a/frontend/src/services/lectureService.ts b/frontend/src/services/lectureService.ts
+index 7ec63db..b0dd81d 100644
+--- a/frontend/src/services/lectureService.ts
++++ b/frontend/src/services/lectureService.ts
+@@ -1,11 +1,13 @@
+ import {
+   fetchLectureDetail,
+   startLecture,
+-  subscribeLectureProgress,
+ } from "../api/lecture";
+-import type { LectureDetail } from "../api/lecture";
++import type { LectureDetail, LectureResult } from "../api/lecture";
+ import { errorMessage, resourceURL } from "../api/axios";
++import { fetchLectureTask, subscribeLectureProgress } from "./lectureTaskClient";
++import type { LectureTaskStatusResponse } from "./lectureTaskClient";
+ import { useLectureStore } from "../store/lectureStore";
++import { useTaskStore } from "../store/taskStore";
+ import { usePDFStore } from "../store/pdfStore";
+ import { useChatStore } from "../store/chatStore";
+ import { useHistoryStore } from "../store/historyStore";
+@@ -13,29 +15,227 @@ import { useHistoryStore } from "../store/historyStore";
+ let controller: AbortController | undefined;
+ let revision = 0;
+ let generating = false;
++let restoring: Promise<void> | undefined;
++const taskWatchers = new Map<string, Promise<void>>();
++
+ export function applyLecture(detail: LectureDetail) {
+   useLectureStore
+     .getState()
+-    .setLecture(
+-      detail.id,
+-      detail.title,
+-      detail.markdown,
+-      detail.sections,
+-      detail.status,
+-    );
++    .setLecture(detail.id, detail.title, detail.markdown, detail.sections, detail.status);
++  useLectureStore.getState().setDetailError(detail.error);
+   usePDFStore
+     .getState()
+-    .setPDF(
+-      detail.pdf_path ? resourceURL(detail.pdf_path) : "",
+-      detail.pdf_name || "",
+-    );
++    .setPDF(detail.pdf_path ? resourceURL(detail.pdf_path) : "", detail.pdf_name || "");
+   const chat = useChatStore.getState();
+   chat.clear();
+   detail.chats.forEach((item) => {
+     chat.addMessage({ role: "user", content: item.question });
+     chat.addMessage({ role: "assistant", content: item.answer });
+   });
+-  if (detail.error) useLectureStore.getState().setProgressError(detail.error);
++}
++
++function addResultToHistory(result: LectureResult) {
++  const history = useHistoryStore.getState();
++  history.addLecture({ id: result.id, title: result.title, createdAt: result.created_at });
++  if (result.pdf_path) {
++    history.addPDF({
++      id: result.id,
++      filename: result.pdf_name || "教材.pdf",
++      path: result.pdf_path,
++    });
++  }
++}
++
++function statusError(error: unknown) {
++  return (error as { response?: { status?: number } })?.response?.status === 404;
++}
++
++function watchTask(taskId: string, startRevision?: number, selectWhenNoLecture = false): Promise<void> {
++  const existing = taskWatchers.get(taskId);
++  if (existing) return existing;
++
++  let resolveTask!: () => void;
++  let rejectTask!: (error: Error) => void;
++  const promise = new Promise<void>((resolve, reject) => {
++    resolveTask = resolve;
++    rejectTask = reject;
++  });
++  taskWatchers.set(taskId, promise);
++
++  let active = true;
++  let polling = false;
++  let pollTimer: ReturnType<typeof setTimeout> | undefined;
++  let pollAttempt = 0;
++  let statusInFlight = false;
++  let reconnectRequested = false;
++  let stopStream = () => {};
++  const cleanup = () => {
++    if (!active) return;
++    active = false;
++    if (pollTimer) clearTimeout(pollTimer);
++    stopStream();
++    window.removeEventListener("online", onOnline);
++    window.removeEventListener("offline", onOffline);
++    taskWatchers.delete(taskId);
++  };
++
++  const finishFailure = (message: string) => {
++    if (!active) return;
++    useTaskStore.getState().setStatus(taskId, "failed", { error: message });
++    cleanup();
++    rejectTask(new Error(message));
++  };
++
++  const finishSuccess = async (result?: LectureResult, lectureId?: number | null) => {
++    if (!active) return;
++    const id = result?.id ?? lectureId ?? null;
++    useTaskStore.getState().setStatus(taskId, "completed", { error: null, lectureId: id });
++    cleanup();
++    try {
++      let completedResult = result;
++      if (!completedResult && id !== null) {
++        const detail = await fetchLectureDetail(id);
++        completedResult = {
++          id: detail.id, title: detail.title, markdown: detail.markdown,
++          pdf_path: detail.pdf_path, pdf_name: detail.pdf_name, created_at: detail.created_at,
++        };
++      }
++      if (completedResult) {
++        addResultToHistory(completedResult);
++        const history = useHistoryStore.getState();
++        const shouldSelect = startRevision === revision || history.currentLectureId === completedResult.id
++          || (selectWhenNoLecture && !history.currentLectureId);
++        if (shouldSelect) {
++          const detail = await fetchLectureDetail(completedResult.id);
++          const selected = useHistoryStore.getState().currentLectureId;
++          const stillCurrent = startRevision === revision || !selected || selected === completedResult.id;
++          if (stillCurrent) {
++            applyLecture(detail);
++            history.selectLecture(completedResult.id);
++          }
++        }
++      }
++      resolveTask();
++    } catch {
++      // The task is completed even if loading its saved course detail temporarily fails.
++      resolveTask();
++    }
++  };
++
++  const acceptStatus = (status: LectureTaskStatusResponse) => {
++    useTaskStore.getState().setStatus(taskId, status.status, {
++      error: status.error,
++      lectureId: status.lecture_id,
++    });
++    if (status.status === "completed") {
++      void finishSuccess(undefined, status.lecture_id);
++      return true;
++    }
++    if (status.status === "failed") {
++      finishFailure(status.error || "课程生成失败");
++      return true;
++    }
++    return false;
++  };
++
++  const schedulePoll = () => {
++    if (!active || pollTimer || !polling) return;
++    if (typeof navigator !== "undefined" && !navigator.onLine) {
++      useTaskStore.getState().setConnectionState(taskId, "offline");
++      return;
++    }
++    const base = Math.min(1000 * 2 ** pollAttempt, 15000);
++    pollAttempt += 1;
++    pollTimer = setTimeout(() => {
++      pollTimer = undefined;
++      void syncStatus(false);
++    }, base + Math.floor(Math.random() * Math.min(250, base / 4)));
++  };
++
++  const connect = () => {
++    if (!active || polling) return;
++    if (!navigator.onLine) {
++      polling = true;
++      useTaskStore.getState().setConnectionState(taskId, "offline");
++      return;
++    }
++    stopStream();
++    useTaskStore.getState().setConnectionState(taskId, "connecting");
++    stopStream = subscribeLectureProgress(taskId, {
++      onConnected: () => useTaskStore.getState().setConnectionState(taskId, "connected"),
++      onInit: (steps) => useTaskStore.getState().setSteps(taskId, steps),
++      onStep: (index) => useTaskStore.getState().advance(taskId, index),
++      onResult: (result) => void finishSuccess(result),
++      onError: () => beginPolling(),
++      onDisconnect: () => beginPolling(),
++    });
++  };
++
++  async function syncStatus(reconnectWhenActive: boolean) {
++    if (!active) return;
++    reconnectRequested ||= reconnectWhenActive;
++    if (statusInFlight) return;
++    if (typeof navigator !== "undefined" && !navigator.onLine) {
++      polling = true;
++      useTaskStore.getState().setConnectionState(taskId, "offline");
++      return;
++    }
++    useTaskStore.getState().setConnectionState(taskId, "polling");
++    statusInFlight = true;
++    try {
++      const status = await fetchLectureTask(taskId);
++      if (!active || acceptStatus(status)) return;
++      if (!navigator.onLine) {
++        useTaskStore.getState().setConnectionState(taskId, "offline");
++        return;
++      }
++      if (reconnectRequested) {
++        reconnectRequested = false;
++        pollAttempt = 0;
++        polling = false;
++        connect();
++      } else {
++        schedulePoll();
++      }
++    } catch (error) {
++      if (!active) return;
++      if (statusError(error)) {
++        finishFailure("任务记录已过期或不存在，请从课程历史打开已保存的课程。");
++        return;
++      }
++      schedulePoll();
++    } finally {
++      statusInFlight = false;
++    }
++  }
++
++  function beginPolling() {
++    if (!active || polling) return;
++    polling = true;
++    stopStream();
++    stopStream = () => {};
++    useTaskStore.getState().setConnectionState(taskId, "polling");
++    void syncStatus(false);
++  }
++
++  function onOnline() {
++    if (!active || !polling) return;
++    if (pollTimer) clearTimeout(pollTimer);
++    pollTimer = undefined;
++    pollAttempt = 0;
++    void syncStatus(true);
++  }
++
++  function onOffline() {
++    if (!active) return;
++    beginPolling();
++    useTaskStore.getState().setConnectionState(taskId, "offline");
++  }
++
++  window.addEventListener("online", onOnline);
++  window.addEventListener("offline", onOffline);
++  connect();
++  return promise;
+ }
+ 
+ class LectureService {
+@@ -44,11 +244,10 @@ class LectureService {
+     controller?.abort();
+     const request = new AbortController();
+     controller = request;
+-    // Clear before loading so responses/questions cannot use the previous lesson.
+-    const wasGenerating = useLectureStore.getState().loading;
++    // Lecture reads own only the reading state; task progress has its own store.
+     useLectureStore.getState().clear();
+-    useLectureStore.getState().setLoading(wasGenerating);
+     useLectureStore.getState().setDetailLoading(true);
++    useLectureStore.getState().setDetailError(null);
+     usePDFStore.getState().setPDF("");
+     useChatStore.getState().clear();
+     try {
+@@ -56,76 +255,81 @@ class LectureService {
+       if (!request.signal.aborted) applyLecture(detail);
+     } catch (error) {
+       if (!request.signal.aborted)
+-        useLectureStore.getState().setProgressError(errorMessage(error));
++        useLectureStore.getState().setDetailError(errorMessage(error));
+     } finally {
+       if (!request.signal.aborted)
+         useLectureStore.getState().setDetailLoading(false);
+     }
+   }
++
+   cancelLoad() {
+     controller?.abort();
+     useLectureStore.getState().setDetailLoading(false);
+   }
+ 
+-  async start(
+-    prompt: string,
+-    pdf: File | undefined,
+-    apiKey: string,
+-    model: string,
+-    local: boolean,
+-  ) {
+-    const store = useLectureStore.getState();
++  async restoreTasks() {
++    if (restoring) return restoring;
++    const taskIds = [...useTaskStore.getState().activeTaskIds];
++    restoring = Promise.all(taskIds.map(async (taskId) => {
++      try {
++        const status = await fetchLectureTask(taskId);
++        useTaskStore.getState().setStatus(taskId, status.status, {
++          error: status.error, lectureId: status.lecture_id,
++        });
++        if (status.status === "completed") {
++          const detail = status.lecture_id ? await fetchLectureDetail(status.lecture_id) : null;
++          if (detail) {
++            const result: LectureResult = {
++              id: detail.id, title: detail.title, markdown: detail.markdown,
++              pdf_path: detail.pdf_path, pdf_name: detail.pdf_name, created_at: detail.created_at,
++            };
++            addResultToHistory(result);
++            const selected = useHistoryStore.getState().currentLectureId;
++            if (!selected || selected === detail.id) {
++              applyLecture(detail);
++              useHistoryStore.getState().selectLecture(detail.id);
++            }
++          }
++        } else if (status.status === "failed") {
++          useTaskStore.getState().setStatus(taskId, "failed", { error: status.error || "课程生成失败" });
++        } else {
++          // A terminal task failure is already recorded by the watcher. It must
++          // not enter the transport-error fallback and subscribe a second time.
++          await watchTask(taskId, undefined, true).catch(() => {});
++        }
++      } catch (error) {
++        if (statusError(error)) {
++          useTaskStore.getState().setStatus(taskId, "failed", {
++            error: "任务记录已过期或不存在，请从课程历史打开已保存的课程。",
++          });
++          return;
++        }
++        await watchTask(taskId, undefined, true).catch(() => {});
++      }
++    })).then(() => undefined).finally(() => { restoring = undefined; });
++    return restoring;
++  }
++
++  async start(prompt: string, pdf: File | undefined, apiKey: string, model: string, local: boolean) {
+     if (generating) return;
+     generating = true;
+     const startRevision = revision;
+     controller?.abort();
+-    store.setDetailLoading(false);
+-    store.setLoading(true);
+-    store.resetProgress();
++    useLectureStore.getState().setDetailLoading(false);
++    useTaskStore.getState().beginSubmission();
++    let taskId: string | undefined;
+     try {
+-      const { task_id } = await startLecture({
+-        prompt,
+-        pdf,
+-        api_key: apiKey,
+-        model,
+-        local,
+-      });
+-      const result = await new Promise<import("../api/lecture").LectureResult>(
+-        (resolve, reject) => {
+-          subscribeLectureProgress(task_id, {
+-            onInit: store.setProgressSteps,
+-            onStep: store.advanceProgress,
+-            onResult: resolve,
+-            onError: (message) => reject(new Error(message)),
+-          });
+-        },
+-      );
+-      // A user who switched lessons during generation keeps their selected lesson.
+-      const history = useHistoryStore.getState();
+-      history.addLecture({
+-        id: result.id,
+-        title: result.title,
+-        createdAt: result.created_at,
+-      });
+-      if (result.pdf_path)
+-        history.addPDF({
+-          id: result.id,
+-          filename: result.pdf_name || "教材.pdf",
+-          path: result.pdf_path,
+-        });
+-      if (startRevision === revision) {
+-        const detail = await fetchLectureDetail(result.id);
+-        if (startRevision === revision) {
+-          applyLecture(detail);
+-          history.selectLecture(result.id);
+-        }
+-      }
++      const response = await startLecture({ prompt, pdf, api_key: apiKey, model, local });
++      taskId = response.task_id;
++      // Persist the opaque task ID before opening the event stream.
++      useTaskStore.getState().endSubmission();
++      useTaskStore.getState().startTask(taskId);
++      await watchTask(taskId, startRevision);
+     } catch (error) {
+-      store.setProgressError(errorMessage(error));
++      if (!taskId) useTaskStore.getState().endSubmission(errorMessage(error));
+       throw error;
+     } finally {
+       generating = false;
+-      store.setLoading(false);
+     }
+   }
+ }
+diff --git a/frontend/src/store/lectureStore.ts b/frontend/src/store/lectureStore.ts
+index 98dbbf3..f5a86c9 100644
+--- a/frontend/src/store/lectureStore.ts
++++ b/frontend/src/store/lectureStore.ts
+@@ -1,20 +1,14 @@
+ import { create } from "zustand";
+ import type { Section } from "../api/lecture";
+ 
+-export interface ProgressState {
+-  steps: string[];
+-  completedCount: number;
+-  error: string | null;
+-}
+ interface LectureStore {
+   id: number;
+   title: string;
+   markdown: string;
+   sections: Section[];
+-  loading: boolean;
+   detailLoading: boolean;
++  detailError: string | null;
+   status: string;
+-  progress: ProgressState;
+   setLecture: (
+     id: number,
+     title: string,
+@@ -23,51 +17,29 @@ interface LectureStore {
+     status?: string,
+   ) => void;
+   setDetailLoading: (loading: boolean) => void;
+-  setLoading: (loading: boolean) => void;
+-  setProgressSteps: (steps: string[]) => void;
+-  advanceProgress: (index: number) => void;
+-  setProgressError: (message: string) => void;
+-  resetProgress: () => void;
++  setDetailError: (message: string | null) => void;
+   clear: () => void;
+ }
+-const initialProgress = { steps: [], completedCount: 0, error: null };
+ export const useLectureStore = create<LectureStore>((set) => ({
+   id: 0,
+   title: "",
+   markdown: "",
+   sections: [],
+-  loading: false,
+   detailLoading: false,
++  detailError: null,
+   status: "",
+-  progress: initialProgress,
+   setLecture: (id, title, markdown, sections = [], status = "completed") =>
+     set({ id, title, markdown, sections, status }),
+   setDetailLoading: (detailLoading) => set({ detailLoading }),
+-  setLoading: (loading) => set({ loading }),
+-  setProgressSteps: (steps) =>
+-    set({ progress: { steps, completedCount: 0, error: null } }),
+-  advanceProgress: (index) =>
+-    set((state) => ({
+-      progress: {
+-        ...state.progress,
+-        completedCount: Math.min(
+-          Math.max(state.progress.completedCount, index + 1),
+-          state.progress.steps.length,
+-        ),
+-      },
+-    })),
+-  setProgressError: (error) =>
+-    set((state) => ({ progress: { ...state.progress, error } })),
+-  resetProgress: () => set({ progress: initialProgress }),
++  setDetailError: (detailError) => set({ detailError }),
+   clear: () =>
+     set({
+       id: 0,
+       title: "",
+       markdown: "",
+       sections: [],
+-      loading: false,
+       detailLoading: false,
++      detailError: null,
+       status: "",
+-      progress: initialProgress,
+     }),
+ }));
+diff --git a/frontend/src/test/frontend.test.tsx b/frontend/src/test/frontend.test.tsx
+index ade65e6..e7a3c42 100644
+--- a/frontend/src/test/frontend.test.tsx
++++ b/frontend/src/test/frontend.test.tsx
+@@ -10,6 +10,7 @@ import { MemoryRouter } from "react-router-dom";
+ import Home from "../pages/Home";
+ import LectureService from "../services/lectureService";
+ import { fetchLectureDetail } from "../api/lecture";
++import { fetchLectureTask, subscribeLectureProgress } from "../services/lectureTaskClient";
+ import type { LectureDetail } from "../api/lecture";
+ import ProfilePage from "../pages/ProfilePage";
+ import ChatInput from "../components/chat/ChatInput";
+@@ -18,6 +19,8 @@ import ChatService from "../services/chatService";
+ import SettingsService from "../services/settingsService";
+ import { useChatStore } from "../store/chatStore";
+ import { useLectureStore } from "../store/lectureStore";
++import { useTaskStore } from "../store/taskStore";
++import { useComposerStore } from "../store/composerStore";
+ import { useSettingsStore } from "../store/settingsStore";
+ import { usePracticeStore } from "../store/practiceStore";
+ import { useProfileStore } from "../store/profileStore";
+@@ -28,6 +31,9 @@ import { getProfile, getLearningProfile } from "../api/profile";
+ vi.mock("../api/lecture", () => ({
+   fetchLectureDetail: vi.fn(),
+   startLecture: vi.fn(),
++}));
++vi.mock("../services/lectureTaskClient", () => ({
++  fetchLectureTask: vi.fn(),
+   subscribeLectureProgress: vi.fn(),
+ }));
+ vi.mock("../api/chat", () => ({ askQuestion: vi.fn() }));
+@@ -61,6 +67,8 @@ const practice = {
+ beforeEach(() => {
+   vi.resetAllMocks();
+   useLectureStore.getState().clear();
++  useTaskStore.setState({ tasksById: {}, activeTaskIds: [], currentTaskId: null, submitting: false, submissionError: null });
++  useComposerStore.setState({ mode: "template", templateId: "universal-teaching", topic: "", customPrompt: "", draftRevision: 0 });
+   useLectureStore.getState().setLecture(1, "课程 A", "正文");
+   useChatStore.getState().clear();
+   usePracticeStore.setState({ sessions: {} });
+@@ -290,3 +298,38 @@ it("较早课程请求完成时不能覆盖新课程或关闭新课程加载状
+   expect(useLectureStore.getState().id).toBe(2);
+   expect(useLectureStore.getState().detailLoading).toBe(false);
+ });
++
++it("切换阅读课程不会清除独立任务进度", async () => {
++  const detail: LectureDetail = {
++    id: 2, title: "B", markdown: "B", sections: [], chats: [], status: "completed",
++    error: null, pdf_path: null, pdf_name: null, created_at: "2026-10-10",
++  };
++  vi.mocked(fetchLectureDetail).mockResolvedValue(detail);
++  useTaskStore.getState().startTask("task-1");
++  useTaskStore.getState().setSteps("task-1", ["需求", "教材", "大纲"]);
++  useTaskStore.getState().advance("task-1", 1);
++  await LectureService.load(2);
++  expect(useLectureStore.getState().id).toBe(2);
++  expect(useTaskStore.getState().tasksById["task-1"].completedCount).toBe(2);
++});
++
++it("刷新后查询并重新订阅仍在运行的任务", async () => {
++  vi.mocked(fetchLectureTask).mockResolvedValue({
++    task_id: "saved-task", lecture_id: null, status: "running", error: null,
++  });
++  let handlers!: Parameters<typeof subscribeLectureProgress>[1];
++  vi.mocked(subscribeLectureProgress).mockImplementation((_id, value) => {
++    handlers = value;
++    return vi.fn();
++  });
++  useTaskStore.getState().startTask("saved-task");
++  const restore = LectureService.restoreTasks();
++  await waitFor(() => expect(subscribeLectureProgress).toHaveBeenCalledWith("saved-task", expect.any(Object)));
++  handlers.onInit(["需求", "教材"]);
++  handlers.onStep(0);
++  handlers.onResult({ id: 3, title: "恢复课程", markdown: "正文", pdf_path: null, pdf_name: null, created_at: "2026-10-10" });
++  await restore;
++  expect(useTaskStore.getState().tasksById["saved-task"].status).toBe("completed");
++  expect(useTaskStore.getState().tasksById["saved-task"].completedCount).toBe(1);
++  expect(useHistoryStore.getState().lectures[0].id).toBe(3);
++});
+diff --git a/frontend/src/test/teachingTemplates.test.tsx b/frontend/src/test/teachingTemplates.test.tsx
+index 37f2b10..b911ea7 100644
+--- a/frontend/src/test/teachingTemplates.test.tsx
++++ b/frontend/src/test/teachingTemplates.test.tsx
+@@ -4,11 +4,14 @@ import { MemoryRouter } from "react-router-dom";
+ import LectureInput from "../components/lecture/lectureInput";
+ import LectureService from "../services/lectureService";
+ import { useLectureStore } from "../store/lectureStore";
++import { useTaskStore } from "../store/taskStore";
++import { useComposerStore } from "../store/composerStore";
+ import { useSettingsStore } from "../store/settingsStore";
+ import { teachingPrompt, universalTeachingStyle, TEMPLATE_PREFIX } from "../teachingTemplates";
+ 
+ beforeEach(() => {
+   useLectureStore.getState().clear();
++  useComposerStore.setState({ mode: "template", templateId: universalTeachingStyle.id, topic: "", customPrompt: "", draftRevision: 0 });
+   useSettingsStore.getState().update({ apiKey: "", model: "test-model", local: true });
+ });
+ afterEach(() => vi.restoreAllMocks());
+@@ -50,15 +53,18 @@ describe("可选的通用教学方式", () => {
+     const pdf = new File(["%PDF-test"], "SQL.pdf", { type: "application/pdf" });
+     fireEvent.change(screen.getByLabelText("选择 PDF 教材"), { target: { files: [pdf] } });
+     mode("");
+-    expect((screen.getByLabelText("学习主题") as HTMLTextAreaElement).value).toBe("我的 SQL 课程");
++    expect((screen.getByLabelText("学习主题") as HTMLTextAreaElement).value).toBe("");
++    topic("我自己的教学要求");
+     expect(screen.getByText("SQL.pdf")).toBeTruthy();
+     mode(universalTeachingStyle.id);
+     expect(screen.getByText(/^将优先使用上传课件/)).toBeTruthy();
+     expect((screen.getByLabelText("学习主题") as HTMLTextAreaElement).value).toBe("我的 SQL 课程");
++    mode("");
++    expect((screen.getByLabelText("学习主题") as HTMLTextAreaElement).value).toBe("我自己的教学要求");
+   });
+ 
+   it("生成期间锁定模式和主题；未知模板不能静默回退", () => {
+-    show(); act(() => useLectureStore.getState().setLoading(true));
++    show(); act(() => useTaskStore.getState().beginSubmission());
+     expect(screen.getByLabelText("授课方式").hasAttribute("disabled")).toBe(true);
+     expect(screen.getByLabelText("学习主题").hasAttribute("disabled")).toBe(true);
+     expect(() => teachingPrompt("unknown", "需求")).toThrow("不可用");
+diff --git a/tests/test_adaptive_teaching.py b/tests/test_adaptive_teaching.py
+index 866f46b..bfb2013 100644
+--- a/tests/test_adaptive_teaching.py
++++ b/tests/test_adaptive_teaching.py
+@@ -10,6 +10,7 @@ from test_teaching_templates import TemplateRunner, sample_unit
+ from backend.database.models import Lecture, StudentProfile
+ from backend.runtime.agent_manager import AgentManager
+ from backend.runtime.task_store import TaskStore
++from backend.services.lecture_service import _initial_lecture_title
+ from backend.teaching_templates.models import CoursePlan, TeachingSpec
+ from backend.teaching_templates.registry import PREFIX, course_prompt, course_spec, resolve_request
+ from backend.teaching_templates.planner import fill_style
+@@ -164,6 +165,24 @@ def test_interrupted_plan_keeps_admission_and_resumes_once():
+     assert len(resumed.planned)==1 and restored.state.planning_attempts==2
+ 
+ 
++def test_initial_course_title_uses_decoded_template_topic_after_planning_failure(system,monkeypatch):
++    client,sessions,_=system
++    runner=AdaptiveRunner('SQL 查询基础',invalid_plans=99)
++    monkeypatch.setattr(AgentManager,'lecture',lambda task_callback=None:LectureFlow.build(runner=runner,task_callback=task_callback))
++    task=client.post('/api/lecture',data={'prompt':selection(runner.topic),'model':'test','local':'true'}).json()['task_id']
++    assert '主题课程规划未通过检查' in client.get(f'/api/lecture/stream/{task}').text
++    with sessions() as db:
++        lecture=db.query(Lecture).one()
++        assert lecture.status=='failed' and lecture.title=='SQL 查询基础'
++        assert '[PROFESSORAI_TEACHING_TEMPLATE_V1]' not in lecture.title
++
++
++def test_initial_course_title_handles_custom_and_missing_topics():
++    assert _initial_lecture_title(resolve_request('Role: professor\nStudent: beginner'), '')=='自定义课程'
++    assert _initial_lecture_title(resolve_request('Course title: Algebra\nRole: professor'), '')=='Algebra'
++    assert _initial_lecture_title(resolve_request('   '), '')=='正在规划课程'
++
++
+ @pytest.mark.parametrize('kind', ['missing-goal','wrong-order','unknown-term','duplicate-term'])
+ def test_course_plan_rejects_inconsistent_goal_order_or_glossary(kind):
+     style=resolve_request(selection('SQL 查询基础')); plan=subject_plan('SQL 查询基础')
+diff --git a/tests/test_agent_skills.py b/tests/test_agent_skills.py
+index 9f7654a..505a8a8 100644
+--- a/tests/test_agent_skills.py
++++ b/tests/test_agent_skills.py
+@@ -1,7 +1,10 @@
+ """Real Flow orchestration, a deterministic Agent boundary, and durable API recovery."""
+ import hashlib
++import asyncio
+ import json
++import sqlite3
+ import threading
++import time
+ from copy import deepcopy
+ from pathlib import Path
+ from types import SimpleNamespace
+@@ -162,6 +165,95 @@ def test_journal_encrypts_credentials_and_preserves_absolute_cursor(tmp_path):
+     assert (store.directory / "credentials.key").stat().st_mode & 0o777 == 0o600
+ 
+ 
++def test_task_journal_migration_is_repeatable_and_keeps_legacy_terminal_time(tmp_path):
++    directory=tmp_path/'legacy-workflow';directory.mkdir()
++    database=directory/'tasks.db'
++    with sqlite3.connect(database) as connection:
++        connection.execute("""CREATE TABLE tasks (
++            id TEXT PRIMARY KEY, payload TEXT NOT NULL, credential BLOB,
++            state TEXT, events TEXT NOT NULL DEFAULT '[]',
++            done INTEGER NOT NULL DEFAULT 0, updated REAL NOT NULL)""")
++        connection.execute("INSERT INTO tasks(id,payload,done,updated) VALUES('old','{}',1,12)")
++        connection.commit()
++    store=TaskStore(directory)
++    assert store.get('old')['finished_at']==12
++    reopened=TaskStore(directory)
++    assert reopened.get('old')['finished_at']==12
++    with sqlite3.connect(database) as connection:
++        assert connection.execute('SELECT version,checksum FROM schema_migrations').fetchall()[0][0]==1
++
++
++def test_task_journal_migration_rolls_back_interruption_and_checks_checksum(tmp_path,monkeypatch):
++    import backend.runtime.task_store as task_store_module
++    directory=tmp_path/'interrupt-workflow'
++    migrations=tmp_path/'migrations';migrations.mkdir()
++    script=migrations/'001_interrupted.sql'
++    script.write_text('ALTER TABLE tasks ADD COLUMN finished_at REAL;\nINVALID SQL;\n')
++    monkeypatch.setattr(task_store_module,'_MIGRATIONS_DIR',migrations)
++    with pytest.raises(sqlite3.OperationalError): TaskStore(directory)
++    script.write_text('ALTER TABLE tasks ADD COLUMN finished_at REAL;\n')
++    store=TaskStore(directory)
++    assert 'finished_at' in {row[1] for row in sqlite3.connect(store.path).execute('PRAGMA table_info(tasks)')}
++    with sqlite3.connect(store.path) as connection:
++        connection.execute("UPDATE schema_migrations SET checksum='wrong'")
++    with pytest.raises(RuntimeError,match='checksum mismatch'): TaskStore(directory)
++
++
++def test_expired_task_cleanup_is_bounded_and_preserves_active_rows(tmp_path,monkeypatch):
++    store=TaskStore(tmp_path/'workflow')
++    monkeypatch.setattr('backend.runtime.task_store.settings.TASK_TTL_SECONDS',10)
++    for task_id in ('old-a','old-b','recent','active'):
++        store.create(task_id,{'prompt':'synthetic'},'')
++    for task_id in ('old-a','old-b','recent'):
++        store.finish(task_id)
++    with store._connection(write=True) as connection:
++        connection.execute("UPDATE tasks SET finished_at=0,updated=0 WHERE id IN ('old-a','old-b')")
++        connection.execute("UPDATE tasks SET finished_at=15,updated=15 WHERE id='recent'")
++    assert store.prune(limit=1,now=20)==1
++    assert store.get('old-a') is None and store.get('old-b') is not None
++    assert store.get('active') is not None and store.get('recent') is not None
++    assert store.prune(limit=1,now=20)==1
++    assert store.get('old-b') is None and store.get('active') is not None
++
++
++def test_expired_progress_read_does_not_extend_task_retention(tmp_path,monkeypatch):
++    store=TaskStore(tmp_path/'workflow')
++    store.create('expired',{'prompt':'synthetic'},'');store.finish('expired')
++    with store._connection(write=True) as connection:
++        connection.execute("UPDATE tasks SET finished_at=0,updated=0 WHERE id='expired'")
++    monkeypatch.setattr('backend.runtime.task_store.settings.TASK_TTL_SECONDS',10)
++    monkeypatch.setattr('backend.runtime.task_store.time.time',lambda:10)
++    assert store.progress('expired') is None
++    assert store.get('expired')['updated']==0
++
++
++def test_lifespan_maintenance_retries_and_runs_until_cancelled(monkeypatch):
++    import backend.app as app_module
++    from backend.config import settings
++    calls=[]
++    def prune():
++        calls.append(1)
++        if len(calls)==1:
++            raise RuntimeError('synthetic failure')
++    monkeypatch.setattr(app_module,'_prune_task_logs',prune)
++    monkeypatch.setattr(settings,'TASK_CLEANUP_INTERVAL_SECONDS',1)
++    real_sleep=asyncio.sleep
++    async def yield_soon(_seconds):
++        await real_sleep(0)
++    monkeypatch.setattr(app_module.asyncio,'sleep',yield_soon)
++    async def exercise():
++        worker=asyncio.create_task(app_module._maintain_task_logs())
++        while len(calls)<3:
++            await real_sleep(.001)
++        worker.cancel()
++        try:
++            await worker
++        except asyncio.CancelledError:
++            pass
++    asyncio.run(exercise())
++    assert len(calls)>=3
++
++
+ def seed_recoverable(sessions, directory, *, prefix=3, status="running", pdf=False):
+     snapshot = completed_state(pdf=pdf)
+     snapshot["completed"] = list(STEPS[:prefix])

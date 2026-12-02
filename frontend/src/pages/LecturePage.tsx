@@ -11,11 +11,15 @@ import { usePDFStore } from "../store/pdfStore";
 import { useHistoryStore } from "../store/historyStore";
 import { useLectureStore } from "../store/lectureStore";
 import LectureService from "../services/lectureService";
+import { useLectureLibraryStore } from "../store/lectureLibraryStore";
 import ThemeSwitcher from "../components/ui/ThemeSwitcher";
+import { useComposerStore } from "../store/composerStore";
 export default function LecturePage() {
+  const sessionRevision = useComposerStore((state) => state.sessionRevision);
   const showPDF = usePDFStore((state) => state.showPDF);
   const pdf = usePDFStore((state) => state.currentPDF);
   const currentLectureId = useHistoryStore((state) => state.currentLectureId);
+  const archived = useLectureLibraryStore(state => currentLectureId ? state.entities[currentLectureId]?.lifecycle === "archived" : false);
   const [chatCollapsed, setChatCollapsed] = useState(false);
   useEffect(() => {
     if (currentLectureId && useLectureStore.getState().id !== currentLectureId)
@@ -27,7 +31,7 @@ export default function LecturePage() {
       <Sidebar />
       <main className="centerPanel">
         <nav className="courseNav" aria-label="学习导航">
-          <span className="workspaceLabel">我的课堂</span>
+          <span className="workspaceLabel">我的课堂</span>{archived && <span className="lectureArchivedBadge">已归档</span>}
           <div className="navActions">
             <ThemeSwitcher />
             {pdf && (
@@ -57,7 +61,7 @@ export default function LecturePage() {
             </Link>
           </div>
         </nav>
-        <LectureInput />
+        <LectureInput key={sessionRevision} />
         <LectureProgress />
         <div className={`viewerArea${showPDF ? " withPDF" : ""}`}>
           {showPDF && (
