@@ -100,7 +100,7 @@ def test_lifespan_and_profile_settings(system, monkeypatch):
         assert set(inspect(db.bind).get_table_names()) == {
             'settings', 'lectures', 'chat_history', 'profile', 'lecture_sections',
             'practice', 'student_profile', 'practice_questions', 'generation_tasks',
-            'schema_migrations',
+            'schema_migrations', 'chat_requests',
         }
     assert client.get("/api/settings").json() == {"success": False}
     assert client.get("/api/profile").json()["nickname"] == ""

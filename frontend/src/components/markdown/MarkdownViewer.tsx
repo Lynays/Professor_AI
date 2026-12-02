@@ -1,3 +1,4 @@
+import { VisualManifest } from "../interactive/visualContext";
 import { BookOpen, LoaderCircle } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import type { Components } from "react-markdown";
@@ -11,39 +12,44 @@ import MarkdownSection from "./MarkdownSection";
 import { createInteractiveMarkdownComponents } from "../interactive/markdownComponents";
 import { useLectureStore } from "../../store/lectureStore";
 
+const heading = (level: 1 | 2 | 3 | 4 | 5 | 6): Components["h1"] => ({node, children, ...props}) => {
+  if (!node?.position) {
+    const Tag = `h${level}` as const;
+    return <Tag {...props}>{children}</Tag>;
+  }
+  const value = (node as Element | undefined)?.properties["data-section-id"];
+  return <MarkdownSection level={level} sectionId={typeof value === "number" ? value : undefined}>
+    {children}
+  </MarkdownSection>;
+};
+
+const components = createInteractiveMarkdownComponents({
+  h1: heading(1), h2: heading(2), h3: heading(3),
+  h4: heading(4), h5: heading(5), h6: heading(6),
+});
+
 export default function MarkdownViewer() {
   const loading = useLectureStore((state) => state.detailLoading);
   const status = useLectureStore((state) => state.status);
   const reviewWarning = useLectureStore((state) => state.reviewWarning);
   const markdown = useLectureStore((state) => state.markdown);
+  const blocks = useLectureStore(state => state.visualBlocks);
+  const id = useLectureStore(state => state.id);
   const sections = useLectureStore((state) => state.sections);
-  // Match headings by document order, so repeated/formatted titles remain distinct.
+  // Older servers omitted start_line. A present null is an explicitly unresolved heading.
   const assignSectionIds = () => (tree: Root) => {
+    const positioned = sections.some(section => "start_line" in section);
+    const byLine = new Map(sections.map(section => [section.start_line, section]));
     let index = 0;
     function visit(node: Root | RootContent) {
       if (node.type === "element" && /^h[1-6]$/.test(node.tagName)) {
-        const section = sections[index++];
+        const section = node.position && (positioned ? byLine.get(node.position.start.line) : sections[index++]);
         if (section) node.properties["data-section-id"] = section.id;
       }
       if ("children" in node) node.children.forEach(visit);
     }
     visit(tree);
   };
-  const heading =
-    (level: number): Components["h1"] =>
-    ({ node, children }) => {
-      const value = (node as Element | undefined)?.properties[
-        "data-section-id"
-      ];
-      return (
-        <MarkdownSection
-          level={level}
-          sectionId={typeof value === "number" ? value : undefined}
-        >
-          {children}
-        </MarkdownSection>
-      );
-    };
   return (
     <div className="markdownContainer">
       <MarkdownToolbar />
@@ -79,20 +85,13 @@ export default function MarkdownViewer() {
               </div>
             </div>
           ) : (
-            <ReactMarkdown
+            <VisualManifest.Provider value={blocks}><ReactMarkdown key={id}
               remarkPlugins={[remarkGfm, remarkMath]}
               rehypePlugins={[assignSectionIds, rehypeKatex]}
-              components={createInteractiveMarkdownComponents({
-                h1: heading(1),
-                h2: heading(2),
-                h3: heading(3),
-                h4: heading(4),
-                h5: heading(5),
-                h6: heading(6),
-              })}
+              components={components}
             >
               {markdown || "# 欢迎\n\n请开始一节课程。"}
-            </ReactMarkdown>
+            </ReactMarkdown></VisualManifest.Provider>
           )}
         </div>
       </div>

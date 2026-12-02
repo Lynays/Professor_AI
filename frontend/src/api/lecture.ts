@@ -1,7 +1,9 @@
+import type { ChatResult } from "./chat";
+import type { VisualBlock } from "../components/interactive/visualContext";
 import api from "./axios";
 import type { ModelProvider } from "../store/settingsStore";
 
-export interface Section { id: number; title: string; level: number; order: number }
+export interface Section { id: number; title: string; level: number; order: number; start_line?: number | null }
 export interface LectureDetail {
     id: number;
     title: string;
@@ -13,7 +15,8 @@ export interface LectureDetail {
     error: string | null;
     review_warning?: string | null;
     sections: Section[];
-    chats: { question: string; answer: string }[];
+    visual_blocks?: VisualBlock[];
+    chats: (ChatResult & { question: string })[];
 }
 export interface LectureResult {
     id: number; title: string; markdown: string; pdf_path: string | null;

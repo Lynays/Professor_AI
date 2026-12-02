@@ -69,7 +69,7 @@ _COMMON_SCHEMA = r"""
 为了让讲义与答疑真正图文并茂、便于动手探索，你可以在合适的位置插入以下两种围栏代码块（前端会自动将其渲染为可交互卡片；其余正文仍按正常 Markdown 与 KaTeX 编写）：
 
 #### 轨道 A：`interactive-block`（原生可互动文本与结构图，严格合法 JSON，适合高频使用）
-支持 5 种 `type`，字段中支持行内 Markdown 与 KaTeX（注意 JSON 中反斜杠需双写，如 `"$f(x)=\\frac{1}{x}$"`）：
+支持 6 种 `type`，字段中支持行内 Markdown 与 KaTeX（注意 JSON 中反斜杠需双写，如 `"$f(x)=\\frac{1}{x}$"`）：
 
 1. **`flow`（流程图 / 链路步骤图，点击可看每步详情，支持逐步高亮）**：
 ```interactive-block
@@ -78,7 +78,7 @@ _COMMON_SCHEMA = r"""
 
 2. **`bars`（知识点权重 / 重点程度 / 对比进度条）**：
 ```interactive-block
-{"type":"bars","title":"本节核心知识点权重","items":[{"label":"拉格朗日乘数法","level":"核心重点","value":100,"description":"构造 $F=f-\\lambda g$，求偏导并判断极值。","detail":"等式约束下目标梯度与约束梯度共线。"},{"label":"三分法","level":"重要","value":78,"description":"理解一维单谷函数的搜索区间更新规则。"}]}
+{"type":"bars","title":"本节核心知识点权重","items":[{"label":"拉格朗日乘数法","level":"核心重点","description":"构造 $F=f-\\lambda g$，求偏导并判断极值。","detail":"等式约束下目标梯度与约束梯度共线。"},{"label":"三分法","level":"重要","description":"理解一维单谷函数的搜索区间更新规则。"}]}
 ```
 
 3. **`compare`（结构分组架构图 或 概念对比切换卡）**：
@@ -94,6 +94,13 @@ _COMMON_SCHEMA = r"""
 5. **`quiz`（随堂微自测，点选即时反馈解析）**：
    - `{"type":"quiz","title":"随堂检验","question":"题干","options":["选项A","选项B","选项C"],"answer":1,"explanation":"解析"}`
 
+重点等级默认只给 level。若有 0–100 的数值，在 caption 写明得分、比例或权重以及教材表、测验或计算规则；自拟数据注明示例。测验须提供可核对的整数答案（从 0 开始）及解析。
+
+6. 椭圆内接矩形微课：针对半轴 4 和 2，先问「矩形越来越宽，面积一定越来越大吗？」插入以下原生实验，再引导学生试两边、找转折并解释最大值。
+```interactive-block
+{"type":"experiment","template":"ellipse-rectangle-v1"}
+```
+
 #### 轨道 B：`interactive-visual`（沙箱交互式图解实验台，自包含 HTML + SVG + JS）
 适合**函数曲线、几何动态关系、物理/化学模拟、算法/数据结构演示、可调参数实验**。
 - 首行可写 `<!-- title: 标题 | canvas: dark -->`（数学坐标/几何图推荐 `canvas: dark` 高对比度风格，也可省略使用主题默认画布）。
@@ -101,47 +108,26 @@ _COMMON_SCHEMA = r"""
 - 沙箱已内置主题变量与基础样式类，直接使用即可获得统一视觉效果：
   - CSS 变量：`var(--viz-ink)`、`var(--viz-muted)`、`var(--viz-accent)`、`var(--viz-accent-soft)`、`var(--viz-axis)`、`var(--viz-line)`、`var(--viz-surface)`
   - 样式类：`.viz-root`（外容器）、`.viz-stage`（SVG 画布区）、`.viz-controls`（滑块区，直接放 `<input type="range">`）、`.viz-metrics` + `.viz-metric` + `.viz-metric-label` + `.viz-metric-value`（大号实时数值读数）、`.viz-actions` + `.viz-btn`（如「调整至最大面积」「重置视角」预设按钮）、`.viz-caption`（底部说明文字）。
-- 示例（椭圆内接矩形面积交互实验）：
+- 有可操作状态的图，在首次绘制、每次操作及重置绘制完成后调用 window.ProfessorViz.reportState({summary, params, metrics})。用短摘要描述当帧的操作和读数。params 与 metrics 各最多 16 项，值为有限数字、布尔值、短文本或最多 32 项的简单数组；整帧不超过 4096 UTF-8 字节。
+- 冒泡排序主题或课件使用 HTML 动画。按教材生成各轮比较及交换前后的步骤，提供上一步、下一步和重置。在同一次 render 更新数组、高亮、按钮与读数。默认示例从 [4,2,5] 升序开始，交换前高亮第 1、2 项，交换后数组 [2,4,5]。位置从 1 开始。每帧用当时的数组和位置，不要把第一步硬编码为后续上报值：
+完整动画必须使用下方 opening fence 的语言名 interactive-visual。普通 html 或 javascript 围栏在课堂只显示源码。把所需 HTML、控件事件、完整的绘制函数和首次调用全部写在同一个 interactive-visual 围栏中。格式示例：
 ```interactive-visual
-<!-- title: 椭圆内接最大矩形面积演示 | canvas: dark -->
-<div class="viz-root">
-  <div class="viz-stage">
-    <svg viewBox="0 0 420 220" width="100%" aria-label="椭圆内接矩形">
-      <line x1="30" y1="110" x2="390" y2="110" stroke="var(--viz-axis)" stroke-width="1.2"/>
-      <line x1="210" y1="16" x2="210" y2="204" stroke="var(--viz-axis)" stroke-width="1.2"/>
-      <ellipse cx="210" cy="110" rx="144" ry="72" fill="none" stroke="var(--viz-ink)" stroke-width="2"/>
-      <rect id="box" x="100" y="70" width="220" height="80" fill="var(--viz-accent-soft)" stroke="var(--viz-accent)" stroke-width="2"/>
-      <circle id="pt" cx="320" cy="70" r="5.5" fill="var(--viz-accent)"/>
-      <text id="ptLabel" x="328" y="62" fill="var(--viz-accent)" font-size="13">(x, y)</text>
-    </svg>
-  </div>
-  <div class="viz-controls">
-    <input id="slider" type="range" min="0.2" max="3.95" step="0.01" value="3.50" aria-label="调整 x 坐标"/>
-  </div>
-  <div class="viz-metrics">
-    <div class="viz-metric"><span class="viz-metric-label">x 坐标</span><strong id="mx" class="viz-metric-value">3.500</strong></div>
-    <div class="viz-metric"><span class="viz-metric-label">y 坐标</span><strong id="my" class="viz-metric-value">0.968</strong></div>
-    <div class="viz-metric"><span class="viz-metric-label">矩形面积 4xy</span><strong id="ma" class="viz-metric-value">13.555</strong></div>
-  </div>
-  <div class="viz-actions"><button id="optBtn" class="viz-btn" type="button">调整至最大面积</button></div>
-</div>
+<!-- title: 本步比较 -->
+<div id="readout"></div>
 <script>
-const s = document.getElementById('slider'), box = document.getElementById('box'), pt = document.getElementById('pt'), lbl = document.getElementById('ptLabel');
-const mx = document.getElementById('mx'), my = document.getElementById('my'), ma = document.getElementById('ma');
-function render(x) {
-  const y = 2 * Math.sqrt(Math.max(0, 1 - (x * x) / 16));
-  const px = x * 36, py = y * 36;
-  box.setAttribute('x', (210 - px).toFixed(1)); box.setAttribute('y', (110 - py).toFixed(1));
-  box.setAttribute('width', (2 * px).toFixed(1)); box.setAttribute('height', (2 * py).toFixed(1));
-  pt.setAttribute('cx', (210 + px).toFixed(1)); pt.setAttribute('cy', (110 - py).toFixed(1));
-  lbl.setAttribute('x', (218 + px).toFixed(1)); lbl.setAttribute('y', (102 - py).toFixed(1));
-  mx.textContent = x.toFixed(3); my.textContent = y.toFixed(3); ma.textContent = (4 * x * y).toFixed(3);
+function draw(frame) {
+  document.getElementById("readout").textContent = frame.array.join(", ");
+  window.ProfessorViz.reportState({
+    summary: frame.label,
+    params: {array: frame.array, positions: frame.positions, order: "ascending"},
+    metrics: {step: frame.step}
+  });
 }
-s.addEventListener('input', () => render(parseFloat(s.value)));
-document.getElementById('optBtn').addEventListener('click', () => { const opt = 2 * Math.SQRT2; s.value = opt.toFixed(2); render(opt); });
-render(parseFloat(s.value));
+draw({array:[4,2,5], positions:[1,2], step:1, label:"交换前，比较 4 和 2"});
 </script>
 ```
+排序微课还要补全上述上下步控制和比较高亮。
+
 """
 
 _LECTURE_RULES = """

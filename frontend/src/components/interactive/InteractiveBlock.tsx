@@ -13,6 +13,8 @@ import {
   RotateCcw,
   XCircle,
 } from "lucide-react";
+import EllipseExperiment from "./EllipseExperiment";
+import type { VisualBlock } from "./visualContext";
 import InlineMarkdown from "./InlineMarkdown";
 import {
   parseInteractiveBlock,
@@ -121,7 +123,7 @@ function BarsView({ data }: { data: BarsBlockData }) {
       <div className="interactiveCardHeader">
         <span className="interactiveBadge">
           <BarChart3 size={13} />
-          <span>重点权重</span>
+          <span>条目对照</span>
         </span>
         {data.title && <h4 className="interactiveTitle">{data.title}</h4>}
       </div>
@@ -152,7 +154,7 @@ function BarsView({ data }: { data: BarsBlockData }) {
                     <span className="interactiveBarLevel">{item.level}</span>
                   )}
                 </div>
-                <div
+                {item.value !== undefined && <div
                   className="interactiveBarTrack"
                   role="progressbar"
                   aria-valuenow={item.value}
@@ -164,7 +166,7 @@ function BarsView({ data }: { data: BarsBlockData }) {
                     className="interactiveBarFill"
                     style={{ width: `${item.value}%` }}
                   />
-                </div>
+                </div>}
                 {item.description && (
                   <div className="interactiveBarDesc">
                     <InlineMarkdown inline>{item.description}</InlineMarkdown>
@@ -446,7 +448,7 @@ function StepperView({ data }: { data: StepperBlockData }) {
 
 function QuizView({ data }: { data: QuizBlockData }) {
   const [picked, setPicked] = useState<number | null>(null);
-  const answered = picked !== null;
+  const answered = picked !== null && data.answer !== null;
   const isCorrect = picked === data.answer;
 
   return (
@@ -476,6 +478,7 @@ function QuizView({ data }: { data: QuizBlockData }) {
         <InlineMarkdown>{data.question}</InlineMarkdown>
       </div>
 
+      {data.answer === null && <p>这道题缺少可核对的答案</p>}
       <div className="interactiveQuizOptions">
         {data.options.map((option, index) => {
           const letter = String.fromCharCode(65 + index);
@@ -509,7 +512,7 @@ function QuizView({ data }: { data: QuizBlockData }) {
         })}
       </div>
 
-      {answered && (
+      {answered && data.answer !== null && (
         <div
           className={`interactiveQuizFeedback ${isCorrect ? "isCorrect" : "isWrong"}`}
           role="status"
@@ -522,7 +525,7 @@ function QuizView({ data }: { data: QuizBlockData }) {
   );
 }
 
-export default function InteractiveBlock({ code }: { code: string }) {
+export default function InteractiveBlock({ code, block }: { code: string; block?: VisualBlock }) {
   const [showRaw, setShowRaw] = useState(false);
   const parsed = parseInteractiveBlock(code);
 
@@ -555,6 +558,8 @@ export default function InteractiveBlock({ code }: { code: string }) {
   }
 
   switch (parsed.data.type) {
+    case "experiment":
+      return <EllipseExperiment block={block?.template === parsed.data.template ? block : undefined} />;
     case "flow":
       return <FlowView data={parsed.data} />;
     case "bars":

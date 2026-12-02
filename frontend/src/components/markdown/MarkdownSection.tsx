@@ -1,3 +1,4 @@
+import { useChatStore } from "../../store/chatStore";
 import type { ReactNode } from "react";
 import { usePDFStore } from "../../store/pdfStore";
 import { useLectureStore } from "../../store/lectureStore";
@@ -24,7 +25,11 @@ export default function MarkdownSection({ level, sectionId, children }: Props) {
           className="headingButton"
           aria-pressed={selected === section.id}
           title="选择此章节作为问答范围"
-          onClick={() => setSection(section.id, section.title)}
+          onClick={() => {
+            const chat = useChatStore.getState();
+            if (!chat.pending && selected !== section.id) chat.setRetry(null);
+            setSection(section.id, section.title);
+          }}
         >
           {children}
         </button>

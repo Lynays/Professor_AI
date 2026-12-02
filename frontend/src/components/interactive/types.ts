@@ -14,7 +14,7 @@ export interface FlowBlockData {
 export interface BarItem {
   label: string;
   level?: string;
-  value: number;
+  value?: number;
   description?: string;
   detail?: string;
 }
@@ -72,11 +72,12 @@ export interface QuizBlockData {
   title?: string;
   question: string;
   options: string[];
-  answer: number;
+  answer: number | null;
   explanation?: string;
 }
 
 export type InteractiveBlockData =
+  | { type: "experiment"; template: "ellipse-rectangle-v1" }
   | FlowBlockData
   | BarsBlockData
   | CompareBlockData
@@ -100,16 +101,11 @@ function asOptionalString(value: unknown): string | undefined {
   return text ? text : undefined;
 }
 
-function clamp(num: number, min: number, max: number): number {
-  return Math.min(max, Math.max(min, num));
+function repairTrailingCommas(raw: string) {
+  return raw.replace(/("(?:[^"\\]|\\.)*")|,[ \t\r\n]*(?=[}\]])/g, (_, quoted?: string) => quoted ?? "");
 }
 
-function sanitizeJsonText(raw: string): string {
-  const cleaned = raw
-    .replace(/^\uFEFF/, "")
-    .trim()
-    .replace(/,\s*([}\]])/g, "$1");
-
+function sanitizeJsonText(cleaned: string): string {
   // Repair unescaped backslashes inside JSON strings (common in LLM LaTeX like "\lambda").
   let result = "";
   let inString = false;
@@ -196,7 +192,7 @@ function restoreLatexControlChars(value: unknown): unknown {
   }
   if (Array.isArray(value)) return value.map(restoreLatexControlChars);
   if (value && typeof value === "object") {
-    const out: Record<string, unknown> = {};
+    const out: Record<string, unknown> = Object.create(null);
     for (const [k, v] of Object.entries(value)) {
       out[k] = restoreLatexControlChars(v);
     }
@@ -208,10 +204,14 @@ function restoreLatexControlChars(value: unknown): unknown {
 function parseJsonObject(raw: string): Record<string, unknown> | null {
   const trimmed = raw.replace(/^\uFEFF/, "").trim();
   if (!trimmed) return null;
-  for (const candidate of [trimmed, sanitizeJsonText(trimmed)]) {
+  const repaired = repairTrailingCommas(trimmed);
+  for (const candidate of [trimmed, repaired, sanitizeJsonText(repaired)]) {
     try {
       const parsed = JSON.parse(candidate);
       if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        // The registered experiment grammar allows JSON and trailing commas only.
+        if (normalizeType(asString(parsed.type)) === "experiment" &&
+            candidate !== trimmed && candidate !== repaired) return null;
         return restoreLatexControlChars(parsed) as Record<string, unknown>;
       }
     } catch {
@@ -231,28 +231,14 @@ function normalizeType(rawType: string): string {
   return lower;
 }
 
-function inferBarValue(level: string | undefined, index: number, total: number): number {
-  const text = (level || "").toLowerCase();
-  if (text.includes("核心") || text.includes("必考") || text.includes("high")) return 100;
-  if (text.includes("重要") || text.includes("medium")) return 80;
-  if (text.includes("进阶") || text.includes("了解") || text.includes("low")) return 58;
-  return clamp(Math.round(100 - (index / Math.max(total, 1)) * 35), 40, 100);
-}
-
-function normalizeAnswerIndex(rawAnswer: unknown, optionCount: number): number {
-  if (typeof rawAnswer === "number" && Number.isFinite(rawAnswer)) {
-    return clamp(Math.floor(rawAnswer), 0, Math.max(0, optionCount - 1));
+function answerPosition(value: unknown): number {
+  if (typeof value === "number" && Number.isInteger(value)) return value;
+  if (typeof value === "string") {
+    const text = value.trim().toUpperCase();
+    if (/^\d+$/.test(text)) return Number(text);
+    if (/^[A-Z]$/.test(text)) return text.charCodeAt(0) - 65;
   }
-  if (typeof rawAnswer === "string") {
-    const trimmed = rawAnswer.trim().toUpperCase();
-    if (/^\d+$/.test(trimmed)) {
-      return clamp(Number(trimmed), 0, Math.max(0, optionCount - 1));
-    }
-    if (/^[A-Z]$/.test(trimmed)) {
-      return clamp(trimmed.charCodeAt(0) - 65, 0, Math.max(0, optionCount - 1));
-    }
-  }
-  return 0;
+  return -1;
 }
 
 export function parseInteractiveBlock(raw: string): ParseBlockResult {
@@ -264,6 +250,10 @@ export function parseInteractiveBlock(raw: string): ParseBlockResult {
   const title = asOptionalString(obj.title);
   const caption = asOptionalString(obj.caption);
 
+  if (type === "experiment" && obj.template === "ellipse-rectangle-v1") {
+    return { ok: true, data: { type, template: obj.template } };
+  }
+  if (type === "experiment") return {ok: false, error: "未知的实验模板"};
   if (type === "flow") {
     const rawSteps = Array.isArray(obj.steps)
       ? obj.steps
@@ -303,7 +293,7 @@ export function parseInteractiveBlock(raw: string): ParseBlockResult {
         ? obj.bars
         : [];
     const items: BarItem[] = rawItems
-      .map((item, index): BarItem | null => {
+      .map((item): BarItem | null => {
         if (!item || typeof item !== "object") return null;
         const rec = item as Record<string, unknown>;
         const label = asString(rec.label ?? rec.title ?? rec.name);
@@ -316,9 +306,7 @@ export function parseInteractiveBlock(raw: string): ParseBlockResult {
             : typeof rawVal === "string" && rawVal.trim() !== ""
               ? Number(rawVal)
               : NaN;
-        const value = Number.isFinite(parsedVal)
-          ? clamp(parsedVal, 0, 100)
-          : inferBarValue(level, index, rawItems.length);
+        const value = parsedVal >= 0 && parsedVal <= 100 ? parsedVal : undefined;
         return {
           label,
           level,
@@ -437,14 +425,13 @@ export function parseInteractiveBlock(raw: string): ParseBlockResult {
       : Array.isArray(obj.choices)
         ? obj.choices
         : [];
-    const options = rawOptions.map(asString).filter(Boolean);
-    if (!question || options.length < 2) {
+    const original = rawOptions.map(asString);
+    const options = original.filter(Boolean);
+    if (!question || options.length === 0) {
       return { ok: false, error: "quiz 组件缺少题干或足够选项" };
     }
-    const answer = normalizeAnswerIndex(
-      obj.answer ?? obj.correctIndex ?? obj.correct,
-      options.length,
-    );
+    const index = answerPosition(obj.answer ?? obj.correctIndex ?? obj.correct);
+    const answer = original[index] ? original.slice(0, index).filter(Boolean).length : null;
     return {
       ok: true,
       data: {
@@ -452,7 +439,7 @@ export function parseInteractiveBlock(raw: string): ParseBlockResult {
         title,
         question,
         options,
-        answer,
+        answer: options.length >= 2 ? answer : null,
         explanation: asOptionalString(obj.explanation ?? obj.analysis),
       },
     };

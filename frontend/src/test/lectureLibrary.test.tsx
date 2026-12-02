@@ -159,7 +159,11 @@ it("忙碌及收起侧栏的菜单仍可访问，外部点击关闭", () => {
 it("已删除当前课拒绝迟到聊天，原始练习和 PDF 清理有边界", async () => {
   const pending = deferred<{ answer: string }>(); vi.mocked(askQuestion).mockReturnValueOnce(pending.promise);
   useHistoryStore.getState().selectLecture(1); useLectureStore.getState().setLecture(1, item.title, "正文");
+  useChatStore.getState().setPending({sectionId: null, summary: "课程一的实验", context: {
+    version: 1, kind: "template", template: "ellipse-rectangle-v1", selection: {mode: "maximum"},
+    source: {kind: "lecture", block_id: "one"}}});
   const request = ChatService.ask("未完成的问题"); LectureService.clearSelection(1);
+  expect(useChatStore.getState().pending).toBeNull();
   pending.resolve({ answer: "迟到回复" }); await request; expect(useChatStore.getState().messages).toEqual([]);
 });
 it("任务完成刷新服务端分类，归档课不插回学习记录", async () => {

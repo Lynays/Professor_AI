@@ -1,0 +1,34 @@
+[
+  {
+    "code": "{\"type\":\"experiment\",\"template\":\"ellipse-rectangle-v1\"}",
+    "valid": true
+  },
+  {
+    "code": "{\"type\":\" Experiment \",\"template\":\"ellipse-rectangle-v1\"}",
+    "valid": true
+  },
+  {
+    "code": "{\"type\":\"experiment\",\"template\":\"ellipse-rectangle-v1\",}",
+    "valid": true
+  },
+  {
+    "code": "{\"type\":\"experiment\",\"note\":\"标点,}\",\"template\":\"ellipse-rectangle-v1\",}",
+    "valid": true
+  },
+  {
+    "code": "{\"type\":\"experiment\",\"template\":\"ellipse-rectangle-v1,}\",}",
+    "valid": false
+  },
+  {
+    "code": "{\"type\":\"experiment\",\"template\":\"other\"}",
+    "valid": false
+  },
+  {
+    "code": "{broken}",
+    "valid": false
+  },
+  {
+    "code": "{\"type\":\"experiment\",\"template\":\"ellipse-rectangle-v1\",\"x\":NaN}",
+    "valid": false
+  }
+]

@@ -370,6 +370,17 @@ def test_openapi_and_frontend_api_sources_match_frozen_baseline():
     settings_properties = schemas["SettingsResponse"]["properties"]
     del settings_properties["api_key"]
     settings_properties["has_api_key"] = {"anyOf": [{"type": "boolean"}, {"type": "null"}], "title": "Has Api Key"}
+    evidence = root / "docs/evidence/interactive-teaching"
+    visual = json.loads((evidence / "openapi-extension.json").read_text())
+    assert not schemas.keys() & visual["schemas"].keys()
+    schemas.update(visual["schemas"])
+    for name, delta in visual["extensions"].items():
+        assert not schemas[name]["properties"].keys() & delta["properties"].keys()
+        schemas[name]["properties"].update(delta["properties"])
+        schemas[name]["required"].extend(delta["required"])
+        if "required_order" in delta:
+            assert set(schemas[name]["required"]) == set(delta["required_order"])
+            schemas[name]["required"] = delta["required_order"]
     schemas["LectureDetailResponse"]["properties"]["review_warning"] = {
         "anyOf": [{"type": "string"}, {"type": "null"}], "title": "Review Warning",
     }
@@ -382,8 +393,13 @@ def test_openapi_and_frontend_api_sources_match_frozen_baseline():
     expected.update(api_extension)
     actual = {str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest()
               for p in sorted((root / "frontend/src/api").rglob("*")) if p.is_file()}
-    for name in ("frontend/src/api/settings.ts", "frontend/src/api/lecture.ts"):
-        del expected[name], actual[name]
+    expected.update(json.loads((evidence / "frontend-api-extension.json").read_text()))
+    lecture_api = "frontend/src/api/lecture.ts"
+    lecture_source = (root / lecture_api).read_bytes()
+    review_warning = b"    review_warning?: string | null;\n"
+    assert lecture_source.count(review_warning) == 2
+    actual[lecture_api] = hashlib.sha256(lecture_source.replace(review_warning, b"")).hexdigest()
+    del expected["frontend/src/api/settings.ts"], actual["frontend/src/api/settings.ts"]
     assert actual == expected
 
 

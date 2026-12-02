@@ -9,7 +9,7 @@ import type { LectureTaskStatusResponse } from "./lectureTaskClient";
 import { useLectureStore } from "../store/lectureStore";
 import { useTaskStore } from "../store/taskStore";
 import { usePDFStore } from "../store/pdfStore";
-import { useChatStore } from "../store/chatStore";
+import { messagesFor, useChatStore } from "../store/chatStore";
 import { useHistoryStore } from "../store/historyStore";
 import { usePracticeStore } from "../store/practiceStore";
 import type { ModelProvider } from "../store/settingsStore";
@@ -24,17 +24,15 @@ const taskWatchers = new Map<string, Promise<void>>();
 export function applyLecture(detail: LectureDetail) {
   useLectureStore
     .getState()
-    .setLecture(detail.id, detail.title, detail.markdown, detail.sections, detail.status, detail.review_warning);
+    .setLecture(detail.id, detail.title, detail.markdown, detail.sections, detail.status,
+      detail.visual_blocks?.filter(b => b.source.kind === "lecture"), detail.review_warning);
   useLectureStore.getState().setDetailError(detail.error);
   usePDFStore
     .getState()
     .setPDF(detail.pdf_path ? resourceURL(detail.pdf_path) : "", detail.pdf_name || "");
   const chat = useChatStore.getState();
   chat.clear();
-  detail.chats.forEach((item) => {
-    chat.addMessage({ role: "user", content: item.question });
-    chat.addMessage({ role: "assistant", content: item.answer });
-  });
+  useChatStore.setState({messages: detail.chats.flatMap(item => messagesFor(item))});
 }
 
 function refreshResultHistory() {
@@ -226,6 +224,22 @@ function watchTask(taskId: string, startRevision?: number, selectWhenNoLecture =
 }
 
 class LectureService {
+  async refreshVisuals() {
+    const id = useLectureStore.getState().id;
+    const epoch = useChatStore.getState().epoch;
+    const messages = useChatStore.getState().messages;
+    if (!id) return;
+    try {
+      const detail = await fetchLectureDetail(id);
+      if (epoch !== useChatStore.getState().epoch || id !== useLectureStore.getState().id) return;
+      useLectureStore.getState().setLecture(id, detail.title, detail.markdown, detail.sections, detail.status,
+        detail.visual_blocks?.filter(b => b.source.kind === "lecture"), detail.review_warning);
+      if (messages === useChatStore.getState().messages)
+        useChatStore.setState({messages: detail.chats.flatMap(item => messagesFor(item))});
+    } catch (error) {
+      if (epoch === useChatStore.getState().epoch) useLectureStore.getState().setDetailError(errorMessage(error));
+    }
+  }
   readingRevision() { return revision; }
   newSession() {
     revision++;

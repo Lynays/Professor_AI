@@ -322,3 +322,29 @@ describe("助教问答（ChatBubble）与别名自动识别", () => {
     expect(screen.queryByTitle("迷你曲线")).toBe(null);
   });
 });
+
+describe("缺少数值或答案时保留教学内容", () => {
+  it.each([[0,0], ["B",1], [undefined,null], [99,null], [0.5,null], [-1,null]])(
+    "原始答案 %s 映射到 %s", (raw, expected) => {
+      const result = parseInteractiveBlock(JSON.stringify({type:"quiz", question:"2+2", options:["3","4"], answer:raw}));
+      expect(result).toMatchObject({ok:true, data:{answer:expected}});
+    });
+  it("清洗选项时按原序号映射，失效答案不判分", () => {
+    const source = {type:"quiz", question:"2+2", options:["3"," ","4"]};
+    expect(parseInteractiveBlock(JSON.stringify({...source, answer:"C"}))).toMatchObject({data:{answer:1}});
+    render(<ChatBubble role="assistant" content={'~~~interactive-block\n'+JSON.stringify({...source,answer:"B"})+'\n~~~'}/>);
+    fireEvent.click(screen.getByRole("button",{name:/3/}));
+    expect(screen.getByText("这道题缺少可核对的答案")).toBeTruthy();
+    expect(screen.queryByRole("status")).toBe(null);
+  });
+  it.each([false,true])("只有数值有效的条目会绘制进度条，逆序 %s", reverse => {
+    const items = [{label:"零",value:0},{label:"满",value:"100"},{label:"核心",level:"重要"},
+      {label:"无值"},{label:"越界",value:101},{label:"无效",value:"缺考"}];
+    render(<ChatBubble role="assistant" content={'~~~interactive-block\n'+JSON.stringify({
+      type:"bars",items:reverse ? items.reverse() : items})+'\n~~~'}/>);
+    expect(screen.getAllByRole("progressbar")).toHaveLength(2);
+    expect(screen.getByRole("progressbar",{name:"零"}).getAttribute("aria-valuenow")).toBe("0");
+    expect(screen.getByRole("progressbar",{name:"满"}).getAttribute("aria-valuenow")).toBe("100");
+    expect(screen.getByText("重要")).toBeTruthy();
+  });
+});

@@ -13,6 +13,7 @@ ADDITIVE_COLUMNS = {
     1: {'lectures': {'archived_at', 'deleted_at', 'lifecycle_revision'}},
     2: {'settings': {'provider'}},
     3: {'lectures': {'review_warning'}},
+    4: {'chat_history': {'section_id', 'visual_context'}},
 }
 
 
@@ -77,6 +78,14 @@ def _validate_settings_schema(connection):
         raise RuntimeError('Invalid business migration column: provider')
 
 
+def _validate_chat_schema(connection):
+    columns = {column['name']: column for column in inspect(connection).get_columns('chat_history')}
+    for name, expected in [('section_id', 'INTEGER'), ('visual_context', 'TEXT')]:
+        column = columns.get(name)
+        if not column or str(column['type']).upper() != expected or not column['nullable'] or column['default'] is not None:
+            raise RuntimeError(f'Invalid business migration column: {name}')
+
+
 def _validate_lecture_review_schema(connection):
     warning = next((column for column in inspect(connection).get_columns('lectures')
                     if column['name'] == 'review_warning'), None)
@@ -84,7 +93,19 @@ def _validate_lecture_review_schema(connection):
         raise RuntimeError('Invalid business migration column: review_warning')
 
 
-SCHEMA_VALIDATORS = {1: _validate_lifecycle_schema, 2: _validate_settings_schema, 3: _validate_lecture_review_schema}
+def _validate_chat_requests(connection):
+    inspector = inspect(connection)
+    pk = inspector.get_pk_constraint('chat_requests')['constrained_columns']
+    columns = {c['name']: (str(c['type']).upper(), c['nullable']) for c in inspector.get_columns('chat_requests')}
+    expected = {'lecture_id': ('INTEGER', False), 'request_id': ('VARCHAR(128)', False),
+                'digest': ('VARCHAR(64)', False), 'owner': ('VARCHAR(32)', True),
+                'lease_until': ('FLOAT', True), 'chat_id': ('INTEGER', True)}
+    if pk != ['lecture_id', 'request_id'] or any(columns.get(k) != v for k, v in expected.items()):
+        raise RuntimeError('Invalid business migration table: chat_requests')
+
+
+SCHEMA_VALIDATORS = {1: _validate_lifecycle_schema, 2: _validate_settings_schema, 3: _validate_lecture_review_schema,
+                     4: _validate_chat_schema, 5: _validate_chat_requests}
 
 
 def apply_migrations(connection):

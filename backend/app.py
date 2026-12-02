@@ -4,6 +4,9 @@ from contextlib import asynccontextmanager
 import asyncio
 import logging
 from fastapi import FastAPI
+from fastapi.exceptions import RequestValidationError
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from backend.api.profile import router as profile_router
 from backend.api.lecture import router as lecture_router
@@ -87,7 +90,14 @@ async def root():
         "status": "running"
     }
 
+@app.exception_handler(RequestValidationError)
+async def invalid_request(request, exc):
+    if any(error["loc"][:2] == ("body", "visual_context") for error in exc.errors()):
+        # Some invalid readings (e.g. infinity) cannot be echoed in a JSON error response.
+        return JSONResponse(status_code=422, content={"detail": "图解读数无效，请移除引用或重新选择当前结果"})
+    return await request_validation_exception_handler(request, exc)
+
+
 @app.exception_handler(Exception)
 async def unexpected_error(request, exc):
-    from fastapi.responses import JSONResponse
     return JSONResponse(status_code=500, content={"detail": "服务执行失败，请检查配置或稍后重试"})

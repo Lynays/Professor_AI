@@ -1,6 +1,7 @@
 from pydantic import BaseModel, Field, field_validator
 from typing import Literal
 
+from backend.models.visual_context import VisualContext
 from backend.config import ModelProvider
 
 
@@ -11,9 +12,11 @@ class LectureLifecycleRequest(BaseModel):
 
 
 class ChatRequest(BaseModel):
+    request_id: str | None = Field(default=None, min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_-]+$")
     lecture_id: int = Field(gt=0)
     section_id: int | None = Field(default=None, gt=0)
     question: str = Field(min_length=1, max_length=10000)
+    visual_context: VisualContext | None = None
 
 
 class SettingsRequest(BaseModel):

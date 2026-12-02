@@ -249,7 +249,7 @@ def test_business_migration_backups_old_data_and_is_repeatable(tmp_path):
     init_database(engine); init_database(engine)
     with engine.connect() as conn:
         assert conn.execute(text('SELECT id,title,archived_at,deleted_at,lifecycle_revision,review_warning FROM lectures')).one()==(7,'旧课',None,None,0,None)
-        assert conn.execute(text('SELECT version,length(checksum) FROM schema_migrations ORDER BY version')).all()==[(1,64),(2,64),(3,64)]
+        assert conn.execute(text('SELECT version,length(checksum) FROM schema_migrations ORDER BY version')).all()==[(1,64),(2,64),(3,64),(4,64),(5,64)]
         assert conn.execute(text('SELECT provider,model_name,api_key FROM settings ORDER BY id')).all()==[
             ('openrouter','google/gemini-2.5-pro','old-router'),('ollama','llama3.2','')]
     backups=list(tmp_path.glob('old.db.backups/*.sqlite'))

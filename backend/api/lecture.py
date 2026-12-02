@@ -9,6 +9,7 @@ from backend.core.progress_store import ProgressStore
 from backend.database.db import get_db
 from backend.database.models import Lecture, ChatHistory, LectureSection, GenerationTask
 from backend.services.lecture_service import LectureService
+from backend.services.visual_blocks import TeachingMarkdown, chat_detail
 from backend.services.content_service import read_markdown, resolve_legacy_path, pdf_url, pdf_name
 from backend.services.lecture_access import get_accessible_lecture
 from backend.database import db as database
@@ -94,10 +95,14 @@ def get_lecture_detail(lecture_id: int, db: Session = Depends(get_db)):
     lecture = get_accessible_lecture(db, lecture_id)
     chats = db.query(ChatHistory).filter_by(lecture_id=lecture_id).order_by(ChatHistory.id).all()
     sections = db.query(LectureSection).filter_by(lecture_id=lecture_id).order_by(LectureSection.order).all()
+    markdown = read_markdown(lecture) if lecture.markdown_path else ""
+    document = TeachingMarkdown(markdown)
+    section_ids = document.section_ids(sections)
+    start_lines = {section_id: line for line, section_id in section_ids.items()}
     return {"id": lecture.id, "title": lecture.title,
-            "markdown": read_markdown(lecture) if lecture.markdown_path else "",
+            "markdown": markdown, "visual_blocks": document.manifest(lecture_id, section_ids=section_ids),
             "status": lecture.status, "error": lecture.error,
             "review_warning": lecture.review_warning,
             "pdf_path": pdf_url(lecture), "pdf_name": pdf_name(lecture), "created_at": str(lecture.created_at),
-            "sections": [{"id": s.id, "title": s.title, "level": s.level, "order": s.order} for s in sections],
-            "chats": [{"question": c.question, "answer": c.answer} for c in chats]}
+            "sections": [{"id": s.id, "title": s.title, "level": s.level, "order": s.order, "start_line": start_lines.get(s.id)} for s in sections],
+            "chats": [chat_detail(c) for c in chats]}

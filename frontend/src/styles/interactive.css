@@ -844,86 +844,6 @@ html[data-theme="scholar"] {
 }
 
 /* ---------- Modal Expanded Viewer (Great for 420px Chat Sidebar) ---------- */
-.interactiveModalBackdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 1200;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 20px;
-  background: rgba(20, 18, 28, 0.56);
-  backdrop-filter: blur(6px);
-}
-
-.interactiveModalPanel {
-  width: min(880px, 100%);
-  max-height: 90dvh;
-  display: flex;
-  flex-direction: column;
-  border-radius: 20px;
-  border: 1px solid var(--ic-border);
-  background: var(--ic-bg);
-  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.28);
-  overflow: hidden;
-}
-
-.interactiveModalPanel.isDarkStage {
-  background: #2f3134;
-  border-color: rgba(255, 255, 255, 0.15);
-  color: #f2f4f7;
-}
-
-.interactiveModalPanel.isDarkStage .interactiveModalHeader {
-  border-bottom-color: rgba(255, 255, 255, 0.12);
-}
-
-.interactiveModalPanel.isDarkStage .interactiveModalHeading h4 {
-  color: #f2f4f7;
-}
-
-.interactiveModalPanel.isDarkStage .interactiveBadge {
-  background: rgba(24, 184, 156, 0.18);
-  color: #4ce0c4;
-}
-
-.interactiveModalPanel.isDarkStage .interactiveMiniBtn {
-  background: rgba(255, 255, 255, 0.08);
-  border-color: rgba(255, 255, 255, 0.14);
-  color: #cfd6dd;
-}
-
-.interactiveModalHeader {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 14px 18px;
-  border-bottom: 1px solid var(--ic-border);
-}
-
-.interactiveModalHeading {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-width: 0;
-}
-
-.interactiveModalHeading h4 {
-  margin: 0;
-  font-size: 16px;
-  font-weight: 650;
-  color: var(--ink);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.interactiveModalBody {
-  overflow: auto;
-  flex: 1;
-}
-
 /* ---------- Compact Adaptations inside Narrow Chat Bubble ---------- */
 .aiBubble:has(.interactiveCard) {
   width: 100%;
@@ -965,3 +885,35 @@ html[data-theme="scholar"] {
 .bubble .interactiveStepPillText {
   max-width: 96px;
 }
+
+.interactiveCard.interactiveVisualCard[data-expanded] {
+  position: fixed;
+  inset: 0;
+  margin: auto;
+  box-sizing: border-box;
+  width: min(96vw, 1600px);
+  height: min(92dvh, 1100px);
+  max-width: none;
+  max-height: none;
+  padding: 16px;
+  overflow: auto;
+  background: var(--ic-surface-hover);
+  color: var(--ink);
+}
+.interactiveVisualCard.isDarkStage[data-expanded] { background: #2f3134; color: #f2f4f7; }
+.interactiveVisualCard[data-expanded]::backdrop { background: rgba(20, 25, 30, .6); }
+.interactiveVisualCard[data-expanded] .interactiveIframeWrap { min-height: 65dvh; }
+.interactiveVisualCard[data-expanded] iframe { min-height: 65dvh; }
+.ellipseLab { display: flex; align-items: center; flex-wrap: wrap; gap: 1rem; }
+.ellipseLab svg { flex: 2 1 220px; min-width: 0; max-width: 100%; }
+.ellipseLab > div { flex: 1 1 160px; }
+.ellipseLab input { display: block; width: 100%; }
+.ellipseLab dl { display: flex; flex-wrap: wrap; gap: .8rem; }
+.ellipseLab dd { margin: 0; font-variant-numeric: tabular-nums; font-weight: 650; }
+.visualQuote { margin: .4rem 0; padding: .4rem .7rem; border-inline-start: 3px solid var(--ic-accent, teal); overflow-wrap: anywhere; }
+.chatContainer [hidden] { display: none !important; }
+.visualQuote details { margin-block-start: .35rem; }
+.visualQuote summary { cursor: pointer; }
+.visualQuote dl, .visualQuote p { margin: .35rem 0; }
+.visualQuote dl > div { display: flex; flex-wrap: wrap; gap: .5rem; }
+.visualQuote dd { margin: 0; font-variant-numeric: tabular-nums; }
