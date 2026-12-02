@@ -28,6 +28,9 @@ class Skill:
     resources: tuple[str, ...]
 
     def render(self, inputs: dict) -> str:
+        if self.name == "answer-question":
+            inputs = {"visual_context": "null", **inputs}
+
         def substitute(match):
             key = match.group(1)
             if key not in inputs:

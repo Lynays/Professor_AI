@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { Settings, Target, UserRound, FileText } from "lucide-react";
 import Sidebar from "../components/sidebar/Sidebar";
@@ -16,6 +16,9 @@ import { defaultSettings, useSettingsStore } from "../store/settingsStore";
 import { useLectureLibraryStore } from "../store/lectureLibraryStore";
 import ThemeSwitcher from "../components/ui/ThemeSwitcher";
 import { useComposerStore } from "../store/composerStore";
+import { CiteVisual, type Reference } from "../components/interactive/visualContext";
+import { useChatStore } from "../store/chatStore";
+
 export default function LecturePage() {
   const sessionRevision = useComposerStore((state) => state.sessionRevision);
   const showPDF = usePDFStore((state) => state.showPDF);
@@ -23,6 +26,18 @@ export default function LecturePage() {
   const currentLectureId = useHistoryStore((state) => state.currentLectureId);
   const archived = useLectureLibraryStore(state => currentLectureId ? state.entities[currentLectureId]?.lifecycle === "archived" : false);
   const [chatCollapsed, setChatCollapsed] = useState(false);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+  const [focusRequest, setFocusRequest] = useState(0);
+  const cite = useCallback((reference: Reference) => {
+    useChatStore.getState().setPending(reference);
+    setChatCollapsed(false);
+    setFocusRequest(n => n + 1);
+  }, []);
+  useLayoutEffect(() => {
+    if (!focusRequest) return;
+    inputRef.current?.focus({preventScroll: true});
+    inputRef.current?.scrollIntoView?.({block: "center"});
+  }, [focusRequest]);
   useEffect(() => {
     let active = true;
     SettingsService.load().then((settings) => {
@@ -36,7 +51,7 @@ export default function LecturePage() {
     return () => LectureService.cancelLoad();
   }, [currentLectureId]);
   return (
-    <div className="lecturePage">
+    <CiteVisual.Provider value={cite}><div className="lecturePage">
       <Sidebar />
       <main className="centerPanel">
         <nav className="courseNav" aria-label="学习导航">
@@ -88,8 +103,8 @@ export default function LecturePage() {
         </div>
       </main>
       <aside className={`rightSidebar${chatCollapsed ? " collapsed" : ""}`}>
-        <ChatWindow collapsed={chatCollapsed} setCollapsed={setChatCollapsed} />
+        <ChatWindow inputRef={inputRef} collapsed={chatCollapsed} setCollapsed={setChatCollapsed} />
       </aside>
-    </div>
+    </div></CiteVisual.Provider>
   );
 }

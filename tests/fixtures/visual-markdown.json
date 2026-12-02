@@ -1,0 +1,114 @@
+[
+  {
+    "name": "blockquote, metadata and preamble",
+    "markdown": "> ~~~interactive more\r\n> {\"type\":\"experiment\",\"template\":\"ellipse-rectangle-v1\"}\r\n> ~~~\r\n",
+    "blocks": [
+      [
+        1,
+        3,
+        "block",
+        0
+      ]
+    ]
+  },
+  {
+    "name": "list and repeated subheading",
+    "markdown": "# Units\n## Same\n- demo\n\n  ~~~interactive-visual\n  <p>figure</p>\n\n  ~~~\n## Same\n~~~interactive-visual\n<p>figure</p>\n\n~~~\n",
+    "blocks": [
+      [
+        5,
+        8,
+        "visual",
+        2
+      ],
+      [
+        10,
+        13,
+        "visual",
+        3
+      ]
+    ]
+  },
+  {
+    "name": "long fence, math and table",
+    "markdown": "| a | b |\n|---|---|\n| 1 | 2 |\n\n````markdown\n```interactive\n{}\n```\n````\n\n$$\n# not a heading\n~~~interactive\nignored\n~~~\n$$\n\n# Actual\n~~~interactive\n<div>real</div>\n~~~",
+    "blocks": [
+      [
+        19,
+        21,
+        "visual",
+        1
+      ]
+    ]
+  },
+  {
+    "name": "unclosed with trailing blank lines",
+    "markdown": "~~~interactive-visual\n<div>still here</div>\n\n",
+    "blocks": [
+      [
+        1,
+        3,
+        "visual",
+        0
+      ]
+    ]
+  },
+  {
+    "name": "named footnote reused across sections with a case variant",
+    "markdown": "# First\nSee [^TEST].\n\n[^test]: note\n\n    ~~~interactive-visual\n    <p>first definition</p>\n    ~~~\n\n# Second\nSee [^test].\n\n[^TEST]: duplicate\n\n    ~~~interactive-visual\n    <p>unused duplicate</p>\n    ~~~\n",
+    "blocks": [
+      [
+        6,
+        8,
+        "visual",
+        1
+      ]
+    ]
+  },
+  {
+    "name": "plain footnote label",
+    "markdown": "# 图解\n参见 [^demo]。\n\n[^demo]: 当前帧\n\n    ~~~interactive-visual\n    <script>ProfessorViz.reportState({summary:\"已就绪\",params:{},metrics:{step:1}})</script>\n    ~~~\n",
+    "blocks": [
+      [
+        6,
+        8,
+        "visual",
+        1
+      ]
+    ],
+    "lecture_block": {
+      "source": {
+        "kind": "lecture",
+        "block_id": "1b46617f6b58ae987bc742ed661a91059d0333a3f04ef4c46bf2dbd4b2f06a6a"
+      },
+      "section_id": 1,
+      "start_line": 6,
+      "end_line": 8,
+      "kind": "visual",
+      "template": null
+    }
+  },
+  {
+    "name": "escaped closing bracket in footnote label",
+    "markdown": "# 图解\n参见 [^de\\]mo]。\n\n[^de\\]mo]: 当前帧\n\n    ~~~interactive-visual\n    <script>ProfessorViz.reportState({summary:\"已就绪\",params:{},metrics:{step:1}})</script>\n    ~~~\n",
+    "blocks": [
+      [
+        6,
+        8,
+        "visual",
+        1
+      ]
+    ],
+    "lecture_block": {
+      "source": {
+        "kind": "lecture",
+        "block_id": "1b46617f6b58ae987bc742ed661a91059d0333a3f04ef4c46bf2dbd4b2f06a6a"
+      },
+      "section_id": 1,
+      "start_line": 6,
+      "end_line": 8,
+      "kind": "visual",
+      "template": null
+    }
+  }
+]

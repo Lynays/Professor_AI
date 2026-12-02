@@ -23,7 +23,7 @@ import LectureProgress from "../components/lecture/LectureProgress";
 import MarkdownViewer from "../components/markdown/MarkdownViewer";
 import ChatService from "../services/chatService";
 import SettingsService from "../services/settingsService";
-import { useChatStore } from "../store/chatStore";
+import { messagesFor, useChatStore } from "../store/chatStore";
 import { useLectureStore } from "../store/lectureStore";
 import { useTaskStore } from "../store/taskStore";
 import { useComposerStore } from "../store/composerStore";
@@ -86,6 +86,33 @@ beforeEach(() => {
   useProfileStore.getState().clear();
 });
 describe("问答请求", () => {
+  it("编号冲突保留引用并提示重新发送，下一次发送使用新编号", async () => {
+    const api = vi.mocked(askQuestion);
+    api.mockRejectedValueOnce({response:{status:409,data:{detail:{
+      code:"request_id_conflict",message:"发送编号已用于另一条问题，请重新发送",
+    }}}}).mockResolvedValueOnce({answer:"已解答",chat_id:7});
+    useChatStore.getState().setPending({summary:"交换前",sectionId:null,context:{
+      version:1,kind:"sandbox_state",source:{kind:"lecture",block_id:"graph"},
+      state:{summary:"交换前",params:{},metrics:{step:1}},
+    }});
+    render(<ChatInput/>);
+    fireEvent.change(screen.getByLabelText("课程问题"),{target:{value:"为什么？"}});
+    fireEvent.click(screen.getByRole("button",{name:"发送问题"}));
+    expect((await screen.findByRole("alert")).textContent).toContain("请重新发送");
+    expect(screen.queryByText("刷新课程图解")).toBeNull();
+    fireEvent.click(screen.getByRole("button",{name:"发送问题"}));
+    await waitFor(() => expect(useChatStore.getState().messages).toHaveLength(2));
+    const [first, second] = api.mock.calls.map(([request]) => request);
+    expect(first.request_id).not.toBe(second.request_id);
+    expect(first.visual_context).toEqual(second.visual_context);
+  });
+  it("历史已载入同一回答时按 chat_id 合并", async () => {
+    const pair = {question:"为什么？",answer:"已解答",chat_id:14};
+    useChatStore.setState({messages:messagesFor(pair)});
+    vi.mocked(askQuestion).mockResolvedValueOnce(pair);
+    await ChatService.ask(pair.question);
+    expect(useChatStore.getState().messages).toEqual(messagesFor(pair));
+  });
   it("失败保留问题且不把网络错误保存为 AI 回答", async () => {
     vi.mocked(askQuestion).mockRejectedValue(new Error("连接失败"));
     render(<ChatInput />);

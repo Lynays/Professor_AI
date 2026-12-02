@@ -336,7 +336,16 @@ export function buildSandboxDocument(
   function schedule() {
     window.requestAnimationFrame(measure);
   }
+  var sequence = 0;
+  window.addEventListener("keydown", function (event) {
+    if (event.key === "Escape") window.parent.postMessage({type: "professor-viz-close", id: ID}, "*");
+  }, true);
   window.ProfessorViz = {
+    reportState: function (state) {
+      var message = {type: "professor-viz-state", id: ID, seq: ++sequence, state: state};
+      try { window.parent.postMessage(message, "*"); }
+      catch { message.state = null; window.parent.postMessage(message, "*"); }
+    },
     notifyResize: schedule,
     fmt: function (value, digits) {
       var num = Number(value);
@@ -344,7 +353,7 @@ export function buildSandboxDocument(
     }
   };
   window.addEventListener("message", function (event) {
-    if (!event.data || event.data.type !== "professor-viz-theme") return;
+    if (event.source !== window.parent || !event.data || event.data.type !== "professor-viz-theme") return;
     if (event.data.mode) {
       document.documentElement.dataset.mode = event.data.mode;
     }
@@ -379,8 +388,8 @@ export function buildSandboxDocument(
 ${meta.extraStyles}
 </head>
 <body>
-${meta.bodyHtml}
 <script>${bridgeScript}</script>
+${meta.bodyHtml}
 </body>
 </html>`;
 }

@@ -1583,3 +1583,7 @@ textarea::placeholder {
     justify-content: space-between;
   }
 }
+
+@media (max-width: 1100px) {
+  .rightSidebar, .chatContainer { transition-property: background-color, border-color; }
+}

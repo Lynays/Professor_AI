@@ -1,0 +1,116 @@
+{
+  "markdown": "# 第一节\n\n$$\nA\n=\n4xy\n$$\n\n# 数值实验\n\n此处讲解目标图。\n\n~~~interactive-block\n{\"type\":\" Experiment \",\"template\":\"ellipse-rectangle-v1\",}\n~~~\n\n参见比较[^demo]。\n\n[^demo]: 第一次比较\n\n    ~~~interactive-visual\n    <output></output><button>另一组</button>\n    <script>function draw(array){document.querySelector(\"output\").textContent=array.join(\", \");ProfessorViz.reportState({summary:\"交换前\",params:{array,pair:array.slice(0,2),positions:[1,2]},metrics:{step:1}})}draw([4,2,5]);document.querySelector(\"button\").onclick=()=>draw([9,3,7])</script>\n    ~~~\n\n## 重名\n第一次讨论。\n\n## 重名\n第二次讨论，也见[^demo]。\n\n~~~interactive-block\n{\"type\":\" Experiment \",\"template\":\"ellipse-rectangle-v1\",}\n~~~\n",
+  "sections": [
+    {
+      "id": 11,
+      "order": 1,
+      "title": "第一节",
+      "level": 1,
+      "content": "\n"
+    },
+    {
+      "id": 12,
+      "order": 2,
+      "title": "$$\nA",
+      "level": 1,
+      "content": "4xy\n$$\n\n"
+    },
+    {
+      "id": 13,
+      "order": 3,
+      "title": "数值实验",
+      "level": 1,
+      "content": "\n此处讲解目标图。\n\n~~~interactive-block\n{\"type\":\" Experiment \",\"template\":\"ellipse-rectangle-v1\",}\n~~~\n\n参见比较[^demo]。\n\n[^demo]: 第一次比较\n\n    ~~~interactive-visual\n    <output></output><button>另一组</button>\n    <script>function draw(array){document.querySelector(\"output\").textContent=array.join(\", \");ProfessorViz.reportState({summary:\"交换前\",params:{array,pair:array.slice(0,2),positions:[1,2]},metrics:{step:1}})}draw([4,2,5]);document.querySelector(\"button\").onclick=()=>draw([9,3,7])</script>\n    ~~~\n\n"
+    },
+    {
+      "id": 14,
+      "order": 4,
+      "title": "重名",
+      "level": 2,
+      "content": "第一次讨论。\n\n"
+    },
+    {
+      "id": 15,
+      "order": 5,
+      "title": "重名",
+      "level": 2,
+      "content": "第二次讨论，也见[^demo]。\n\n~~~interactive-block\n{\"type\":\" Experiment \",\"template\":\"ellipse-rectangle-v1\",}\n~~~\n"
+    }
+  ],
+  "body_ids": [
+    "e7be72c0dea84aa746ff6e5a263a47b26feb8b3f643c9a89ed511441d3469fe8",
+    "58ab6fb66850e5a53328e90fea7f5684dd78a423f1b2b0a4fc2889c09c583c50"
+  ],
+  "visual_blocks": [
+    {
+      "source": {
+        "kind": "lecture",
+        "block_id": "e7be72c0dea84aa746ff6e5a263a47b26feb8b3f643c9a89ed511441d3469fe8"
+      },
+      "section_id": 13,
+      "start_line": 13,
+      "end_line": 15,
+      "kind": "block",
+      "template": "ellipse-rectangle-v1"
+    },
+    {
+      "source": {
+        "kind": "lecture",
+        "block_id": "8b30c9927b5ec1e948788b0809878df9c371fa285bcf2d6c223edb1c1779108c"
+      },
+      "section_id": 13,
+      "start_line": 21,
+      "end_line": 24,
+      "kind": "visual",
+      "template": null
+    },
+    {
+      "source": {
+        "kind": "lecture",
+        "block_id": "58ab6fb66850e5a53328e90fea7f5684dd78a423f1b2b0a4fc2889c09c583c50"
+      },
+      "section_id": 15,
+      "start_line": 32,
+      "end_line": 34,
+      "kind": "block",
+      "template": "ellipse-rectangle-v1"
+    }
+  ],
+  "api_sections": [
+    {
+      "id": 11,
+      "title": "第一节",
+      "order": 1,
+      "level": 1,
+      "start_line": 1
+    },
+    {
+      "id": 12,
+      "title": "$$\nA",
+      "order": 2,
+      "level": 1,
+      "start_line": null
+    },
+    {
+      "id": 13,
+      "title": "数值实验",
+      "order": 3,
+      "level": 1,
+      "start_line": 9
+    },
+    {
+      "id": 14,
+      "title": "重名",
+      "order": 4,
+      "level": 2,
+      "start_line": 26
+    },
+    {
+      "id": 15,
+      "title": "重名",
+      "order": 5,
+      "level": 2,
+      "start_line": 29
+    }
+  ]
+}

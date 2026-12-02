@@ -1,4 +1,5 @@
 from pydantic import BaseModel, Field
+from backend.models.visual_context import Source
 from backend.config import ModelProvider
 from backend.models.ai_models import LearningProfile
 from typing import Literal
@@ -50,15 +51,32 @@ class LectureResponse(ApiResponse):
 
 
 class SectionResponse(BaseModel):
+    start_line: int | None = None
     id: int
     title: str
     level: int
     order: int
 
 
-class ChatPair(BaseModel):
-    question: str
+class VisualBlock(BaseModel):
+    source: Source
+    section_id: int | None
+    start_line: int
+    end_line: int
+    kind: Literal["block", "visual"]
+    template: str | None
+
+
+class ChatResponse(BaseModel):
     answer: str
+    chat_id: int
+    section_id: int | None
+    visual_blocks: list[VisualBlock]
+    visual_context: dict | None
+
+
+class ChatPair(ChatResponse):
+    question: str
 
 
 class LectureDetailResponse(BaseModel):
@@ -73,10 +91,7 @@ class LectureDetailResponse(BaseModel):
     created_at: str
     sections: list[SectionResponse]
     chats: list[ChatPair]
-
-
-class ChatResponse(BaseModel):
-    answer: str
+    visual_blocks: list[VisualBlock]
 
 
 class SettingsResponse(BaseModel):

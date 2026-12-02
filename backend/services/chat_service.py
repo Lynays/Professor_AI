@@ -1,26 +1,62 @@
+from contextlib import nullcontext
 import json
 from fastapi import HTTPException
-from backend.database.models import Lecture, LectureSection, ChatHistory
+from backend.database.models import LectureSection, ChatHistory
+from backend.models.visual_context import normalized_context
 from backend.runtime.agent_manager import AgentManager
 from backend.core.model_manager import ModelManager
 from backend.services.content_service import read_markdown
+from backend.services.chat_requests import ChatAttempt
+from backend.services.visual_blocks import TeachingMarkdown, chat_detail
 from backend.teaching_templates.registry import course_spec
 from backend.services.lecture_access import get_accessible_lecture, lecture_write_transaction
 
 
-class ChatService:
-    @staticmethod
-    def ask(db, lecture_id, section_id, question):
-        lecture = get_accessible_lecture(db, lecture_id)
-        content = read_markdown(lecture)
-        title = "全课问答"
-        if section_id is not None:
-            section = db.query(LectureSection).filter_by(
-                lecture_id=lecture_id, id=section_id).first()
-            if not section:
-                raise HTTPException(404, "章节不存在")
-            # Include descendants until the next heading at the same/higher level.
-            sections = db.query(LectureSection).filter_by(lecture_id=lecture_id).order_by(LectureSection.order).all()
+def resolve_reference(db, lecture_id, section_id, context, document, section_ids):
+    source = context.source
+    if source.kind == "assistant":
+        record = db.query(ChatHistory).filter_by(id=source.chat_id, lecture_id=lecture_id).first()
+        blocks = TeachingMarkdown(record.answer).manifest(lecture_id, chat=record) if record else []
+    else:
+        blocks = document.manifest(lecture_id, section_ids=section_ids)
+    for block in blocks:
+        if block["source"] != source.model_dump() or block["section_id"] != section_id:
+            continue
+        if context.kind == "template" and block["template"] == context.template:
+            return normalized_context(context)
+        if context.kind == "sandbox_state" and block["kind"] == "visual":
+            return normalized_context(context)
+    raise HTTPException(409, "图解来源或章节已变更，请移除引用或刷新课程后重新选择")
+
+
+def recent_turn(record):
+    turn = {"question": TeachingMarkdown(record.question).for_prompt(),
+            "answer": TeachingMarkdown(record.answer).for_prompt()}
+    if record.visual_context:
+        turn["visual_summary"] = "历史读数 · " + json.loads(record.visual_context)["summary"][:160]
+    return turn
+
+
+def current_document(db, lecture):
+    document = TeachingMarkdown(read_markdown(lecture))
+    sections = db.query(LectureSection).filter_by(lecture_id=lecture.id).order_by(LectureSection.order).all()
+    return document, sections, document.section_ids(sections)
+
+
+def prepare(db, lecture, section_id, question, visual_context):
+    document, sections, section_ids = current_document(db, lecture)
+    snapshot = (resolve_reference(db, lecture.id, section_id, visual_context, document, section_ids)
+                if visual_context else None)
+    content, title = document.text, "全课问答"
+    if section_id is not None:
+        section = next((item for item in sections if item.id == section_id), None)
+        if not section:
+            raise HTTPException(404, "章节不存在")
+        scoped = document.scoped_content(section_id, section_ids)
+        if scoped:
+            content, title = scoped
+        else:
+            # Legacy clients may still explicitly select an unmapped stored section.
             selected = []
             for item in sections:
                 if item.order < section.order:
@@ -29,20 +65,59 @@ class ChatService:
                     break
                 selected.append(f"{'#' * item.level} {item.title}\n{item.content}")
             content, title = "\n".join(selected), section.title
-        history = db.query(ChatHistory).filter_by(lecture_id=lecture_id).order_by(ChatHistory.id.desc()).limit(10).all()
-        ModelManager.configure_saved(db)
-        inputs = {
-            "lecture_content": content, "section_title": title, "question": question,
-            "chat_history": json.dumps([{"question": h.question, "answer": h.answer}
-                                        for h in reversed(history)], ensure_ascii=False),
-            "teaching_spec": course_spec(lecture.prompt).model_dump()}
-        db.rollback()
-        result = AgentManager.qa().kickoff(inputs=inputs)
-        answer = str(result).strip()
-        if not answer:
-            raise HTTPException(502, "AI 未返回有效回复")
-        with lecture_write_transaction(db):
-            get_accessible_lecture(db, lecture_id)
-            db.add(ChatHistory(lecture_id=lecture_id, section=title,
-                               question=question, answer=answer))
-        return answer
+    history = db.query(ChatHistory).filter_by(lecture_id=lecture.id).order_by(ChatHistory.id.desc()).limit(10).all()
+    inputs = {"lecture_content": content, "section_title": title, "question": question,
+              "chat_history": json.dumps([recent_turn(h) for h in reversed(history)], ensure_ascii=False),
+              "visual_context": json.dumps(snapshot, ensure_ascii=False),
+              "teaching_spec": course_spec(lecture.prompt).model_dump()}
+    return snapshot, inputs
+
+
+class ChatService:
+    @staticmethod
+    def submit(db, lecture_id, section_id, question, visual_context=None, request_id=None):
+        lecture = get_accessible_lecture(db, lecture_id)
+        attempt = ChatAttempt(lecture_id, request_id, section_id, question, visual_context) if request_id else None
+        if attempt:
+            _, replay = attempt.check(db)
+            if replay is not None:
+                return replay, False
+        snapshot, inputs = prepare(db, lecture, section_id, question, visual_context)
+        if attempt:
+            replay = attempt.acquire(db)
+            if replay is not None:
+                return replay, False
+        try:
+            with attempt.keep_alive(db.get_bind().engine) if attempt else nullcontext():
+                ModelManager.configure_saved(db)
+                db.rollback()
+                result = AgentManager.qa().kickoff(inputs=inputs)
+                answer = str(result).strip()
+                if not answer:
+                    raise HTTPException(502, "AI 未返回有效回复")
+                with lecture_write_transaction(db):
+                    current = get_accessible_lecture(db, lecture_id)
+                    claim = attempt.owned_record(db) if attempt else None
+                    if claim is not None and claim.chat_id is not None:
+                        return chat_detail(db.get(ChatHistory, claim.chat_id)), False
+                    if visual_context:
+                        document, _, section_ids = current_document(db, current)
+                        resolve_reference(db, lecture_id, section_id, visual_context, document, section_ids)
+                    record = ChatHistory(lecture_id=lecture_id, section=inputs["section_title"], section_id=section_id,
+                                         question=question, answer=answer,
+                                         visual_context=json.dumps(snapshot, ensure_ascii=False) if snapshot else None)
+                    db.add(record)
+                    db.flush()
+                    if claim is not None:
+                        claim.chat_id, claim.owner, claim.lease_until = record.id, None, None
+                    response = chat_detail(record)
+                return response, True
+        except Exception:
+            if attempt:
+                attempt.release(db)
+            raise
+
+    @staticmethod
+    def ask(db, lecture_id, section_id, question, visual_context=None):
+        response, _ = ChatService.submit(db, lecture_id, section_id, question, visual_context)
+        return response

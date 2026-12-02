@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
-import { createPortal } from "react-dom";
+import { useCallback, useEffect, useLayoutEffect, useId, useMemo, useRef, useState } from "react";
+import ReferenceButton from "./ReferenceButton";
+import { validFrame, type SandboxState, type VisualBlock } from "./visualContext";
 import {
   AlertTriangle,
   Code2,
@@ -20,23 +21,20 @@ import {
 } from "./sandbox";
 
 interface Props {
+  block?: VisualBlock;
   code: string;
 }
 
 function InteractiveVisualInner({
   code,
-  meta,
-}: {
-  code: string;
+  meta, block,
+}: Props & {
   meta: VisualMetadata;
 }) {
   const theme = useAppearanceStore((state) => state.theme);
   const [initialTheme] = useState(theme);
   const [canvasMode, setCanvasMode] = useState<CanvasMode>(meta.canvas);
   const [height, setHeight] = useState<number>(meta.initialHeight);
-  const [modalHeight, setModalHeight] = useState<number>(
-    Math.max(400, meta.initialHeight),
-  );
   const [resetKey, setResetKey] = useState(0);
   const [showCode, setShowCode] = useState(false);
   const [expanded, setExpanded] = useState(false);
@@ -44,9 +42,12 @@ function InteractiveVisualInner({
 
   const rawId = useId();
   const inlineId = `viz-inline-${rawId}-${resetKey}`;
-  const modalId = `viz-modal-${rawId}-${resetKey}`;
+  const card = useRef<HTMLDivElement>(null);
+  const expandButton = useRef<HTMLButtonElement>(null);
+  const sequence = useRef(0);
+  const [frame, setFrame] = useState<SandboxState | null>(null);
   const inlineIframeRef = useRef<HTMLIFrameElement>(null);
-  const modalIframeRef = useRef<HTMLIFrameElement>(null);
+
 
   const currentMode = resolveSandboxMode(theme, canvasMode);
 
@@ -61,17 +62,22 @@ function InteractiveVisualInner({
     [meta, initialTheme, inlineId],
   );
 
-  const modalDoc = useMemo(
-    () =>
-      expanded
-        ? buildSandboxDocument(meta, {
-            theme: initialTheme,
-            canvasMode: meta.canvas,
-            instanceId: modalId,
-          })
-        : "",
-    [meta, initialTheme, modalId, expanded],
-  );
+  const close = useCallback((restoreFocus = true) => {
+    if (!card.current?.hasAttribute("data-expanded")) return;
+    card.current.hidePopover?.();
+    card.current.removeAttribute("popover");
+    setExpanded(false);
+    if (restoreFocus) expandButton.current?.focus();
+  }, []);
+
+  function enlarge() {
+    if (card.current?.showPopover) {
+      card.current.setAttribute("popover", "manual");
+      card.current.showPopover();
+    }
+    setExpanded(true);
+    expandButton.current?.focus();
+  }
 
   const syncFrameTheme = useCallback(
     (iframe: HTMLIFrameElement | null) => {
@@ -85,10 +91,9 @@ function InteractiveVisualInner({
 
   useEffect(() => {
     syncFrameTheme(inlineIframeRef.current);
-    syncFrameTheme(modalIframeRef.current);
   }, [syncFrameTheme]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     function handleMessage(event: MessageEvent) {
       const payload = event.data;
       if (!payload || typeof payload !== "object") return;
@@ -97,22 +102,18 @@ function InteractiveVisualInner({
         inlineIframeRef.current?.contentWindow != null &&
         event.source === inlineIframeRef.current.contentWindow &&
         payload.id === inlineId;
-      const fromModal =
-        modalIframeRef.current?.contentWindow != null &&
-        event.source === modalIframeRef.current.contentWindow &&
-        payload.id === modalId;
-
-      if (!fromInline && !fromModal) return;
-
-      if (payload.type === "professor-viz-resize") {
+      if (!fromInline) return;
+      if (payload.type === "professor-viz-state") {
+        if (!Number.isSafeInteger(payload.seq) || payload.seq <= sequence.current) return;
+        sequence.current = payload.seq;
+        setFrame(validFrame(payload.state) ? payload.state : null);
+      } else if (payload.type === "professor-viz-close") {
+        close();
+      } else if (payload.type === "professor-viz-resize") {
         const nextHeight = Number(payload.height);
-        if (!Number.isFinite(nextHeight)) return;
-        if (fromInline) {
-          setHeight(Math.min(760, Math.max(120, Math.ceil(nextHeight))));
-        } else if (fromModal) {
-          setModalHeight(Math.min(780, Math.max(240, Math.ceil(nextHeight))));
-        }
+        if (Number.isFinite(nextHeight)) setHeight(Math.min(760, Math.max(120, Math.ceil(nextHeight))));
       } else if (payload.type === "professor-viz-error") {
+        setFrame(null);
         setRuntimeError(
           typeof payload.message === "string" && payload.message.trim()
             ? payload.message.trim()
@@ -123,16 +124,16 @@ function InteractiveVisualInner({
 
     window.addEventListener("message", handleMessage);
     return () => window.removeEventListener("message", handleMessage);
-  }, [inlineId, modalId]);
+  }, [inlineId, close]);
 
   useEffect(() => {
     if (!expanded) return;
     function onKeyDown(event: KeyboardEvent) {
-      if (event.key === "Escape") setExpanded(false);
+      if (event.key === "Escape") close();
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [expanded]);
+  }, [expanded, close]);
 
   if (!meta.bodyHtml.trim()) {
     return (
@@ -151,6 +152,10 @@ function InteractiveVisualInner({
   return (
     <div
       className={`interactiveCard interactiveVisualCard${canvasMode === "dark" ? " isDarkStage" : ""}`}
+      ref={card}
+      role={expanded ? "dialog" : undefined}
+      aria-label={expanded ? meta.title : undefined}
+      data-expanded={expanded || undefined}
       data-interactive-type="visual"
       data-canvas-mode={canvasMode}
     >
@@ -179,6 +184,8 @@ function InteractiveVisualInner({
             title="重置交互状态"
             onClick={() => {
               setRuntimeError(null);
+              setFrame(null);
+              sequence.current = 0;
               setResetKey((prev) => prev + 1);
             }}
           >
@@ -187,11 +194,12 @@ function InteractiveVisualInner({
           <button
             type="button"
             className="interactiveMiniBtn"
-            aria-label="放大查看图解"
-            title="放大查看图解"
-            onClick={() => setExpanded(true)}
+            ref={expandButton}
+            aria-label={expanded ? "关闭放大视图" : "放大查看图解"}
+            title={expanded ? "关闭放大视图" : "放大查看图解"}
+            onClick={() => expanded ? close() : enlarge()}
           >
-            <Maximize2 size={13} />
+            {expanded ? <X size={15} /> : <Maximize2 size={13} />}
           </button>
           <button
             type="button"
@@ -234,86 +242,14 @@ function InteractiveVisualInner({
         </pre>
       )}
 
-      {expanded &&
-        createPortal(
-          <div
-            className="interactiveModalBackdrop"
-            role="dialog"
-            aria-modal="true"
-            aria-label={meta.title}
-            onClick={(event) => {
-              if (event.target === event.currentTarget) setExpanded(false);
-            }}
-          >
-            <div
-              className={`interactiveModalPanel${canvasMode === "dark" ? " isDarkStage" : ""}`}
-            >
-              <div className="interactiveModalHeader">
-                <div className="interactiveModalHeading">
-                  <span className="interactiveBadge">
-                    <SlidersHorizontal size={13} />
-                    <span>交互图解</span>
-                  </span>
-                  <h4>{meta.title}</h4>
-                </div>
-                <div className="interactiveHeaderControls">
-                  <button
-                    type="button"
-                    className="interactiveMiniBtn"
-                    aria-label={
-                      canvasMode === "dark" ? "切换浅色画布" : "切换深色画布"
-                    }
-                    onClick={() =>
-                      setCanvasMode((prev) =>
-                        prev === "dark" ? "theme" : "dark",
-                      )
-                    }
-                  >
-                    {canvasMode === "dark" ? <Sun size={14} /> : <Moon size={14} />}
-                  </button>
-                  <button
-                    type="button"
-                    className="interactiveMiniBtn"
-                    aria-label="重置放大视图"
-                    onClick={() => {
-                      setRuntimeError(null);
-                      setResetKey((prev) => prev + 1);
-                    }}
-                  >
-                    <RotateCcw size={13} />
-                  </button>
-                  <button
-                    type="button"
-                    className="interactiveMiniBtn"
-                    aria-label="关闭放大视图"
-                    onClick={() => setExpanded(false)}
-                  >
-                    <X size={15} />
-                  </button>
-                </div>
-              </div>
-              <div className="interactiveModalBody">
-                <iframe
-                  key={modalId}
-                  ref={modalIframeRef}
-                  className="interactiveSandboxFrame"
-                  title={`${meta.title}（放大视图）`}
-                  sandbox="allow-scripts"
-                  referrerPolicy="no-referrer"
-                  srcDoc={modalDoc}
-                  onLoad={() => syncFrameTheme(modalIframeRef.current)}
-                  style={{ height: `${modalHeight}px` }}
-                />
-              </div>
-            </div>
-          </div>,
-          document.body,
-        )}
+      <ReferenceButton block={block} beforeCite={() => close(false)}
+        reference={block && frame && !runtimeError ? {sectionId: block.section_id, summary: frame.summary,
+          context: {version: 1, kind: "sandbox_state", source: block.source, state: frame}} : null}/>
     </div>
   );
 }
 
-export default function InteractiveVisual({ code }: Props) {
+export default function InteractiveVisual({ code, block }: Props) {
   const meta = useMemo(() => parseVisualMetadata(code), [code]);
-  return <InteractiveVisualInner key={code} code={code} meta={meta} />;
+  return <InteractiveVisualInner key={code} code={code} meta={meta} block={block} />;
 }

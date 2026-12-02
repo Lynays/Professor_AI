@@ -1,0 +1,555 @@
+{
+  "schemas": {
+    "AssistantSource": {
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "assistant",
+          "title": "Kind"
+        },
+        "block_id": {
+          "type": "string",
+          "maxLength": 128,
+          "minLength": 1,
+          "title": "Block Id"
+        },
+        "chat_id": {
+          "type": "integer",
+          "exclusiveMinimum": 0.0,
+          "title": "Chat Id"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "kind",
+        "block_id",
+        "chat_id"
+      ],
+      "title": "AssistantSource"
+    },
+    "LectureSource": {
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "lecture",
+          "title": "Kind"
+        },
+        "block_id": {
+          "type": "string",
+          "maxLength": 128,
+          "minLength": 1,
+          "title": "Block Id"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "kind",
+        "block_id"
+      ],
+      "title": "LectureSource"
+    },
+    "Maximum": {
+      "properties": {
+        "mode": {
+          "type": "string",
+          "const": "maximum",
+          "title": "Mode"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "mode"
+      ],
+      "title": "Maximum"
+    },
+    "SandboxCitation": {
+      "properties": {
+        "version": {
+          "type": "integer",
+          "const": 1,
+          "title": "Version"
+        },
+        "source": {
+          "oneOf": [
+            {
+              "$ref": "#/components/schemas/LectureSource"
+            },
+            {
+              "$ref": "#/components/schemas/AssistantSource"
+            }
+          ],
+          "title": "Source",
+          "discriminator": {
+            "propertyName": "kind",
+            "mapping": {
+              "assistant": "#/components/schemas/AssistantSource",
+              "lecture": "#/components/schemas/LectureSource"
+            }
+          }
+        },
+        "kind": {
+          "type": "string",
+          "const": "sandbox_state",
+          "title": "Kind"
+        },
+        "state": {
+          "$ref": "#/components/schemas/SandboxState"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "version",
+        "source",
+        "kind",
+        "state"
+      ],
+      "title": "SandboxCitation"
+    },
+    "SandboxState": {
+      "properties": {
+        "summary": {
+          "type": "string",
+          "maxLength": 160,
+          "minLength": 1,
+          "title": "Summary"
+        },
+        "params": {
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "integer"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "string",
+                "maxLength": 160
+              },
+              {
+                "items": {
+                  "anyOf": [
+                    {
+                      "type": "boolean"
+                    },
+                    {
+                      "type": "integer"
+                    },
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "string",
+                      "maxLength": 160
+                    }
+                  ]
+                },
+                "type": "array",
+                "maxItems": 32
+              }
+            ]
+          },
+          "propertyNames": {
+            "maxLength": 48,
+            "minLength": 1
+          },
+          "type": "object",
+          "maxProperties": 16,
+          "title": "Params"
+        },
+        "metrics": {
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "integer"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "string",
+                "maxLength": 160
+              },
+              {
+                "items": {
+                  "anyOf": [
+                    {
+                      "type": "boolean"
+                    },
+                    {
+                      "type": "integer"
+                    },
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "string",
+                      "maxLength": 160
+                    }
+                  ]
+                },
+                "type": "array",
+                "maxItems": 32
+              }
+            ]
+          },
+          "propertyNames": {
+            "maxLength": 48,
+            "minLength": 1
+          },
+          "type": "object",
+          "maxProperties": 16,
+          "title": "Metrics"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "summary",
+        "params",
+        "metrics"
+      ],
+      "title": "SandboxState"
+    },
+    "Slider": {
+      "properties": {
+        "mode": {
+          "type": "string",
+          "const": "slider",
+          "title": "Mode"
+        },
+        "x": {
+          "type": "number",
+          "multipleOf": 0.01,
+          "maximum": 3.95,
+          "minimum": 0.2,
+          "title": "X"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "mode",
+        "x"
+      ],
+      "title": "Slider"
+    },
+    "TemplateCitation": {
+      "properties": {
+        "version": {
+          "type": "integer",
+          "const": 1,
+          "title": "Version"
+        },
+        "source": {
+          "oneOf": [
+            {
+              "$ref": "#/components/schemas/LectureSource"
+            },
+            {
+              "$ref": "#/components/schemas/AssistantSource"
+            }
+          ],
+          "title": "Source",
+          "discriminator": {
+            "propertyName": "kind",
+            "mapping": {
+              "assistant": "#/components/schemas/AssistantSource",
+              "lecture": "#/components/schemas/LectureSource"
+            }
+          }
+        },
+        "kind": {
+          "type": "string",
+          "const": "template",
+          "title": "Kind"
+        },
+        "template": {
+          "type": "string",
+          "const": "ellipse-rectangle-v1",
+          "title": "Template"
+        },
+        "selection": {
+          "oneOf": [
+            {
+              "$ref": "#/components/schemas/Slider"
+            },
+            {
+              "$ref": "#/components/schemas/Maximum"
+            }
+          ],
+          "title": "Selection",
+          "discriminator": {
+            "propertyName": "mode",
+            "mapping": {
+              "maximum": "#/components/schemas/Maximum",
+              "slider": "#/components/schemas/Slider"
+            }
+          }
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "version",
+        "source",
+        "kind",
+        "template",
+        "selection"
+      ],
+      "title": "TemplateCitation"
+    },
+    "VisualBlock": {
+      "properties": {
+        "source": {
+          "oneOf": [
+            {
+              "$ref": "#/components/schemas/LectureSource"
+            },
+            {
+              "$ref": "#/components/schemas/AssistantSource"
+            }
+          ],
+          "title": "Source",
+          "discriminator": {
+            "propertyName": "kind",
+            "mapping": {
+              "assistant": "#/components/schemas/AssistantSource",
+              "lecture": "#/components/schemas/LectureSource"
+            }
+          }
+        },
+        "section_id": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Section Id"
+        },
+        "start_line": {
+          "type": "integer",
+          "title": "Start Line"
+        },
+        "end_line": {
+          "type": "integer",
+          "title": "End Line"
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "block",
+            "visual"
+          ],
+          "title": "Kind"
+        },
+        "template": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Template"
+        }
+      },
+      "type": "object",
+      "required": [
+        "source",
+        "section_id",
+        "start_line",
+        "end_line",
+        "kind",
+        "template"
+      ],
+      "title": "VisualBlock"
+    }
+  },
+  "extensions": {
+    "ChatRequest": {
+      "properties": {
+        "visual_context": {
+          "anyOf": [
+            {
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/TemplateCitation"
+                },
+                {
+                  "$ref": "#/components/schemas/SandboxCitation"
+                }
+              ],
+              "discriminator": {
+                "propertyName": "kind",
+                "mapping": {
+                  "sandbox_state": "#/components/schemas/SandboxCitation",
+                  "template": "#/components/schemas/TemplateCitation"
+                }
+              }
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Visual Context"
+        },
+        "request_id": {
+          "anyOf": [
+            {
+              "type": "string",
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9_-]+$"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Request Id"
+        }
+      },
+      "required": []
+    },
+    "ChatPair": {
+      "properties": {
+        "chat_id": {
+          "type": "integer",
+          "title": "Chat Id"
+        },
+        "section_id": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Section Id"
+        },
+        "visual_blocks": {
+          "items": {
+            "$ref": "#/components/schemas/VisualBlock"
+          },
+          "type": "array",
+          "title": "Visual Blocks"
+        },
+        "visual_context": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Visual Context"
+        }
+      },
+      "required": [
+        "chat_id",
+        "section_id",
+        "visual_blocks",
+        "visual_context"
+      ],
+      "required_order": [
+        "answer",
+        "chat_id",
+        "section_id",
+        "visual_blocks",
+        "visual_context",
+        "question"
+      ]
+    },
+    "ChatResponse": {
+      "properties": {
+        "chat_id": {
+          "type": "integer",
+          "title": "Chat Id"
+        },
+        "section_id": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Section Id"
+        },
+        "visual_blocks": {
+          "items": {
+            "$ref": "#/components/schemas/VisualBlock"
+          },
+          "type": "array",
+          "title": "Visual Blocks"
+        },
+        "visual_context": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Visual Context"
+        }
+      },
+      "required": [
+        "chat_id",
+        "section_id",
+        "visual_blocks",
+        "visual_context"
+      ]
+    },
+    "LectureDetailResponse": {
+      "properties": {
+        "visual_blocks": {
+          "items": {
+            "$ref": "#/components/schemas/VisualBlock"
+          },
+          "type": "array",
+          "title": "Visual Blocks"
+        }
+      },
+      "required": [
+        "visual_blocks"
+      ]
+    },
+    "SectionResponse": {
+      "properties": {
+        "start_line": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Start Line"
+        }
+      },
+      "required": []
+    }
+  }
+}

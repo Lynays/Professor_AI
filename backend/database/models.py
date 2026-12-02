@@ -6,7 +6,7 @@ from sqlalchemy import String
 from sqlalchemy import Text
 from sqlalchemy import Boolean
 from sqlalchemy import DateTime
-from sqlalchemy import Float,ForeignKey
+from sqlalchemy import Float, ForeignKey
 from sqlalchemy import text
 
 from backend.database.db import Base
@@ -57,6 +57,8 @@ class ChatHistory(Base):
     lecture_id = Column(Integer)
 
     section = Column(String(255))
+    section_id = Column(Integer, nullable=True)
+    visual_context = Column(Text, nullable=True)
 
     question = Column(Text)
 
@@ -70,6 +72,18 @@ class ChatHistory(Base):
     updated_at = Column(DateTime)
 
     markdown = Column(Text)
+
+
+class ChatRequestRecord(Base):
+    __tablename__ = "chat_requests"
+
+    lecture_id = Column(Integer, ForeignKey("lectures.id"), primary_key=True)
+    request_id = Column(String(128), primary_key=True)
+    digest = Column(String(64), nullable=False)
+    owner = Column(String(32))
+    lease_until = Column(Float)
+    chat_id = Column(Integer, ForeignKey("chat_history.id"))
+
 
 class Profile(Base):
     __tablename__ = "profile"

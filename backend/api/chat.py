@@ -13,6 +13,8 @@ router = APIRouter(tags=["Chat"])
 def chat(req: ChatRequest, background_tasks: BackgroundTasks, db: Session = Depends(get_db)):
     if not req.question.strip():
         raise HTTPException(422, "问题不能为空")
-    answer = ChatService.ask(db, req.lecture_id, req.section_id, req.question)
-    background_tasks.add_task(ProfileService.schedule, req.lecture_id)
-    return {"answer": answer}
+    response, created = ChatService.submit(db, req.lecture_id, req.section_id, req.question,
+                                           req.visual_context, req.request_id)
+    if created:
+        background_tasks.add_task(ProfileService.schedule, req.lecture_id)
+    return response
