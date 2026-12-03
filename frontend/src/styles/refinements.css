@@ -606,14 +606,24 @@ textarea::placeholder {
 .lectureInputCard {
   max-width: none;
   max-height: none;
-  padding: 15px 18px;
+  padding: 6px 0;
   border-radius: 22px;
   background: #ffffff85;
-  gap: 11px;
+  gap: 0;
 }
 .lectureInputCard::before,
 .lectureInputCard::after {
   content: none;
+}
+.composerTop,
+.lectureInputFields {
+  padding-inline: 18px;
+}
+.lectureInputFields:not([hidden]) {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  padding-block: 11px 9px;
 }
 .composerTop,
 .composerBottom {
@@ -633,6 +643,7 @@ textarea::placeholder {
   white-space: nowrap;
 }
 .composerTop > a {
+  margin-left: auto;
   font-size: 10px;
   color: var(--muted);
   text-decoration: none;
@@ -640,6 +651,14 @@ textarea::placeholder {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.composerToggle {
+  flex-shrink: 0;
+  gap: 4px;
+  min-height: 36px;
+  padding: 4px 9px;
+  border-radius: 9px;
+  font-size: 12px;
 }
 .lecturePrompt {
   min-height: 64px;
@@ -1489,8 +1508,9 @@ textarea::placeholder {
   .markdownBody h2 {
     font-size: 20px;
   }
-  .lectureInputCard {
-    padding: 14px;
+  .composerTop,
+  .lectureInputFields {
+    padding-inline: 14px;
   }
   .attachment {
     max-width: 170px;
