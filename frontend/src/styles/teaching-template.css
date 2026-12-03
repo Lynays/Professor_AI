@@ -49,11 +49,11 @@
   justify-content: safe center;
 }
 @media (min-width: 1101px) {
-  .centerPanel .lectureInputWrapper {
+  .centerPanel .lectureInputCard {
     max-height: 50dvh;
-    overflow: auto;
-    align-items: flex-start;
-    border-radius: 22px;
+  }
+  .lectureInputFields {
+    overflow-y: auto;
     scrollbar-width: thin;
   }
 }
