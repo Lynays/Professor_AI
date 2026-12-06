@@ -3,8 +3,11 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
+import json
+import secrets
 import time
-from typing import Any, Literal
+from typing import Any, Callable, Literal
 
 from backend.config import settings
 
@@ -34,6 +37,7 @@ class ClientSession:
     viewing_lecture_id: int | None = None
     visible: bool = True
     last_seen: float = field(default_factory=time.monotonic)
+    session_token: str = field(default_factory=lambda: secrets.token_urlsafe(24))
 
 
 @dataclass
@@ -81,14 +85,117 @@ def _enqueue(session: ClientSession, event: dict[str, Any]) -> None:
         pass
 
 
+def _utc_timestamp(value: datetime | str | None) -> float | None:
+    try:
+        if isinstance(value, str):
+            value = datetime.fromisoformat(value)
+        if not isinstance(value, datetime):
+            return None
+        # SQLite drops the offset from the UTC creation time written by Lecture.
+        if value.tzinfo is None:
+            value = value.replace(tzinfo=UTC)
+        return value.timestamp()
+    except (ValueError, OverflowError, OSError):
+        return None
+
+
+def _load_persisted_draft(lecture_id: int) -> dict[str, Any] | None:
+    """Recover active MCP draft metadata from SQLite and sidecar JSON after backend restart."""
+    from backend.database import db as database
+    from backend.database.models import Lecture
+
+    try:
+        with database.SessionLocal() as db:
+            lecture = db.get(Lecture, lecture_id)
+            if lecture is None or lecture.deleted_at is not None or lecture.status != "draft":
+                return None
+            title = (lecture.title or "未命名课程").strip() or "未命名课程"
+            created_at = _utc_timestamp(lecture.created_at)
+            source_agent = (getattr(lecture, "source_agent", None) or "mcp").strip() or "mcp"
+    except Exception:
+        return None
+
+    completed_units = 0
+    total_units: int | None = None
+    draft_path = settings.MARKDOWN_DIR / f"{lecture_id}.draft.json"
+    updated_at = modified_at = None
+    try:
+        modified_at = draft_path.stat().st_mtime
+        meta = json.loads(draft_path.read_text(encoding="utf-8"))
+        if isinstance(meta, dict):
+            updated_at = _utc_timestamp(meta.get("updated_at"))
+            raw_units = meta.get("units")
+            if isinstance(raw_units, dict):
+                completed_units = len(raw_units)
+            raw_total = meta.get("total_units")
+            if isinstance(raw_total, int) and raw_total > 0:
+                total_units = raw_total
+            raw_agent = meta.get("source_agent")
+            if isinstance(raw_agent, str) and raw_agent.strip():
+                source_agent = raw_agent.strip()
+    except (OSError, ValueError):
+        pass
+
+    now = time.time()
+    last_active = next(
+        (stamp for stamp in (updated_at, modified_at, created_at) if stamp is not None and stamp <= now),
+        None,
+    )
+    if last_active is None:
+        return None
+    remaining_seconds = settings.MCP_DRAFT_LEASE_SECONDS - (now - last_active)
+    if remaining_seconds <= 0:
+        return None
+
+    return {
+        "remaining_seconds": remaining_seconds,
+        "title": title,
+        "completed_units": completed_units,
+        "total_units": total_units,
+        "source_agent": source_agent,
+        "label": (
+            f"已恢复草稿连接（第 {completed_units} 单元）"
+            if completed_units > 0
+            else "已恢复草稿连接…"
+        ),
+    }
+
+
 class WorkspaceHub:
     """Coordinates live browser windows and external MCP authoring sessions."""
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        *,
+        draft_loader: Callable[[int], dict[str, Any] | None] | None = None,
+    ) -> None:
         self._lock = asyncio.Lock()
+        self._draft_loader = _load_persisted_draft if draft_loader is None else draft_loader
         self.clients: dict[str, ClientSession] = {}
         self.draft_leases: dict[int, DraftLease] = {}
         self.pending_auto_open: dict[int, PendingDraft] = {}
+
+    def _restore_persisted_draft_lease_locked(
+        self,
+        lecture_id: int,
+        client_id: str,
+        now: float,
+    ) -> DraftLease | None:
+        meta = self._draft_loader(lecture_id)
+        if not meta:
+            return None
+        lease = DraftLease(
+            lecture_id=lecture_id,
+            client_id=client_id,
+            title=str(meta.get("title") or "未命名课程"),
+            completed_units=int(meta.get("completed_units") or 0),
+            total_units=meta.get("total_units"),
+            label=str(meta.get("label") or "已恢复草稿连接…"),
+            source_agent=str(meta.get("source_agent") or "mcp"),
+            expires_at=now + meta["remaining_seconds"],
+        )
+        self.draft_leases[lecture_id] = lease
+        return lease
 
     def reset(self) -> None:
         """Reset all in-memory state (used by automated tests)."""
@@ -130,14 +237,15 @@ class WorkspaceHub:
         async with self._lock:
             self._prune_expired_locked(now)
             previous = self.clients.get(client_id)
-            if (
-                previous is not None
-                and previous.attached_lecture_id is not None
-                and previous.attached_lecture_id != lecture_id
-            ):
-                old_lease = self.draft_leases.get(previous.attached_lecture_id)
-                if old_lease and old_lease.client_id == client_id:
-                    old_lease.client_id = None
+            if previous is not None:
+                if (
+                    previous.attached_lecture_id is not None
+                    and previous.attached_lecture_id != lecture_id
+                ):
+                    old_lease = self.draft_leases.get(previous.attached_lecture_id)
+                    if old_lease and old_lease.client_id == client_id:
+                        old_lease.client_id = None
+                _enqueue(previous, {"type": "session_superseded"})
 
             inherit_web_task = bool(previous and previous.busy and previous.busy_reason == "web_task")
             session = ClientSession(
@@ -152,40 +260,21 @@ class WorkspaceHub:
             )
             self.clients[client_id] = session
 
-            if lecture_id is not None and lecture_id in self.pending_auto_open:
-                pending = self.pending_auto_open.pop(lecture_id)
-                if pending.mode == "draft" and session.busy_reason != "web_task":
+            if lecture_id is not None:
+                pending = self.pending_auto_open.pop(lecture_id, None)
+                if pending and (pending.mode == "published" or inherit_web_task):
+                    _enqueue(session, {"type": "library_updated", "lecture_id": lecture_id})
+                elif not inherit_web_task:
                     lease = self.draft_leases.get(lecture_id)
                     if lease is None:
-                        lease = DraftLease(
-                            lecture_id=lecture_id,
-                            client_id=client_id,
-                            title=pending.title,
-                            total_units=pending.total_units,
-                            source_agent=pending.source_agent,
-                            expires_at=now + settings.MCP_DRAFT_LEASE_SECONDS,
-                        )
-                        self.draft_leases[lecture_id] = lease
-                    else:
+                        lease = self._restore_persisted_draft_lease_locked(lecture_id, client_id, now)
+                    if lease is not None and lease.client_id in (None, client_id):
+                        # Opening a browser window claims the remaining lease without renewing it.
                         lease.client_id = client_id
-                        lease.expires_at = now + settings.MCP_DRAFT_LEASE_SECONDS
-                    session.busy = True
-                    session.busy_reason = "mcp_draft"
-                    session.attached_lecture_id = lecture_id
-                    session.viewing_lecture_id = lecture_id
-                    _enqueue(session, {"type": "draft_attached", "status": "draft", **lease.to_payload()})
-                else:
-                    _enqueue(session, {"type": "library_updated", "lecture_id": lecture_id})
-            elif lecture_id is not None and lecture_id in self.draft_leases:
-                lease = self.draft_leases[lecture_id]
-                if lease.client_id in (None, client_id) and session.busy_reason != "web_task":
-                    lease.client_id = client_id
-                    lease.expires_at = now + settings.MCP_DRAFT_LEASE_SECONDS
-                    session.busy = True
-                    session.busy_reason = "mcp_draft"
-                    session.attached_lecture_id = lecture_id
-                    session.viewing_lecture_id = lecture_id
-                    _enqueue(session, {"type": "draft_attached", "status": "draft", **lease.to_payload()})
+                        session.busy = True
+                        session.busy_reason = "mcp_draft"
+                        session.attached_lecture_id = lecture_id
+                        _enqueue(session, {"type": "draft_attached", "status": "draft", **lease.to_payload()})
             return session
 
     async def unregister_client(self, client_id: str, session: ClientSession) -> None:
@@ -205,6 +294,11 @@ class WorkspaceHub:
             if session is not None:
                 session.last_seen = now
 
+    def _client_state_result_locked(self, session: ClientSession) -> dict[str, Any]:
+        attached = session.attached_lecture_id
+        lease = self.draft_leases.get(attached) if attached is not None else None
+        return {"ok": True, "registered": True, "active_draft": lease.to_payload() if lease else None}
+
     async def update_client_state(
         self,
         client_id: str,
@@ -214,42 +308,62 @@ class WorkspaceHub:
         lecture_id: int | None = None,
         visible: bool | None = None,
         release_draft: bool = False,
+        release_lecture_id: int | None = None,
+        session_token: str | None = None,
+        require_token: bool = False,
     ) -> dict[str, Any]:
         now = time.monotonic()
         async with self._lock:
             self._prune_expired_locked(now)
             session = self.clients.get(client_id)
+            if require_token:
+                if (
+                    session is None
+                    or not session_token
+                    or not secrets.compare_digest(session_token, session.session_token)
+                ):
+                    return {
+                        "ok": False,
+                        "registered": False,
+                        "unauthorized": True,
+                        "active_draft": None,
+                    }
             if session is None:
                 return {"ok": False, "registered": False, "active_draft": None}
             session.last_seen = now
+            attached = session.attached_lecture_id
+            if release_draft and attached is not None and release_lecture_id not in (None, attached):
+                # A delayed release for the previous assignment must leave the newer assignment intact.
+                return self._client_state_result_locked(session)
             session.viewing_lecture_id = lecture_id
             if visible is not None:
                 session.visible = visible
 
-            if release_draft:
-                if session.attached_lecture_id is not None:
-                    lease = self.draft_leases.get(session.attached_lecture_id)
+            web_busy = busy and busy_reason == "web_task"
+            if release_draft or web_busy:
+                if attached is not None:
+                    lease = self.draft_leases.get(attached)
                     if lease and lease.client_id == client_id:
                         lease.client_id = None
                     session.attached_lecture_id = None
-                if session.busy_reason == "mcp_draft":
+                if web_busy:
+                    session.busy = True
+                    session.busy_reason = "web_task"
+                elif session.busy_reason == "mcp_draft":
                     session.busy = False
                     session.busy_reason = "none"
-            elif busy and busy_reason == "web_task":
-                if session.attached_lecture_id is not None:
-                    lease = self.draft_leases.get(session.attached_lecture_id)
-                    if lease and lease.client_id == client_id:
-                        lease.client_id = None
-                    session.attached_lecture_id = None
-                session.busy = True
-                session.busy_reason = "web_task"
             elif busy and busy_reason == "mcp_draft":
-                # Only honor mcp_draft busy reports when this session actually owns a live draft lease.
+                # Only honor mcp_draft busy reports when this session owns a live or persisted draft lease.
                 has_live_lease = (
                     session.attached_lecture_id is not None
                     and session.attached_lecture_id in self.draft_leases
                     and self.draft_leases[session.attached_lecture_id].client_id == client_id
                 )
+                if not has_live_lease and lecture_id is not None and lecture_id not in self.draft_leases:
+                    lease = self._restore_persisted_draft_lease_locked(lecture_id, client_id, now)
+                    if lease is not None:
+                        session.attached_lecture_id = lecture_id
+                        has_live_lease = True
                 if has_live_lease:
                     session.busy = True
                     session.busy_reason = "mcp_draft"
@@ -270,10 +384,7 @@ class WorkspaceHub:
                     session.busy_reason = "none"
                     session.attached_lecture_id = None
 
-            active_draft = None
-            if session.attached_lecture_id is not None and session.attached_lecture_id in self.draft_leases:
-                active_draft = self.draft_leases[session.attached_lecture_id].to_payload()
-            return {"ok": True, "registered": True, "active_draft": active_draft}
+            return self._client_state_result_locked(session)
 
     async def dispatch(
         self,

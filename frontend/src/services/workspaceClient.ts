@@ -4,11 +4,39 @@ import { useHistoryStore } from "../store/historyStore";
 import { useLectureStore } from "../store/lectureStore";
 import { usePracticeStore } from "../store/practiceStore";
 import { useTaskStore } from "../store/taskStore";
-import { useWorkspaceStore } from "../store/workspaceStore";
+import { createTabClientId, useWorkspaceStore } from "../store/workspaceStore";
 import LectureService from "./lectureService";
 import LibraryService from "./lectureLibraryService";
 
+export const WORKSPACE_TAB_CHANNEL = "professorai-workspace-tabs";
+
+type TabChannelMessage =
+  | {
+      type: "tab_hello";
+      clientId: string;
+      instanceId: string;
+      startedAt: number;
+    }
+  | {
+      type: "tab_conflict";
+      clientId: string;
+      targetInstanceId: string;
+    }
+  | {
+      type: "tab_released";
+      clientId: string;
+      instanceId: string;
+    };
+
 type WorkspaceSSEPayload =
+  | {
+      type: "session_ready";
+      client_id: string;
+      session_token?: string;
+    }
+  | {
+      type: "session_superseded";
+    }
   | {
       type: "open_lecture" | "draft_attached";
       lecture_id: number;
@@ -80,6 +108,11 @@ function isNotFoundError(error: unknown): boolean {
 
 class WorkspaceClient {
   private source: EventSource | null = null;
+  private channel: BroadcastChannel | null = null;
+  private tabInstanceId = "";
+  private tabStartedAt = 0;
+  private sessionToken: string | null = null;
+  private releasedDraftId: number | null = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private stateTimer: ReturnType<typeof setTimeout> | null = null;
   private retryAttempt = 0;
@@ -89,7 +122,9 @@ class WorkspaceClient {
   private hasDisconnected = false;
   private navigateFn: ((to: string) => void) | null = null;
 
-  private reportStateNow(releaseDraft = false): void {
+  private reportStateNow(releaseLectureId: number | null = null): void {
+    if (this.active && !this.sessionToken) return;
+    const releaseDraft = releaseLectureId !== null;
     const { clientId, activeDraft } = useWorkspaceStore.getState();
     const webBusy = isWebTaskBusy();
     const busy = webBusy || (!releaseDraft && Boolean(activeDraft));
@@ -98,23 +133,148 @@ class WorkspaceClient {
       : !releaseDraft && activeDraft
         ? "mcp_draft"
         : "none";
-    void api
-      .post(`/workspace/clients/${encodeURIComponent(clientId)}/state`, {
-        busy,
-        busy_reason: busyReason,
-        lecture_id: currentViewingLectureId(),
-        visible: currentVisible(),
-        release_draft: releaseDraft,
-      })
-      .catch(() => {
-        // Presence reporting is best-effort; SSE reconnect will reconcile.
-      });
+    const url = `/workspace/clients/${encodeURIComponent(clientId)}/state`;
+    const body = {
+      busy,
+      busy_reason: busyReason,
+      lecture_id:
+        currentViewingLectureId() ??
+        (!releaseDraft ? (activeDraft?.lectureId ?? null) : null),
+      visible: currentVisible(),
+      release_draft: releaseDraft,
+      ...(releaseDraft && { release_lecture_id: releaseLectureId }),
+    };
+    const request = this.sessionToken
+      ? api.post(url, body, {
+          headers: { "X-Workspace-Token": this.sessionToken },
+        })
+      : api.post(url, body);
+    void request.catch(() => {
+      // Presence reporting is best-effort; SSE reconnect will reconcile.
+    });
+  }
+
+  private reconcilePracticeOnReconnect(viewingLectureId: number | null): void {
+    const practiceState = usePracticeStore.getState();
+    const ids = new Set<number>();
+    for (const rawId of Object.keys(practiceState.sessions)) {
+      const parsed = Number(rawId);
+      if (Number.isInteger(parsed) && parsed > 0) {
+        ids.add(parsed);
+      }
+    }
+    const onPracticePage =
+      typeof window !== "undefined" &&
+      window.location.pathname.startsWith("/practice");
+    if (onPracticePage && viewingLectureId !== null && viewingLectureId > 0) {
+      ids.add(viewingLectureId);
+    }
+    for (const id of ids) {
+      void practiceState.loadLatest(id, { silent: true, force: true });
+    }
+  }
+
+  private postTabHello(): void {
+    if (!this.channel || !this.active) return;
+    try {
+      this.channel.postMessage({
+        type: "tab_hello",
+        clientId: useWorkspaceStore.getState().clientId,
+        instanceId: this.tabInstanceId,
+        startedAt: this.tabStartedAt,
+      } satisfies TabChannelMessage);
+    } catch {
+      // BroadcastChannel is best-effort for duplicate-tab deduplication.
+    }
+  }
+
+  private rotateAndReconnect(previousClientId: string): void {
+    if (!this.active) return;
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    if (this.stateTimer) {
+      clearTimeout(this.stateTimer);
+      this.stateTimer = null;
+    }
+    this.reconciling = false;
+    this.reconcileToken += 1;
+    this.sessionToken = null;
+    this.retryAttempt = 0;
+    if (this.source) {
+      this.source.close();
+      this.source = null;
+    }
+    useWorkspaceStore.getState().setConnected(false);
+    useWorkspaceStore.getState().rotateClientId();
+    try {
+      this.channel?.postMessage({
+        type: "tab_released",
+        clientId: previousClientId,
+        instanceId: this.tabInstanceId,
+      } satisfies TabChannelMessage);
+    } catch {
+      // Ignore BroadcastChannel post errors.
+    }
+    this.postTabHello();
+    this.connect();
+  }
+
+  private handleTabMessage(msg: TabChannelMessage | null | undefined): void {
+    if (!this.active || !msg || typeof msg !== "object") return;
+    const myClientId = useWorkspaceStore.getState().clientId;
+    if (msg.type === "tab_hello") {
+      if (msg.clientId !== myClientId || msg.instanceId === this.tabInstanceId) {
+        return;
+      }
+      const iWin =
+        this.tabStartedAt < msg.startedAt ||
+        (this.tabStartedAt === msg.startedAt &&
+          this.tabInstanceId < msg.instanceId);
+      if (iWin) {
+        try {
+          this.channel?.postMessage({
+            type: "tab_conflict",
+            clientId: myClientId,
+            targetInstanceId: msg.instanceId,
+          } satisfies TabChannelMessage);
+        } catch {
+          // Ignore BroadcastChannel post errors.
+        }
+      } else {
+        this.rotateAndReconnect(myClientId);
+      }
+      return;
+    }
+    if (msg.type === "tab_conflict") {
+      if (
+        msg.targetInstanceId === this.tabInstanceId &&
+        msg.clientId === myClientId
+      ) {
+        this.rotateAndReconnect(myClientId);
+      }
+      return;
+    }
+    if (msg.type === "tab_released") {
+      if (
+        msg.clientId === myClientId &&
+        msg.instanceId !== this.tabInstanceId &&
+        this.reconnectTimer
+      ) {
+        clearTimeout(this.reconnectTimer);
+        this.reconnectTimer = null;
+        this.retryAttempt = 0;
+        this.connect();
+      }
+    }
   }
 
   private scheduleStateReport(): void {
     if (
       !this.active ||
       this.reconciling ||
+      !this.sessionToken ||
       !this.source ||
       !useWorkspaceStore.getState().connected
     ) {
@@ -129,7 +289,7 @@ class WorkspaceClient {
         this.source &&
         useWorkspaceStore.getState().connected
       ) {
-        this.reportStateNow(false);
+        this.reportStateNow();
       }
     }, 120);
   }
@@ -147,30 +307,39 @@ class WorkspaceClient {
 
     try {
       if (draftLectureId !== null) {
+        const guard = LectureService.beginQuietRequest();
         try {
           const detail = await fetchLectureDetail(draftLectureId);
           if (isStale()) return;
 
-          const ws = useWorkspaceStore.getState();
-          if (detail.status !== "draft") {
-            ws.clearActiveDraft(draftLectureId);
-            if (detail.status === "failed") {
-              ws.setDraftError(detail.error || "外部课程生成失败");
-            }
-            LectureService.applyQuietDetail(detail);
-            void LibraryService.invalidate();
-            invalidatedLibrary = true;
-          } else {
-            if (ws.activeDraft?.lectureId === draftLectureId && detail.title) {
-              ws.updateDraftProgress({
-                lectureId: draftLectureId,
-                title: detail.title,
-              });
-            }
-            LectureService.applyQuietDetail(detail);
-            if (wasReconnect) {
+          if (
+            LectureService.isQuietRequestCurrent(
+              draftLectureId,
+              guard.seq,
+              guard.startRevision,
+            )
+          ) {
+            const ws = useWorkspaceStore.getState();
+            if (detail.status !== "draft") {
+              ws.clearActiveDraft(draftLectureId);
+              if (detail.status === "failed") {
+                ws.setDraftError(detail.error || "外部课程生成失败");
+              }
+              LectureService.applyQuietDetail(detail, guard);
               void LibraryService.invalidate();
               invalidatedLibrary = true;
+            } else {
+              if (ws.activeDraft?.lectureId === draftLectureId && detail.title) {
+                ws.updateDraftProgress({
+                  lectureId: draftLectureId,
+                  title: detail.title,
+                });
+              }
+              LectureService.applyQuietDetail(detail, guard);
+              if (wasReconnect) {
+                void LibraryService.invalidate();
+                invalidatedLibrary = true;
+              }
             }
           }
         } catch (error) {
@@ -195,14 +364,17 @@ class WorkspaceClient {
         if (isStale()) return;
       }
 
-      if (wasReconnect && !invalidatedLibrary) {
-        void LibraryService.invalidate();
+      if (wasReconnect) {
+        if (!invalidatedLibrary) {
+          void LibraryService.invalidate();
+        }
+        this.reconcilePracticeOnReconnect(viewingLectureId ?? draftLectureId);
       }
     } finally {
       if (this.reconcileToken === token) {
         this.reconciling = false;
         if (this.active && this.source === source) {
-          this.reportStateNow(false);
+          this.reportStateNow();
         }
       }
     }
@@ -211,9 +383,52 @@ class WorkspaceClient {
   private handleEvent(payload: WorkspaceSSEPayload): void {
     const ws = useWorkspaceStore.getState();
     switch (payload.type) {
+      case "session_ready": {
+        if (payload.session_token) {
+          this.sessionToken = payload.session_token;
+          if (this.stateTimer) {
+            clearTimeout(this.stateTimer);
+            this.stateTimer = null;
+          }
+          if (this.releasedDraftId !== null) {
+            this.reportStateNow(this.releasedDraftId);
+          } else if (!this.reconciling && this.active && this.source) {
+            this.reportStateNow();
+          }
+        }
+        break;
+      }
+      case "session_superseded": {
+        if (this.source) {
+          this.source.close();
+          this.source = null;
+        }
+        this.sessionToken = null;
+        this.hasDisconnected = true;
+        if (this.stateTimer) {
+          clearTimeout(this.stateTimer);
+          this.stateTimer = null;
+        }
+        useWorkspaceStore.getState().setConnected(false);
+        if (!this.channel) {
+          useWorkspaceStore.getState().rotateClientId();
+        }
+        if (this.active && !this.reconnectTimer) {
+          const delay = Math.min(1000 * 2 ** this.retryAttempt, 15000);
+          this.retryAttempt += 1;
+          this.reconnectTimer = setTimeout(() => {
+            this.reconnectTimer = null;
+            this.connect();
+          }, delay);
+        }
+        break;
+      }
       case "open_lecture":
       case "draft_attached": {
         const lectureId = payload.lecture_id;
+        // Registration can queue this attachment before the release POST reaches the server.
+        if (payload.type === "draft_attached" && this.releasedDraftId === lectureId) break;
+        this.releasedDraftId = null;
         if (payload.status === "draft" || payload.type === "draft_attached") {
           ws.setActiveDraft({
             lectureId,
@@ -262,7 +477,7 @@ class WorkspaceClient {
       case "lecture_completed": {
         const lectureId = payload.lecture_id;
         ws.clearActiveDraft(lectureId);
-        this.reportStateNow(false);
+        this.reportStateNow();
         const readingId = useLectureStore.getState().id;
         const selectedId = useHistoryStore.getState().currentLectureId;
         if (readingId === lectureId || selectedId === lectureId) {
@@ -275,7 +490,7 @@ class WorkspaceClient {
         const lectureId = payload.lecture_id;
         ws.clearActiveDraft(lectureId);
         ws.setDraftError(payload.error || "外部课程生成失败");
-        this.reportStateNow(false);
+        this.reportStateNow();
         void LibraryService.invalidate();
         break;
       }
@@ -308,6 +523,9 @@ class WorkspaceClient {
       this.source.close();
       this.source = null;
     }
+    this.sessionToken = null;
+    this.reconciling = false;
+    const token = ++this.reconcileToken;
     const { clientId } = useWorkspaceStore.getState();
     const base = (api.defaults.baseURL || "/api").replace(/\/$/, "");
     const params = new URLSearchParams({
@@ -335,7 +553,6 @@ class WorkspaceClient {
         useLectureStore.getState().status === "draft";
 
       if (draft || viewingDraft || (wasReconnect && viewingId !== null)) {
-        const token = ++this.reconcileToken;
         this.reconciling = true;
         if (this.stateTimer) {
           clearTimeout(this.stateTimer);
@@ -355,8 +572,9 @@ class WorkspaceClient {
       useWorkspaceStore.getState().setConnected(true);
       if (wasReconnect) {
         void LibraryService.invalidate();
+        this.reconcilePracticeOnReconnect(viewingId);
       }
-      this.reportStateNow(false);
+      this.reportStateNow();
     };
 
     source.onmessage = (event: MessageEvent) => {
@@ -373,6 +591,7 @@ class WorkspaceClient {
       if (this.source !== source) return;
       source.close();
       this.source = null;
+      this.sessionToken = null;
       this.hasDisconnected = true;
       if (this.stateTimer) {
         clearTimeout(this.stateTimer);
@@ -395,7 +614,26 @@ class WorkspaceClient {
     this.retryAttempt = 0;
     this.reconciling = false;
     this.hasDisconnected = false;
+    this.sessionToken = null;
+    this.releasedDraftId = null;
     this.reconcileToken += 1;
+    this.tabInstanceId = createTabClientId();
+    this.tabStartedAt = Date.now();
+
+    const openChannel = () => {
+      if (this.channel || typeof BroadcastChannel === "undefined") return;
+      try {
+        const channel = new BroadcastChannel(WORKSPACE_TAB_CHANNEL);
+        channel.onmessage = (event: MessageEvent<TabChannelMessage>) => {
+          this.handleTabMessage(event.data);
+        };
+        this.channel = channel;
+        this.postTabHello();
+      } catch {
+        this.channel = null;
+      }
+    };
+    openChannel();
 
     const unsubTask = useTaskStore.subscribe(() => this.scheduleStateReport());
     const unsubWorkspace = useWorkspaceStore.subscribe(() =>
@@ -405,8 +643,32 @@ class WorkspaceClient {
       this.scheduleStateReport(),
     );
     const onVisibility = () => this.scheduleStateReport();
+    const onPageHide = () => {
+      if (this.source) {
+        this.source.close();
+        this.source = null;
+      }
+      this.sessionToken = null;
+      this.hasDisconnected = true;
+      useWorkspaceStore.getState().setConnected(false);
+      if (this.channel) {
+        this.channel.close();
+        this.channel = null;
+      }
+    };
+    const onPageShow = (event: PageTransitionEvent) => {
+      if (!event.persisted || !this.active) return;
+      openChannel();
+      if (!this.source) {
+        this.connect();
+      }
+    };
     if (typeof document !== "undefined") {
       document.addEventListener("visibilitychange", onVisibility);
+    }
+    if (typeof window !== "undefined") {
+      window.addEventListener("pagehide", onPageHide);
+      window.addEventListener("pageshow", onPageShow);
     }
 
     this.connect();
@@ -415,6 +677,8 @@ class WorkspaceClient {
       this.active = false;
       this.reconciling = false;
       this.hasDisconnected = false;
+      this.sessionToken = null;
+      this.releasedDraftId = null;
       this.reconcileToken += 1;
       this.navigateFn = null;
       if (this.reconnectTimer) {
@@ -429,11 +693,19 @@ class WorkspaceClient {
         this.source.close();
         this.source = null;
       }
+      if (this.channel) {
+        this.channel.close();
+        this.channel = null;
+      }
       unsubTask();
       unsubWorkspace();
       unsubHistory();
       if (typeof document !== "undefined") {
         document.removeEventListener("visibilitychange", onVisibility);
+      }
+      if (typeof window !== "undefined") {
+        window.removeEventListener("pagehide", onPageHide);
+        window.removeEventListener("pageshow", onPageShow);
       }
       useWorkspaceStore.getState().setConnected(false);
     };
@@ -442,8 +714,9 @@ class WorkspaceClient {
   detachDraft(): void {
     const ws = useWorkspaceStore.getState();
     if (!ws.activeDraft) return;
+    this.releasedDraftId = ws.activeDraft.lectureId;
     ws.clearActiveDraft();
-    this.reportStateNow(true);
+    this.reportStateNow(this.releasedDraftId);
   }
 }
 

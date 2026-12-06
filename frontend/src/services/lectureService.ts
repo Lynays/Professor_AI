@@ -18,11 +18,22 @@ import LibraryService from "./lectureLibraryService";
 
 let controller: AbortController | undefined;
 let revision = 0;
+let quietRequestSeq = 0;
+const lastAppliedQuietSeq = new Map<number, number>();
 let generating = false;
 let restoring: Promise<void> | undefined;
 const taskWatchers = new Map<string, Promise<void>>();
 
+function markQuietApplied(lectureId: number, seq?: number): void {
+  const next = seq ?? ++quietRequestSeq;
+  const prev = lastAppliedQuietSeq.get(lectureId) ?? 0;
+  if (next > prev) {
+    lastAppliedQuietSeq.set(lectureId, next);
+  }
+}
+
 export function applyLecture(detail: LectureDetail) {
+  markQuietApplied(detail.id);
   useLectureStore
     .getState()
     .setLecture(detail.id, detail.title, detail.markdown, detail.sections, detail.status,
@@ -326,13 +337,27 @@ function matchVisualBlock(
 }
 
 class LectureService {
-  applyQuietDetail(detail: LectureDetail) {
+  beginQuietRequest(): { seq: number; startRevision: number } {
+    return { seq: ++quietRequestSeq, startRevision: revision };
+  }
+  isQuietRequestCurrent(id: number, seq: number, startRevision: number): boolean {
+    return startRevision === revision && seq >= (lastAppliedQuietSeq.get(id) ?? 0);
+  }
+  applyQuietDetail(
+    detail: LectureDetail,
+    guard?: { seq: number; startRevision: number },
+  ): boolean {
+    if (guard && !this.isQuietRequestCurrent(detail.id, guard.seq, guard.startRevision)) {
+      return false;
+    }
     const prevLecture = useLectureStore.getState();
     const prevReadingId = prevLecture.id;
     const prevSections = prevLecture.sections;
     const prevMarkdown = prevLecture.markdown;
     const currentSelectedId = useHistoryStore.getState().currentLectureId;
-    if (prevReadingId !== detail.id && currentSelectedId !== detail.id) return;
+    if (prevReadingId !== detail.id && currentSelectedId !== detail.id) return false;
+
+    markQuietApplied(detail.id, guard?.seq);
 
     useLectureStore.getState().setLecture(
       detail.id,
@@ -353,7 +378,7 @@ class LectureService {
       pdfState.setPDF(nextPdfUrl, nextPdfName);
       useChatStore.getState().clear();
       useChatStore.setState({ messages: detail.chats.flatMap(item => messagesFor(item)) });
-      return;
+      return true;
     }
 
     const prevSelectedSectionId = pdfState.selectedSectionId;
@@ -417,12 +442,14 @@ class LectureService {
         latestChat.setRetry(null);
       }
     }
+    return true;
   }
   async refreshQuiet(id: number) {
     if (!id) return;
+    const guard = this.beginQuietRequest();
     try {
       const detail = await fetchLectureDetail(id);
-      this.applyQuietDetail(detail);
+      this.applyQuietDetail(detail, guard);
     } catch {
       // Quiet background refresh never wipes currently rendered lecture content.
     }

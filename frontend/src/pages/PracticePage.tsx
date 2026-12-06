@@ -109,7 +109,12 @@ export default function PracticePage() {
           </div>
           <button
             className="primaryButton"
-            disabled={Boolean(busy) || Boolean(practice && !result)}
+            disabled={Boolean(busy) || Boolean(practice && !result) || !canGradeInWeb}
+            title={
+              !canGradeInWeb
+                ? "请先在首页配置网页模型，或通过 Codex / AGY 生成课后练习"
+                : undefined
+            }
             onClick={() => void usePracticeStore.getState().generate(lectureId)}
           >
             {busy === "generate" ? (

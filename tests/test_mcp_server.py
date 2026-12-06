@@ -111,6 +111,11 @@ def test_mcp_catalog_resources_tools_and_prompt(mcp_env):
         assert "微积分入门" in prompt_res.messages[0].content.text
         assert "import_and_read_pdf" in prompt_res.messages[0].content.text
 
+        custom_prompt = await server.get_prompt("author_professor_course", {"topic": "图论速成", "style": "custom"})
+        custom_text = custom_prompt.messages[0].content.text
+        assert "create_lecture_draft" in custom_text
+        assert 'mode="custom"' in custom_text
+
     asyncio.run(scenario())
 
 
@@ -270,8 +275,13 @@ def test_cli_streamable_http_disables_local_file_paths(tmp_path, monkeypatch):
     secret_env = tmp_path / ".env"
     secret_env.write_text("SECRET=1\n", encoding="utf-8")
 
-    # Both 0.0.0.0 and 127.0.0.1 streamable-http CLI servers must reject arbitrary local file reads.
-    for host in ("0.0.0.0", "127.0.0.1"):
+    # Unauthenticated standalone CLI streamable-http MUST reject non-loopback hosts.
+    for remote_host in ("0.0.0.0", "192.168.1.10", "::"):
+        with pytest.raises(ValueError, match="回环地址"):
+            build_cli_server(argparse.Namespace(transport="streamable-http", host=remote_host, port=8002))
+
+    # Loopback streamable-http CLI servers are allowed and must still reject arbitrary local file reads.
+    for host in ("127.0.0.1", "localhost", "::1"):
         http_server = build_cli_server(argparse.Namespace(transport="streamable-http", host=host, port=8002))
         assert http_server.settings.host == host
         res = _parse_tool_result(asyncio.run(http_server.call_tool("validate_lecture_markdown", {

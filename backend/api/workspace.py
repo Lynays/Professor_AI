@@ -32,6 +32,7 @@ class ClientStateRequest(BaseModel):
     lecture_id: int | None = Field(default=None, gt=0)
     visible: bool | None = None
     release_draft: bool = False
+    release_lecture_id: int | None = Field(default=None, gt=0)
 
 
 class DispatchRequest(BaseModel):
@@ -69,10 +70,18 @@ async def workspace_events(
 
     async def stream():
         try:
-            yield ": connected\n\n"
+            ready_payload = {
+                "type": "session_ready",
+                "client_id": client_id,
+                "session_token": session.session_token,
+            }
+            yield f": connected\n\ndata: {json.dumps(ready_payload, ensure_ascii=False)}\n\n"
             while not await request.is_disconnected():
                 try:
                     payload = await asyncio.wait_for(session.queue.get(), timeout=15.0)
+                    if payload.get("type") == "session_superseded":
+                        yield f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
+                        break
                     await workspace_hub.touch_client(client_id)
                     yield f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
                 except TimeoutError:
@@ -94,15 +103,21 @@ async def workspace_events(
 
 
 @router.post("/clients/{client_id}/state")
-async def update_client_state(client_id: str, req: ClientStateRequest):
-    return await workspace_hub.update_client_state(
+async def update_client_state(client_id: str, req: ClientStateRequest, request: Request):
+    result = await workspace_hub.update_client_state(
         client_id,
         busy=req.busy,
         busy_reason=req.busy_reason,
         lecture_id=req.lecture_id,
         visible=req.visible,
         release_draft=req.release_draft,
+        release_lecture_id=req.release_lecture_id,
+        session_token=request.headers.get("x-workspace-token") or "",
+        require_token=True,
     )
+    if result.get("unauthorized"):
+        raise HTTPException(403, "工作区会话令牌无效或缺失")
+    return result
 
 
 @router.post("/dispatch", dependencies=[Depends(require_loopback)])
@@ -131,6 +146,6 @@ async def notify_workspace(req: NotifyRequest):
     )
 
 
-@router.get("/status")
+@router.get("/status", dependencies=[Depends(require_loopback)])
 async def workspace_status():
     return await workspace_hub.status()

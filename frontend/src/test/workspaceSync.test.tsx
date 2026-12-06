@@ -4,16 +4,18 @@ import { MemoryRouter, Route, Routes } from "react-router-dom";
 import api from "../api/axios";
 import { fetchLectureDetail } from "../api/lecture";
 import { fetchLectureLibrary } from "../api/lectureLibrary";
+import { fetchLecturePractice } from "../api/practice";
 import LectureItem from "../components/sidebar/LectureItem";
 import LectureProgress from "../components/lecture/LectureProgress";
 import MarkdownViewer from "../components/markdown/MarkdownViewer";
 import LecturePage from "../pages/LecturePage";
 import LectureService from "../services/lectureService";
-import WorkspaceClient from "../services/workspaceClient";
+import WorkspaceClient, { WORKSPACE_TAB_CHANNEL } from "../services/workspaceClient";
 import { useChatStore } from "../store/chatStore";
 import { useHistoryStore } from "../store/historyStore";
 import { useLectureStore } from "../store/lectureStore";
 import { usePDFStore } from "../store/pdfStore";
+import { usePracticeStore } from "../store/practiceStore";
 import { useTaskStore } from "../store/taskStore";
 import {
   WORKSPACE_TAB_ID_KEY,
@@ -27,6 +29,12 @@ vi.mock("../api/lecture", () => ({
 }));
 vi.mock("../api/lectureLibrary", () => ({
   fetchLectureLibrary: vi.fn(),
+}));
+vi.mock("../api/practice", () => ({
+  fetchLecturePractice: vi.fn(),
+  generatePractice: vi.fn(),
+  savePracticeAnswers: vi.fn(),
+  submitPractice: vi.fn(),
 }));
 vi.mock("../api/history", () => ({
   fetchPDFHistory: vi.fn(async () => []),
@@ -50,6 +58,14 @@ class FakeEventSource {
 
   emitOpen() {
     this.onopen?.();
+  }
+
+  ready(token: string) {
+    this.emitData({
+      type: "session_ready",
+      client_id: useWorkspaceStore.getState().clientId,
+      session_token: token,
+    });
   }
 
   emitData(payload: unknown) {
@@ -77,6 +93,7 @@ beforeEach(() => {
   useHistoryStore.getState().clear();
   usePDFStore.getState().setPDF("", "");
   useChatStore.getState().clear();
+  usePracticeStore.setState({ sessions: {} });
   useTaskStore.setState({
     tasksById: {},
     activeTaskIds: [],
@@ -283,6 +300,54 @@ describe("MCP 工作区在线协同与深链路由", () => {
     expect(screen.queryByText("web")).toBeNull();
   });
 
+  it("SSE 退避期释放草稿，重连只用新令牌释放指定课程，并忽略排队的旧绑定", async () => {
+    vi.useFakeTimers();
+    const stop = WorkspaceClient.start(() => {});
+    try {
+      const first = FakeEventSource.instances[0];
+      first.emitOpen();
+      document.dispatchEvent(new Event("visibilitychange"));
+      await vi.advanceTimersByTimeAsync(150);
+      expect(api.post).not.toHaveBeenCalled();
+
+      first.ready("old-token");
+      expect(api.post).toHaveBeenCalledOnce();
+      first.emitData({ type: "open_lecture", status: "draft", lecture_id: 91 });
+      first.onerror?.();
+      vi.mocked(api.post).mockClear();
+      WorkspaceClient.detachDraft();
+      expect(useWorkspaceStore.getState().activeDraft).toBeNull();
+      expect(api.post).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(1000);
+      const reconnect = FakeEventSource.instances[1];
+      expect(reconnect.url).toContain("lecture_id=91");
+      reconnect.emitOpen();
+      await vi.advanceTimersByTimeAsync(150);
+      expect(api.post).not.toHaveBeenCalled();
+
+      reconnect.ready("new-token");
+      expect(api.post).toHaveBeenCalledExactlyOnceWith(
+        expect.stringContaining("/workspace/clients/"),
+        expect.objectContaining({ release_draft: true, release_lecture_id: 91 }),
+        { headers: { "X-Workspace-Token": "new-token" } },
+      );
+      reconnect.emitData({ type: "draft_attached", lecture_id: 91 });
+      expect(useWorkspaceStore.getState().activeDraft).toBeNull();
+      reconnect.emitData({ type: "open_lecture", status: "draft", lecture_id: 92 });
+      expect(useWorkspaceStore.getState().activeDraft?.lectureId).toBe(92);
+      await vi.advanceTimersByTimeAsync(150);
+      expect(api.post).toHaveBeenLastCalledWith(
+        expect.stringContaining("/workspace/clients/"),
+        expect.objectContaining({ busy_reason: "mcp_draft", lecture_id: 92, release_draft: false }),
+        { headers: { "X-Workspace-Token": "new-token" } },
+      );
+    } finally {
+      stop();
+      vi.useRealTimers();
+    }
+  });
+
   it("同标签页 F5 刷新保留 sessionStorage clientId 并通过 draft_attached 恢复进度条", () => {
     sessionStorage.clear();
     const firstId = resolveTabClientId();
@@ -318,7 +383,7 @@ describe("MCP 工作区在线协同与深链路由", () => {
     stop();
   });
 
-  it("SSE 断线期间草稿定稿，重连先对账课程状态再上报空闲并解锁问答", async () => {
+  it.each(["对账前", "对账后"])("重连在%s收到令牌，草稿定稿后上报空闲并解锁问答", async (readyAt) => {
     let resolveDetail!: (value: Awaited<ReturnType<typeof fetchLectureDetail>>) => void;
     const pendingDetail = new Promise<Awaited<ReturnType<typeof fetchLectureDetail>>>((resolve) => {
       resolveDetail = resolve;
@@ -371,6 +436,7 @@ describe("MCP 工作区在线协同与深链路由", () => {
 
     act(() => {
       sse2.emitOpen();
+      if (readyAt === "对账前") sse2.ready("reconciled-token");
     });
 
     // While status reconciliation is in flight, client must NOT report stale mcp_draft busy state
@@ -398,6 +464,10 @@ describe("MCP 工作区在线协同与深链路由", () => {
       await pendingDetail;
     });
 
+    if (readyAt === "对账后") {
+      expect(api.post).not.toHaveBeenCalled();
+      sse2.ready("reconciled-token");
+    }
     await waitFor(() => {
       expect(useWorkspaceStore.getState().activeDraft).toBeNull();
       expect(useLectureStore.getState().status).toBe("completed");
@@ -410,6 +480,7 @@ describe("MCP 工作区在线协同与深链路由", () => {
           lecture_id: 77,
           release_draft: false,
         }),
+        { headers: { "X-Workspace-Token": "reconciled-token" } },
       );
     });
 
@@ -526,5 +597,225 @@ describe("MCP 工作区在线协同与深链路由", () => {
     expect(usePDFStore.getState().selectedSection).toBe("");
     expect(useChatStore.getState().pending).toBeNull();
     expect(useChatStore.getState().retry).toBeNull();
+  });
+
+  it("并发 refreshQuiet 乱序返回时丢弃旧草稿响应，不回退已定稿状态", async () => {
+    let resolveDraft!: (value: Awaited<ReturnType<typeof fetchLectureDetail>>) => void;
+    let resolveCompleted!: (value: Awaited<ReturnType<typeof fetchLectureDetail>>) => void;
+    const draftPromise = new Promise<Awaited<ReturnType<typeof fetchLectureDetail>>>((resolve) => {
+      resolveDraft = resolve;
+    });
+    const completedPromise = new Promise<Awaited<ReturnType<typeof fetchLectureDetail>>>((resolve) => {
+      resolveCompleted = resolve;
+    });
+
+    useHistoryStore.getState().selectLecture(66);
+    useLectureStore.getState().setLecture(66, "乱序测试课", "# 乱序测试课\n\n初始", [], "draft");
+
+    vi.mocked(fetchLectureDetail)
+      .mockReturnValueOnce(draftPromise)
+      .mockReturnValueOnce(completedPromise);
+
+    const req1 = LectureService.refreshQuiet(66);
+    const req2 = LectureService.refreshQuiet(66);
+
+    // Newer completed response resolves FIRST
+    resolveCompleted({
+      id: 66,
+      title: "乱序测试课",
+      markdown: "# 乱序测试课\n\n## 定稿正文",
+      pdf_path: null,
+      pdf_name: null,
+      created_at: "2026-12-06T06:00:00Z",
+      status: "completed",
+      error: null,
+      sections: [{ id: 2, title: "定稿正文", level: 2, order: 1 }],
+      visual_blocks: [],
+      chats: [],
+    });
+    await req2;
+    expect(useLectureStore.getState().status).toBe("completed");
+    expect(useLectureStore.getState().markdown).toContain("定稿正文");
+
+    // Older draft response resolves SECOND -> must be ignored!
+    resolveDraft({
+      id: 66,
+      title: "乱序测试课",
+      markdown: "# 乱序测试课\n\n## 旧草稿",
+      pdf_path: null,
+      pdf_name: null,
+      created_at: "2026-12-06T06:00:00Z",
+      status: "draft",
+      error: null,
+      sections: [{ id: 1, title: "旧草稿", level: 2, order: 1 }],
+      visual_blocks: [],
+      chats: [],
+    });
+    await req1;
+    expect(useLectureStore.getState().status).toBe("completed");
+    expect(useLectureStore.getState().markdown).toContain("定稿正文");
+  });
+
+  it("收到 session_ready 令牌后携带 X-Workspace-Token 上报状态，且断线重连自动对账练习状态", async () => {
+    useHistoryStore.getState().selectLecture(15);
+    useLectureStore.getState().setLecture(15, "概率论", "# 概率论", [], "completed");
+    usePracticeStore.setState({
+      sessions: {
+        15: {
+          practice: {
+            practice_id: 301,
+            questions: [
+              { id: 1001, difficulty: "easy", knowledge_point: "概率", question: "定义" },
+            ],
+          },
+          answers: { 1001: "我的答案" },
+          status: "pending_review",
+          loaded: true,
+          busy: null,
+          error: "",
+        },
+      },
+    });
+    vi.mocked(fetchLectureDetail).mockResolvedValue({
+      id: 15,
+      title: "概率论",
+      markdown: "# 概率论",
+      pdf_path: null,
+      pdf_name: null,
+      created_at: "2026-12-06T06:00:00Z",
+      status: "completed",
+      error: null,
+      sections: [],
+      visual_blocks: [],
+      chats: [],
+    });
+    vi.mocked(fetchLecturePractice).mockResolvedValueOnce({
+      lecture_id: 15,
+      history: [],
+      latest: {
+        practice_id: 301,
+        status: "submitted",
+        total_score: 95,
+        passed: true,
+        explanation: "断线期间已完成批改",
+        created_at: "2026-12-06T06:00:00Z",
+        questions: [
+          {
+            id: 1001,
+            difficulty: "easy",
+            knowledge_point: "概率",
+            question: "定义",
+            student_answer: "我的答案",
+            score: 95,
+            explanation: "优秀",
+            reference_answer: "参考",
+          },
+        ],
+      },
+    });
+
+    const stop = WorkspaceClient.start(() => {});
+    const sse1 = FakeEventSource.instances[0];
+    act(() => {
+      sse1.emitOpen();
+      sse1.emitData({
+        type: "session_ready",
+        client_id: useWorkspaceStore.getState().clientId,
+        session_token: "tok-live-123",
+      });
+    });
+
+    expect(api.post).toHaveBeenCalledWith(
+      expect.stringContaining("/workspace/clients/"),
+      expect.objectContaining({ busy: false, busy_reason: "none" }),
+      { headers: { "X-Workspace-Token": "tok-live-123" } },
+    );
+
+    vi.useFakeTimers();
+    try {
+      act(() => {
+        sse1.onerror?.();
+      });
+      act(() => {
+        vi.advanceTimersByTime(1100);
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+
+    const sse2 = FakeEventSource.instances[1];
+    act(() => {
+      sse2.emitOpen();
+      sse2.emitData({
+        type: "session_ready",
+        client_id: useWorkspaceStore.getState().clientId,
+        session_token: "tok-live-456",
+      });
+    });
+
+    await waitFor(() => {
+      expect(fetchLecturePractice).toHaveBeenCalledWith(15);
+      expect(usePracticeStore.getState().sessions[15]?.result?.score).toBe(95);
+    });
+    stop();
+  });
+
+  it("复制标签页共享 sessionStorage clientId 时通过 BroadcastChannel 自动轮换新 ID 并重连", async () => {
+    const channels: FakeBroadcastChannel[] = [];
+    class FakeBroadcastChannel {
+      name: string;
+      onmessage: ((event: MessageEvent) => void) | null = null;
+      closed = false;
+
+      constructor(name: string) {
+        this.name = name;
+        channels.push(this);
+      }
+
+      postMessage(data: unknown) {
+        for (const peer of channels) {
+          if (peer !== this && !peer.closed && peer.name === this.name) {
+            peer.onmessage?.({ data } as MessageEvent);
+          }
+        }
+      }
+
+      close() {
+        this.closed = true;
+      }
+    }
+
+    const originalBC = globalThis.BroadcastChannel;
+    vi.stubGlobal("BroadcastChannel", FakeBroadcastChannel);
+    try {
+      const duplicatedId = useWorkspaceStore.getState().clientId;
+      // Existing live tab already holds duplicatedId
+      const existingTab = new FakeBroadcastChannel(WORKSPACE_TAB_CHANNEL);
+      existingTab.onmessage = (event: MessageEvent) => {
+        const msg = event.data as { type?: string; clientId?: string; instanceId?: string };
+        if (msg.type === "tab_hello" && msg.clientId === duplicatedId && msg.instanceId) {
+          existingTab.postMessage({
+            type: "tab_conflict",
+            clientId: duplicatedId,
+            targetInstanceId: msg.instanceId,
+          });
+        }
+      };
+
+      const stop = WorkspaceClient.start(() => {});
+      const rotatedId = useWorkspaceStore.getState().clientId;
+      expect(rotatedId).not.toBe(duplicatedId);
+      expect(sessionStorage.getItem(WORKSPACE_TAB_ID_KEY)).toBe(rotatedId);
+      // Duplicate tab must have connected with the rotated unique clientId
+      const latestSse = FakeEventSource.instances[FakeEventSource.instances.length - 1];
+      expect(latestSse.url).toContain(`client_id=${encodeURIComponent(rotatedId)}`);
+
+      stop();
+      existingTab.close();
+    } finally {
+      if (originalBC) {
+        vi.stubGlobal("BroadcastChannel", originalBC);
+      }
+    }
   });
 });

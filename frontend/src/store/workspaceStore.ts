@@ -11,7 +11,7 @@ export interface ActiveDraft {
 
 export const WORKSPACE_TAB_ID_KEY = "professorai-workspace-tab-id";
 
-function createClientId(): string {
+export function createTabClientId(): string {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
     return crypto.randomUUID();
   }
@@ -27,14 +27,14 @@ export function resolveTabClientId(): string {
       if (existing && existing.trim()) {
         return existing;
       }
-      const fresh = createClientId();
+      const fresh = createTabClientId();
       sessionStorage.setItem(WORKSPACE_TAB_ID_KEY, fresh);
       return fresh;
     }
   } catch {
     // Fallback to in-memory UUID when sessionStorage is unavailable.
   }
-  return createClientId();
+  return createTabClientId();
 }
 
 const TAB_CLIENT_ID = resolveTabClientId();
@@ -51,6 +51,7 @@ interface WorkspaceStore {
   ) => void;
   clearActiveDraft: (lectureId?: number) => void;
   setDraftError: (message: string | null) => void;
+  rotateClientId: () => string;
   reset: () => void;
 }
 
@@ -81,6 +82,18 @@ export const useWorkspaceStore = create<WorkspaceStore>((set) => ({
       return { activeDraft: null };
     }),
   setDraftError: (draftError) => set({ draftError }),
+  rotateClientId: () => {
+    const fresh = createTabClientId();
+    try {
+      if (typeof sessionStorage !== "undefined") {
+        sessionStorage.setItem(WORKSPACE_TAB_ID_KEY, fresh);
+      }
+    } catch {
+      // Ignore storage errors and keep fresh ID in memory.
+    }
+    set({ clientId: fresh });
+    return fresh;
+  },
   reset: () =>
     set({
       connected: false,

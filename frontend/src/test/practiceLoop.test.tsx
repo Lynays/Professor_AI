@@ -188,4 +188,100 @@ describe("无 API Key 课后练习持久化与外部批改闭环", () => {
 
     expect(textarea.value).toBe("新版修改中的草稿");
   });
+
+  it("未配置网页模型时禁用生成练习按钮，配置后恢复可用", async () => {
+    vi.mocked(fetchLecturePractice).mockResolvedValueOnce({
+      lecture_id: 15,
+      history: [],
+      latest: null,
+    });
+
+    render(
+      <MemoryRouter>
+        <PracticePage />
+      </MemoryRouter>,
+    );
+
+    const generateBtn = (await screen.findByRole("button", { name: "生成练习" })) as HTMLButtonElement;
+    expect(generateBtn.disabled).toBe(true);
+
+    act(() => {
+      useSettingsStore.getState().update({
+        provider: "openrouter",
+        model: "google/gemini-2.5-pro",
+        hasApiKey: true,
+      });
+    });
+
+    await waitFor(() => {
+      expect(generateBtn.disabled).toBe(false);
+    });
+  });
+
+  it("保存答案进行中收到外部批改强制刷新时排队等待并在保存结束后自动拉取成绩单", async () => {
+    let resolveSave!: (value: { success: boolean; practice_id: number; status: string }) => void;
+    const pendingSave = new Promise<{ success: boolean; practice_id: number; status: string }>((resolve) => {
+      resolveSave = resolve;
+    });
+
+    usePracticeStore.setState({
+      sessions: {
+        15: {
+          practice: {
+            practice_id: 505,
+            questions: [
+              { id: 3001, difficulty: "easy", knowledge_point: "期望", question: "定义数学期望。" },
+            ],
+          },
+          answers: { 3001: "加权平均" },
+          status: "generated",
+          loaded: true,
+          busy: null,
+          error: "",
+        },
+      },
+    });
+    vi.mocked(savePracticeAnswers).mockReturnValueOnce(pendingSave);
+    vi.mocked(fetchLecturePractice).mockResolvedValueOnce({
+      lecture_id: 15,
+      history: [],
+      latest: {
+        practice_id: 505,
+        status: "submitted",
+        total_score: 88,
+        passed: true,
+        explanation: "批改已完成",
+        created_at: "2026-12-06T06:00:00Z",
+        questions: [
+          {
+            id: 3001,
+            difficulty: "easy",
+            knowledge_point: "期望",
+            question: "定义数学期望。",
+            student_answer: "加权平均",
+            score: 88,
+            explanation: "正确",
+            reference_answer: "E[X]=sum x P(X=x)",
+          },
+        ],
+      },
+    });
+
+    const savePromise = usePracticeStore.getState().saveForExternalReview(15);
+    expect(usePracticeStore.getState().sessions[15]?.busy).toBe("save");
+
+    // Forced reload arrives from SSE practice_graded while save is still busy
+    await usePracticeStore.getState().loadLatest(15, { silent: true, force: true });
+    expect(fetchLecturePractice).not.toHaveBeenCalled();
+
+    // Save settles -> queued forced reload drains automatically and loads graded result
+    resolveSave({ success: true, practice_id: 505, status: "pending_review" });
+    await savePromise;
+
+    await waitFor(() => {
+      expect(fetchLecturePractice).toHaveBeenCalledTimes(1);
+      expect(usePracticeStore.getState().sessions[15]?.status).toBe("submitted");
+      expect(usePracticeStore.getState().sessions[15]?.result?.score).toBe(88);
+    });
+  });
 });

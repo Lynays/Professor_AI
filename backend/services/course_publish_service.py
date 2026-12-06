@@ -985,6 +985,11 @@ class CoursePublishService:
             lecture = _get_accessible_or_raise(db, lecture_id)
             if lecture.status == "generating":
                 raise CoursePublishError("LECTURE_BUSY", f"课程 {lecture_id} 正在生成中，暂不可修订。")
+            if lecture.status == "draft":
+                raise CoursePublishError(
+                    "LECTURE_IS_DRAFT",
+                    f"课程 {lecture_id} 仍为草稿，请使用 upsert_lecture_unit 修改单元，定稿后再使用修订或回滚。",
+                )
             current_markdown = read_markdown(lecture) if lecture.markdown_path else ""
 
             if section_id is not None:
@@ -1040,6 +1045,11 @@ class CoursePublishService:
                 live = _get_accessible_or_raise(db, lecture_id)
                 if live.status == "generating":
                     raise CoursePublishError("LECTURE_BUSY", f"课程 {lecture_id} 正在生成中，暂不可修订。")
+                if live.status == "draft":
+                    raise CoursePublishError(
+                        "LECTURE_IS_DRAFT",
+                        f"课程 {lecture_id} 仍为草稿，请使用 upsert_lecture_unit 修改单元，定稿后再使用修订或回滚。",
+                    )
                 MarkdownService.save_markdown(md_path, new_markdown)
                 live.markdown_path = str(md_path)
                 MarkdownService.save_sections(db, lecture_id, new_markdown)
@@ -1074,6 +1084,11 @@ class CoursePublishService:
             lecture = _get_accessible_or_raise(db, lecture_id)
             if lecture.status == "generating":
                 raise CoursePublishError("LECTURE_BUSY", f"课程 {lecture_id} 正在生成中，暂不可回滚。")
+            if lecture.status == "draft":
+                raise CoursePublishError(
+                    "LECTURE_IS_DRAFT",
+                    f"课程 {lecture_id} 仍为草稿，请使用 upsert_lecture_unit 修改单元，定稿后再使用修订或回滚。",
+                )
             db.rollback()
 
             rev_dir = _revisions_dir()
@@ -1095,6 +1110,13 @@ class CoursePublishService:
 
             with lecture_write_transaction(db):
                 live = _get_accessible_or_raise(db, lecture_id)
+                if live.status == "generating":
+                    raise CoursePublishError("LECTURE_BUSY", f"课程 {lecture_id} 正在生成中，暂不可回滚。")
+                if live.status == "draft":
+                    raise CoursePublishError(
+                        "LECTURE_IS_DRAFT",
+                        f"课程 {lecture_id} 仍为草稿，请使用 upsert_lecture_unit 修改单元，定稿后再使用修订或回滚。",
+                    )
                 MarkdownService.save_markdown(md_path, restored_md)
                 live.markdown_path = str(md_path)
                 MarkdownService.save_sections(db, lecture_id, restored_md)

@@ -6,15 +6,29 @@ import logging
 import sys
 
 
+_LOOPBACK_BIND_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+
+
 def build_cli_server(args: argparse.Namespace):
     from backend.mcp.server import create_mcp_server
+
+    if args.transport == "streamable-http":
+        host = (args.host or "").strip().lower()
+        if host not in _LOOPBACK_BIND_HOSTS:
+            raise ValueError(
+                "独立 CLI --transport streamable-http 不包含鉴权，仅限绑定本机回环地址"
+                "（127.0.0.1 / localhost / ::1）；远程访问请通过 FastAPI 配置 "
+                "MCP_HTTP_ENABLED=true 与 MCP_HTTP_TOKEN 挂载 /mcp。"
+            )
+    else:
+        host = args.host
 
     # Match FastAPI attach_http_mcp security posture: disable arbitrary local file path reads
     # for all streamable-http servers (including localhost behind a reverse proxy).
     allow_local_file_paths = args.transport != "streamable-http"
     server = create_mcp_server(allow_local_file_paths=allow_local_file_paths)
     if args.transport == "streamable-http":
-        server.settings.host = args.host
+        server.settings.host = host
         server.settings.port = args.port
     return server
 
@@ -39,7 +53,10 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--port", type=int, default=8002, help="Port when using streamable-http")
     args = parser.parse_args(argv)
 
-    server = build_cli_server(args)
+    try:
+        server = build_cli_server(args)
+    except ValueError as exc:
+        parser.error(str(exc))
     if args.transport == "streamable-http":
         server.run(transport="streamable-http")
     else:

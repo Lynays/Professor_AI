@@ -346,6 +346,18 @@
           "type": "boolean",
           "title": "Release Draft",
           "default": false
+        },
+        "release_lecture_id": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "exclusiveMinimum": 0.0
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Release Lecture Id"
         }
       },
       "type": "object",

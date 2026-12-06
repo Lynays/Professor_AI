@@ -423,3 +423,41 @@ def test_concurrent_thread_upsert_and_finalize_leaves_consistent_state(publish_e
     assert "基础内容。" in final_md
     if upsert_outcome == "upserted":
         assert "UNIT_2_OK" in final_md
+
+
+def test_draft_lecture_rejects_revise_and_rollback(publish_env):
+    sessions, tmp_path = publish_env
+    md_dir = tmp_path / "markdown"
+
+    with sessions() as db:
+        created = CoursePublishService.create_draft(
+            db,
+            title="草稿禁止修订课",
+            topic_request="测试草稿保护",
+            mode="custom",
+            total_units=2,
+            source_agent="codex",
+        )
+        lecture_id = created["lecture_id"]
+        CoursePublishService.upsert_unit(
+            db,
+            lecture_id,
+            1,
+            markdown="# 草稿禁止修订课\n\n## 第一单元\n\n原始单元内容。",
+        )
+
+        with pytest.raises(CoursePublishError) as revise_exc:
+            CoursePublishService.revise_lecture(
+                db,
+                lecture_id=lecture_id,
+                markdown="# 草稿禁止修订课\n\n## 第一单元\n\n直接修订。",
+            )
+        assert revise_exc.value.code == "LECTURE_IS_DRAFT"
+
+        with pytest.raises(CoursePublishError) as rollback_exc:
+            CoursePublishService.rollback_lecture_revision(db, lecture_id=lecture_id)
+        assert rollback_exc.value.code == "LECTURE_IS_DRAFT"
+
+    # Draft sidecar and markdown remain intact for subsequent upsert_unit
+    meta = json.loads((md_dir / f"{lecture_id}.draft.json").read_text(encoding="utf-8"))
+    assert "原始单元内容" in meta["units"]["1"]

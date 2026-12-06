@@ -550,7 +550,7 @@ def create_mcp_server(
 
 1. 先调用 `get_student_context` 和 `get_teaching_specs`，获取学生学习偏好、证据画像、MIT 课堂式教学规范与双轨互动块（`interactive-block` / `interactive-visual`）协议。
 {pdf_step}
-3. 若为 `adaptive` 模式，设计符合 6 单元结构、覆盖全部目标且术语唯一引入的 `course_plan`，调用 `create_lecture_draft(...)` 建立草稿并自动调度/拉起网页课堂窗口。
+3. 调用 `create_lecture_draft(...)` 建立草稿并自动调度/拉起网页课堂窗口：若为 `adaptive` 模式，需先设计符合 6 单元结构、覆盖全部目标且术语唯一引入的 `course_plan` 并传入；若为 `custom` 模式，传 `mode="custom"`（可按需指定 `total_units`）。
 4. 逐单元撰写 Markdown 讲义，每单元嵌入 1～3 个高价值 `interactive-block` 或完全自包含的 `interactive-visual`（带交互控件时务必调用 `window.ProfessorViz.reportState(...)`）。若讲义包含大量 KaTeX 公式或 `<script>`，可先写入临时 `.md` 文件再通过 `markdown_file_path` 调用 `upsert_lecture_unit`。若返回互动块 `error` 或模板分 `< 88%`，按报错行号原地重调同一 `unit_index` 修正（每单元最多修复 1 次）。
 5. 全部单元完成后调用 `finalize_lecture(lecture_id=...)` 完成终检、定稿并解锁网页问答与练习；如适用，可顺手调用 `save_practice_set` 预生成 7 道课后练习（3 easy / 2 medium / 2 hard）。
 6. 向用户输出课程摘要、核心交互实验亮点与网页直达链接。"""

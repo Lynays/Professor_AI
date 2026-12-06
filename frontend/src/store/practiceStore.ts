@@ -34,6 +34,18 @@ interface PracticeStore {
 }
 export const usePracticeStore = create<PracticeStore>((set, get) => {
   const versions = new Map<number, number>();
+  const loadSeq = new Map<number, number>();
+  const pendingForceReload = new Set<number>();
+  const bumpLoadSeq = (id: number) => {
+    const next = (loadSeq.get(id) || 0) + 1;
+    loadSeq.set(id, next);
+    return next;
+  };
+  const drainPendingForceReload = (id: number, version: number) => {
+    if ((versions.get(id) || 0) === version && pendingForceReload.delete(id)) {
+      void get().loadLatest(id, { silent: true, force: true });
+    }
+  };
   const patch = (id: number, values: Partial<PracticeSession>) =>
     set((state) => ({
       sessions: {
@@ -45,6 +57,8 @@ export const usePracticeStore = create<PracticeStore>((set, get) => {
     sessions: {},
     clearLecture: (id) => {
       versions.set(id, (versions.get(id) || 0) + 1);
+      loadSeq.delete(id);
+      pendingForceReload.delete(id);
       set(state => { const sessions = { ...state.sessions }; delete sessions[id]; return { sessions }; });
     },
     answer: (id, questionId, value) => {
@@ -55,15 +69,22 @@ export const usePracticeStore = create<PracticeStore>((set, get) => {
     loadLatest: async (id, options = {}) => {
       if (!id || typeof fetchLecturePractice !== "function") return;
       const existing = get().sessions[id];
-      if (existing?.busy) return;
+      if (existing?.busy) {
+        if (options.force) pendingForceReload.add(id);
+        return;
+      }
       if (!options.force && (existing?.loaded || existing?.practice)) return;
+      if (options.force) {
+        pendingForceReload.delete(id);
+      }
       const version = versions.get(id) || 0;
+      const seq = bumpLoadSeq(id);
       if (!options.silent) {
         patch(id, { busy: "load", error: "" });
       }
       try {
         const state = await fetchLecturePractice(id);
-        if ((versions.get(id) || 0) !== version) return;
+        if ((versions.get(id) || 0) !== version || (loadSeq.get(id) || 0) !== seq) return;
         const latest = state.latest;
         if (!latest) {
           patch(id, { loaded: true });
@@ -125,16 +146,19 @@ export const usePracticeStore = create<PracticeStore>((set, get) => {
       } finally {
         if (!options.silent && (versions.get(id) || 0) === version) {
           patch(id, { busy: null });
+          drainPendingForceReload(id, version);
         }
       }
     },
     generate: async (id) => {
       if (!id || get().sessions[id]?.busy) return;
       const version = versions.get(id) || 0;
+      bumpLoadSeq(id);
       patch(id, { busy: "generate", error: "", notice: "" });
       try {
         const practice = await generatePractice(id);
         if ((versions.get(id) || 0) !== version) return;
+        bumpLoadSeq(id);
         patch(id, {
           practice,
           answers: {},
@@ -150,13 +174,17 @@ export const usePracticeStore = create<PracticeStore>((set, get) => {
         }
         if ((versions.get(id) || 0) === version) patch(id, { error: errorMessage(error) });
       } finally {
-        if ((versions.get(id) || 0) === version) patch(id, { busy: null });
+        if ((versions.get(id) || 0) === version) {
+          patch(id, { busy: null });
+          drainPendingForceReload(id, version);
+        }
       }
     },
     saveForExternalReview: async (id) => {
       const session = get().sessions[id];
       if (!session?.practice || session.busy || session.result) return;
       const version = versions.get(id) || 0;
+      bumpLoadSeq(id);
       patch(id, { busy: "save", error: "", notice: "" });
       try {
         await savePracticeAnswers({
@@ -167,6 +195,7 @@ export const usePracticeStore = create<PracticeStore>((set, get) => {
           })),
         });
         if ((versions.get(id) || 0) === version) {
+          bumpLoadSeq(id);
           patch(id, {
             status: "pending_review",
             notice: "答案已保存，可在 Codex / AGY 中让助教批改；批改完成后本页会自动刷新成绩单。",
@@ -179,13 +208,17 @@ export const usePracticeStore = create<PracticeStore>((set, get) => {
         }
         if ((versions.get(id) || 0) === version) patch(id, { error: errorMessage(error) });
       } finally {
-        if ((versions.get(id) || 0) === version) patch(id, { busy: null });
+        if ((versions.get(id) || 0) === version) {
+          patch(id, { busy: null });
+          drainPendingForceReload(id, version);
+        }
       }
     },
     submit: async (id) => {
       const session = get().sessions[id];
       if (!session?.practice || session.busy || session.result) return;
       const version = versions.get(id) || 0;
+      bumpLoadSeq(id);
       patch(id, { busy: "submit", error: "", notice: "" });
       try {
         const result = await submitPractice({
@@ -196,6 +229,7 @@ export const usePracticeStore = create<PracticeStore>((set, get) => {
           })),
         });
         if ((versions.get(id) || 0) === version) {
+          bumpLoadSeq(id);
           patch(id, { result, status: "submitted", notice: "" });
         }
       } catch (error) {
@@ -205,7 +239,10 @@ export const usePracticeStore = create<PracticeStore>((set, get) => {
         }
         if ((versions.get(id) || 0) === version) patch(id, { error: errorMessage(error) });
       } finally {
-        if ((versions.get(id) || 0) === version) patch(id, { busy: null });
+        if ((versions.get(id) || 0) === version) {
+          patch(id, { busy: null });
+          drainPendingForceReload(id, version);
+        }
       }
     },
   };
