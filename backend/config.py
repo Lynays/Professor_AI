@@ -39,12 +39,26 @@ class Settings(BaseSettings):
 
     PROFILE_DIR: Path = STORAGE_DIR / "profile"
 
+    LOG_DIR: Path = STORAGE_DIR / "logs"
+
     MODEL_REQUEST_TIMEOUT_SECONDS: int = 360
 
     MAX_GENERATION_CONCURRENCY: int = 2
     TASK_TTL_SECONDS: int = 3600
     TASK_CLEANUP_INTERVAL_SECONDS: int = 300
     TASK_CLEANUP_BATCH_SIZE: int = 100
+
+    BACKEND_BASE_URL: str = "http://127.0.0.1:8001"
+    FRONTEND_BASE_URL: str = "http://127.0.0.1:5173"
+    MCP_AUTO_LAUNCH: bool = True
+    MCP_AUTO_OPEN_BROWSER: bool = True
+    MCP_BACKEND_START_TIMEOUT_SECONDS: int = 15
+    MCP_FRONTEND_START_TIMEOUT_SECONDS: int = 20
+    MCP_DRAFT_LEASE_SECONDS: int = 900
+    MCP_MAX_MARKDOWN_BYTES: int = 2 * 1024 * 1024
+    MCP_HTTP_ENABLED: bool = False
+    MCP_HTTP_TOKEN: str = ""
+    MCP_ALLOWED_IMPORT_DIRS: str = ""
 
     @field_validator("MODEL_PROVIDER", mode="before")
     @classmethod
@@ -62,5 +76,6 @@ for path in [
     settings.MARKDOWN_DIR,
     settings.VECTOR_DIR,
     settings.PROFILE_DIR,
+    settings.LOG_DIR,
 ]:
     path.mkdir(parents=True, exist_ok=True)

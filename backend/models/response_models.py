@@ -16,6 +16,8 @@ class LectureLibraryItem(BaseModel):
     lifecycle_revision: int
     allowed_actions: list[Literal['archive', 'unarchive', 'trash', 'restore']]
     blocked_reason: str | None
+    source_type: str = 'web'
+    source_agent: str | None = None
 
 
 class LectureLibraryCounts(BaseModel):
@@ -86,6 +88,8 @@ class LectureDetailResponse(BaseModel):
     status: str
     error: str | None
     review_warning: str | None = None
+    source_type: str = "web"
+    source_agent: str | None = None
     pdf_path: str | None
     pdf_name: str | None
     created_at: str
@@ -127,6 +131,46 @@ class PracticeSubmitResponse(ApiResponse):
     passed: bool
     explanation: str
     questions: list[QuestionGradeResponse]
+
+
+class PracticeHistorySummary(BaseModel):
+    practice_id: int
+    status: str
+    total_score: float
+    passed: bool
+    created_at: str
+
+
+class PracticeLatestQuestion(BaseModel):
+    id: int
+    difficulty: str
+    knowledge_point: str
+    question: str
+    student_answer: str | None = None
+    score: float | None = None
+    explanation: str | None = None
+    reference_answer: str | None = None
+
+
+class PracticeLatestDetail(BaseModel):
+    practice_id: int
+    status: str
+    total_score: float = 0
+    passed: bool = False
+    explanation: str = ""
+    created_at: str = ""
+    questions: list[PracticeLatestQuestion]
+
+
+class LecturePracticeStateResponse(BaseModel):
+    lecture_id: int
+    latest: PracticeLatestDetail | None = None
+    history: list[PracticeHistorySummary] = Field(default_factory=list)
+
+
+class PracticeSaveAnswersResponse(ApiResponse):
+    practice_id: int
+    status: str
 
 
 class StudentProfileResponse(BaseModel):

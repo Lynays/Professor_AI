@@ -47,6 +47,8 @@ class Lecture(Base):
     archived_at = Column(DateTime, nullable=True)
     deleted_at = Column(DateTime, nullable=True)
     lifecycle_revision = Column(Integer, nullable=False, default=0, server_default=text("0"))
+    source_type = Column(String(20), nullable=False, default="web", server_default=text("'web'"))
+    source_agent = Column(String(64), nullable=True)
 
 
 class ChatHistory(Base):

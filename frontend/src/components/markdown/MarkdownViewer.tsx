@@ -69,14 +69,22 @@ export default function MarkdownViewer() {
               <h2>
                 {status === "failed"
                   ? "这节课程生成失败"
-                  : status === "generating"
-                    ? "这节课程还在生成"
-                    : "探索，理解，掌握"}
+                  : status === "draft"
+                    ? "外部大脑正在编写课程"
+                    : status === "generating"
+                      ? "这节课程还在生成"
+                      : "探索，理解，掌握"}
               </h2>
               <p>
-                在下方输入想学习的主题，
-                <br />
-                也可以添加 PDF 教材，让讲解更贴近你的课程。
+                {status === "draft" ? (
+                  "外部大脑正在编写课程，首个单元完成后将自动显示"
+                ) : (
+                  <>
+                    在下方输入想学习的主题，
+                    <br />
+                    也可以添加 PDF 教材，让讲解更贴近你的课程。
+                  </>
+                )}
               </p>
               <div className="emptySteps">
                 <span>01 提出学习主题</span>

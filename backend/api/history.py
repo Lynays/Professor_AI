@@ -4,7 +4,7 @@ from sqlalchemy.orm import Session
 
 from backend.database.db import get_db
 from backend.database.models import Lecture
-from backend.services.content_service import pdf_url
+from backend.services.content_service import pdf_name, pdf_url
 from backend.services.lecture_access import active_lectures
 
 router = APIRouter(tags=["History"])
@@ -46,10 +46,8 @@ def get_pdf_history(db: Session = Depends(get_db)):
 
     for lecture in lectures:
 
-        # pdf_path 存的格式是 "uploads/{uuid}_{原始文件名}"
-        # 这里把 uuid 前缀去掉，还原成用户友好的文件名用于展示
-        base = lecture.pdf_path.split("/")[-1]
-        filename = base.split("_", 1)[1] if "_" in base else base
+        # pdf_path 可能为跨平台路径，统一复用 pdf_name 还原用户友好的文件名
+        filename = pdf_name(lecture) or ""
 
         result.append({
             "id": lecture.id,

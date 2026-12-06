@@ -31,6 +31,10 @@
 .lectureDialogActions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 22px; }
 .lectureDangerButton { padding: 10px 15px; border: 1px solid #96434f; border-radius: 9px; color: #96434f; background: transparent; }
 .lectureArchivedBadge { display: inline-block; margin-left: 7px; padding: 3px 7px; font-size: 10px; color: var(--accent); border: 1px solid var(--line); border-radius: 6px; white-space: nowrap; }
+.lectureSourceBadge { display: inline-block; margin-left: 6px; padding: 1px 6px; font-size: 10px; font-weight: 500; color: var(--accent); border: 1px solid var(--line); border-radius: 999px; vertical-align: middle; white-space: nowrap; }
+.lectureSourceBadge.isDraft { color: #9a6700; border-color: rgba(154, 103, 0, 0.35); background: rgba(245, 198, 70, 0.14); }
+.draftDetachButton { margin-left: auto; font-size: 12px; }
+.submitActions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
 .leftSidebar.collapsed .libraryViews { flex-direction: column; }
 .leftSidebar.collapsed .lectureLibraryRow { justify-content: center; }
 .leftSidebar.collapsed .lectureSelect, .leftSidebar.collapsed .lectureTrashItem { flex: 0 0 100%; align-items: center; display: flex; justify-content: center; padding: 7px 0; }

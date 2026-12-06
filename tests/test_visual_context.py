@@ -147,7 +147,7 @@ def test_request_migration_from_version_four(tmp_path):
     init_database(engine)
     with engine.begin() as db:
         db.exec_driver_sql("DROP TABLE chat_requests")
-        db.exec_driver_sql("DELETE FROM schema_migrations WHERE version = 5")
+        db.exec_driver_sql("DELETE FROM schema_migrations WHERE version >= 5")
         db.exec_driver_sql("INSERT INTO lectures(id) VALUES (1), (2)")
         db.exec_driver_sql("INSERT INTO chat_history(lecture_id, answer) VALUES (1, '旧回答')")
     init_database(engine)
@@ -155,7 +155,7 @@ def test_request_migration_from_version_four(tmp_path):
     insert = "INSERT INTO chat_requests(lecture_id,request_id,digest) VALUES (?, 'repeat', 'digest')"
     with engine.begin() as db:
         assert db.exec_driver_sql("SELECT answer FROM chat_history").scalar_one() == "旧回答"
-        assert db.exec_driver_sql("SELECT MAX(version) FROM schema_migrations").scalar_one() == 5
+        assert db.exec_driver_sql("SELECT MAX(version) FROM schema_migrations").scalar_one() >= 5
         db.exec_driver_sql(insert, (1,))
         db.exec_driver_sql(insert, (2,))
         with pytest.raises(IntegrityError):

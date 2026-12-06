@@ -14,6 +14,8 @@ export interface LectureDetail {
     status: string;
     error: string | null;
     review_warning?: string | null;
+    source_type?: string;
+    source_agent?: string | null;
     sections: Section[];
     visual_blocks?: VisualBlock[];
     chats: (ChatResult & { question: string })[];

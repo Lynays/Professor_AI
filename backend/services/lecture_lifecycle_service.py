@@ -37,6 +37,8 @@ def _busy_ids(db, ids):
 
 def _item(lecture, generating, grading):
     state = _state(lecture)
+    # Note: MCP draft courses (status == "draft") intentionally remain trashable/archivable so users
+    # can clean up abandoned drafts; MCP write paths guard against deleted_at inside transactions.
     reason = ('课程正在生成，完成后再操作' if lecture.status == 'generating' or lecture.id in generating
               else '练习正在批改，完成后再操作' if lecture.id in grading else None)
     actions = {'active':['archive','trash'], 'archived':['unarchive','trash'], 'trashed':['restore']}[state]
@@ -44,7 +46,8 @@ def _item(lecture, generating, grading):
             'lifecycle':state, 'created_at':_time(lecture.created_at or _EPOCH),
             'archived_at':_time(lecture.archived_at), 'deleted_at':_time(lecture.deleted_at),
             'lifecycle_revision':lecture.lifecycle_revision, 'allowed_actions':[] if reason else actions,
-            'blocked_reason':reason}
+            'blocked_reason':reason, 'source_type': getattr(lecture, 'source_type', None) or 'web',
+            'source_agent': getattr(lecture, 'source_agent', None)}
 
 
 def _cursor(view, timestamp, lecture_id):

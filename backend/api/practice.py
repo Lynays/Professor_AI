@@ -1,5 +1,10 @@
-from backend.models.response_models import PracticeGenerateResponse, PracticeSubmitResponse
-from fastapi import APIRouter, Depends, BackgroundTasks
+from backend.models.response_models import (
+    LecturePracticeStateResponse,
+    PracticeGenerateResponse,
+    PracticeSaveAnswersResponse,
+    PracticeSubmitResponse,
+)
+from fastapi import APIRouter, Depends, BackgroundTasks, Path
 from sqlalchemy.orm import Session
 from backend.database.db import get_db
 from backend.database.models import Practice
@@ -10,9 +15,19 @@ from backend.services.profile_service import ProfileService
 router = APIRouter(tags=["Practice"])
 
 
+@router.get("/practice/lecture/{lecture_id}", response_model=LecturePracticeStateResponse)
+def get_lecture_practice(lecture_id: int = Path(gt=0), db: Session = Depends(get_db)):
+    return PracticeService.get_lecture_practices(db, lecture_id)
+
+
 @router.post("/practice/generate", response_model=PracticeGenerateResponse)
 def generate(req: PracticeGenerateRequest, db: Session = Depends(get_db)):
     return PracticeService.generate(db, req.lecture_id)
+
+
+@router.post("/practice/save-answers", response_model=PracticeSaveAnswersResponse)
+def save_answers(req: PracticeSubmitRequest, db: Session = Depends(get_db)):
+    return PracticeService.save_answers(db, req)
 
 
 @router.post("/practice/submit", response_model=PracticeSubmitResponse)

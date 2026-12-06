@@ -384,6 +384,16 @@ def test_openapi_and_frontend_api_sources_match_frozen_baseline():
     schemas["LectureDetailResponse"]["properties"]["review_warning"] = {
         "anyOf": [{"type": "string"}, {"type": "null"}], "title": "Review Warning",
     }
+    mcp_evidence = root / "docs/evidence/mcp"
+    mcp_openapi = json.loads((mcp_evidence / "openapi-extension.json").read_text(encoding="utf-8"))
+    assert not set(mcp_openapi["paths"]) & set(expected_openapi["paths"])
+    assert not set(mcp_openapi["schemas"]) & set(schemas)
+    expected_openapi["paths"].update(mcp_openapi["paths"])
+    schemas.update(mcp_openapi["schemas"])
+    for name, delta in mcp_openapi["extensions"].items():
+        assert not schemas[name]["properties"].keys() & delta["properties"].keys()
+        schemas[name]["properties"].update(delta["properties"])
+        schemas[name]["required"].extend(delta["required"])
     assert app.openapi() == expected_openapi
     baseline = json.loads((root / "docs/evidence/refactor/frontend-baseline.json").read_text())
     # UI changes are now explicitly authorized; protect the API contracts instead.
@@ -391,14 +401,20 @@ def test_openapi_and_frontend_api_sources_match_frozen_baseline():
     api_extension = json.loads((root / "docs/evidence/lecture-lifecycle-2026-10-11/frontend-api-extension.json").read_text())
     assert set(api_extension) == {'frontend/src/api/lectureLibrary.ts'}
     expected.update(api_extension)
-    actual = {str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest()
+    actual = {p.relative_to(root).as_posix(): hashlib.sha256(p.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
               for p in sorted((root / "frontend/src/api").rglob("*")) if p.is_file()}
     expected.update(json.loads((evidence / "frontend-api-extension.json").read_text()))
+    mcp_api_ext = json.loads((mcp_evidence / "frontend-api-extension.json").read_text(encoding="utf-8"))
+    assert set(mcp_api_ext) == {
+        "frontend/src/api/lecture.ts",
+        "frontend/src/api/lectureLibrary.ts",
+        "frontend/src/api/practice.ts",
+    }
+    expected.update(mcp_api_ext)
     lecture_api = "frontend/src/api/lecture.ts"
-    lecture_source = (root / lecture_api).read_bytes()
+    lecture_source = (root / lecture_api).read_bytes().replace(b"\r\n", b"\n")
     review_warning = b"    review_warning?: string | null;\n"
     assert lecture_source.count(review_warning) == 2
-    actual[lecture_api] = hashlib.sha256(lecture_source.replace(review_warning, b"")).hexdigest()
     del expected["frontend/src/api/settings.ts"], actual["frontend/src/api/settings.ts"]
     assert actual == expected
 

@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useParams } from "react-router-dom";
 import { Settings, Target, UserRound, FileText } from "lucide-react";
 import Sidebar from "../components/sidebar/Sidebar";
 import LectureInput from "../components/lecture/lectureInput";
@@ -20,6 +20,11 @@ import { CiteVisual, type Reference } from "../components/interactive/visualCont
 import { useChatStore } from "../store/chatStore";
 
 export default function LecturePage() {
+  const { lectureId: lectureIdParam } = useParams<{ lectureId?: string }>();
+  const routeLectureId =
+    lectureIdParam && /^\d+$/.test(lectureIdParam) && Number(lectureIdParam) > 0
+      ? Number(lectureIdParam)
+      : undefined;
   const sessionRevision = useComposerStore((state) => state.sessionRevision);
   const showPDF = usePDFStore((state) => state.showPDF);
   const pdf = usePDFStore((state) => state.currentPDF);
@@ -45,6 +50,11 @@ export default function LecturePage() {
     }).catch(() => {});
     return () => { active = false; };
   }, []);
+  useEffect(() => {
+    if (routeLectureId && useHistoryStore.getState().currentLectureId !== routeLectureId) {
+      useHistoryStore.getState().selectLecture(routeLectureId);
+    }
+  }, [routeLectureId]);
   useEffect(() => {
     if (currentLectureId && useLectureStore.getState().id !== currentLectureId)
       void LectureService.load(currentLectureId);
