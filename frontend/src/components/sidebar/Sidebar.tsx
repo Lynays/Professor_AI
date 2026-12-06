@@ -15,8 +15,11 @@ import { useLectureLibraryStore } from "../../store/lectureLibraryStore";
 import LibraryService from "../../services/lectureLibraryService";
 import type { LibraryView } from "../../api/lectureLibrary";
 import LectureService from "../../services/lectureService";
+import WorkspaceClient from "../../services/workspaceClient";
 import { useComposerStore } from "../../store/composerStore";
+import { useOptionalNavigate } from "../../utils/safeNavigate";
 export default function Sidebar() {
+  const navigate = useOptionalNavigate();
   const [collapsed, setCollapsed] = useState(false);
   const view = useLectureLibraryStore(state => state.view);
   const page = useLectureLibraryStore(state => state.pages[state.view]);
@@ -68,9 +71,11 @@ export default function Sidebar() {
         aria-label="新建会话"
         title="新建会话"
         onClick={() => {
+          WorkspaceClient.detachDraft();
           LectureService.newSession();
           useComposerStore.getState().resetForNewSession();
           useLectureLibraryStore.getState().setView("active");
+          navigate("/lecture");
           requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>(".lecturePrompt")?.focus());
         }}
       >

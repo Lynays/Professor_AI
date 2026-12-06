@@ -10,7 +10,9 @@ import {
 import { useLectureStore } from "../store/lectureStore";
 import { useHistoryStore } from "../store/historyStore";
 import { usePracticeStore, emptyPractice } from "../store/practiceStore";
+import { defaultSettings, useSettingsStore } from "../store/settingsStore";
 import LectureService from "../services/lectureService";
+import SettingsService from "../services/settingsService";
 import PageHeader from "../components/ui/PageHeader";
 import RichText from "../components/ui/RichText";
 const difficulties: Record<string, string> = {
@@ -25,10 +27,26 @@ export default function PracticePage() {
   const loading = useLectureStore((state) => state.detailLoading);
   const loadError = useLectureStore((state) => state.detailError);
   const selectedId = useHistoryStore((state) => state.currentLectureId);
+  const settings = useSettingsStore((state) => state.settings);
   const session = usePracticeStore(
     (state) => state.sessions[lectureId] || emptyPractice,
   );
-  const { practice, answers, result, busy, error } = session;
+  const { practice, answers, result, busy, error, notice, status: practiceStatus, loaded } = session;
+  const canGradeInWeb =
+    settings.provider === "ollama"
+      ? Boolean(settings.model.trim())
+      : Boolean(settings.hasApiKey && settings.model.trim());
+  useEffect(() => {
+    let active = true;
+    SettingsService.load()
+      .then((loadedSettings) => {
+        if (active) useSettingsStore.getState().update(loadedSettings ?? defaultSettings);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
   useEffect(() => {
     if (selectedId && useLectureStore.getState().id !== selectedId)
       void LectureService.load(selectedId);
@@ -37,6 +55,11 @@ export default function PracticePage() {
   const answered =
     practice?.questions.filter((q) => answers[q.id]?.trim()).length || 0;
   const ready = Boolean(lectureId && status === "completed" && !loading);
+  useEffect(() => {
+    if (ready && lectureId && !loaded && !practice && !busy) {
+      void usePracticeStore.getState().loadLatest(lectureId);
+    }
+  }, [ready, lectureId, loaded, practice, busy]);
   return (
     <main className="formPage">
       <PageHeader
@@ -78,8 +101,10 @@ export default function PracticePage() {
             <h2>{practice ? "你的练习" : "准备好检验理解了吗？"}</h2>
             <p className="muted">
               {practice
-                ? `已作答 ${answered} / ${practice.questions.length} 题 · 当前浏览期间切换页面会保留答案`
-                : "7 道题，覆盖基础、进阶与挑战。"}
+                ? `已作答 ${answered} / ${practice.questions.length} 题 · 题目与已保存答案会自动保留`
+                : canGradeInWeb
+                  ? "7 道题，覆盖基础、进阶与挑战。"
+                  : "可在 Codex / AGY 中直接为本课生成 7 道练习题，或先在首页配置网页模型。"}
             </p>
           </div>
           <button
@@ -103,6 +128,11 @@ export default function PracticePage() {
       {error && (
         <p className="notice error" role="alert">
           {error}
+        </p>
+      )}
+      {!result && (notice || practiceStatus === "pending_review") && (
+        <p className="notice" role="status">
+          {notice || "答案已保存，可在 Codex / AGY 中让助教批改；批改完成后本页会自动刷新成绩单。"}
         </p>
       )}
       {result && (
@@ -166,20 +196,54 @@ export default function PracticePage() {
         })}
       {ready && practice && !result && (
         <div className="submitBar">
-          <p className="muted">空答案计 0 分；提交后本轮答案将锁定。</p>
-          <button
-            className="primaryButton"
-            disabled={Boolean(busy)}
-            onClick={() => void usePracticeStore.getState().submit(lectureId)}
-          >
-            {busy === "submit" && <LoaderCircle className="spin" size={17} />}
-            {busy === "submit" ? "正在批改…" : "提交全部答案"}
-          </button>
+          <p className="muted">
+            {canGradeInWeb
+              ? "空答案计 0 分；提交后本轮答案将锁定。"
+              : "当前网页未配置模型密钥，保存答案后可在 Codex / AGY 中让助教批改并回写成绩单。"}
+          </p>
+          <div className="submitActions">
+            {canGradeInWeb ? (
+              <>
+                <button
+                  type="button"
+                  className="secondaryButton"
+                  disabled={Boolean(busy)}
+                  onClick={() => void usePracticeStore.getState().saveForExternalReview(lectureId)}
+                >
+                  {busy === "save" && <LoaderCircle className="spin" size={17} />}
+                  {busy === "save" ? "正在保存…" : "交由外部大脑批改"}
+                </button>
+                <button
+                  type="button"
+                  className="primaryButton"
+                  disabled={Boolean(busy)}
+                  onClick={() => void usePracticeStore.getState().submit(lectureId)}
+                >
+                  {busy === "submit" && <LoaderCircle className="spin" size={17} />}
+                  {busy === "submit" ? "正在批改…" : "提交全部答案"}
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                className="primaryButton"
+                disabled={Boolean(busy)}
+                onClick={() => void usePracticeStore.getState().saveForExternalReview(lectureId)}
+              >
+                {busy === "save" && <LoaderCircle className="spin" size={17} />}
+                {busy === "save"
+                  ? "正在保存…"
+                  : practiceStatus === "pending_review"
+                    ? "更新已保存答案"
+                    : "保存答案（交由外部大脑批改）"}
+              </button>
+            )}
+          </div>
         </div>
       )}
       {practice && (
         <p className="fieldHint">
-          练习与答案保存在当前浏览会话中；刷新页面后需重新生成练习。
+          练习题目、已保存答案与批改成绩均已保存在本地数据库中，刷新页面不会丢失。
         </p>
       )}
     </main>

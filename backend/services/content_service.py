@@ -26,5 +26,5 @@ def pdf_url(lecture):
 def pdf_name(lecture):
     if not lecture.pdf_path:
         return None
-    name = Path(lecture.pdf_path).name
+    name = Path(str(lecture.pdf_path).replace("\\", "/")).name
     return name.split("_", 1)[1] if "_" in name else name

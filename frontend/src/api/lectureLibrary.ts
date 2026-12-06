@@ -12,6 +12,8 @@ export interface LectureLibraryItem {
   lifecycle_revision: number;
   allowed_actions: LifecycleAction[];
   blocked_reason: string | null;
+  source_type?: string;
+  source_agent?: string | null;
 }
 export interface LectureLibraryResponse {
   items: LectureLibraryItem[];

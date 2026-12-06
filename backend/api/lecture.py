@@ -103,6 +103,8 @@ def get_lecture_detail(lecture_id: int, db: Session = Depends(get_db)):
             "markdown": markdown, "visual_blocks": document.manifest(lecture_id, section_ids=section_ids),
             "status": lecture.status, "error": lecture.error,
             "review_warning": lecture.review_warning,
+            "source_type": getattr(lecture, "source_type", None) or "web",
+            "source_agent": getattr(lecture, "source_agent", None),
             "pdf_path": pdf_url(lecture), "pdf_name": pdf_name(lecture), "created_at": str(lecture.created_at),
             "sections": [{"id": s.id, "title": s.title, "level": s.level, "order": s.order, "start_line": start_lines.get(s.id)} for s in sections],
             "chats": [chat_detail(c) for c in chats]}

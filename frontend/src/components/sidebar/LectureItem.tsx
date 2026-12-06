@@ -7,14 +7,28 @@ import { useLectureLibraryStore } from "../../store/lectureLibraryStore";
 import type { LectureLibraryItem, LifecycleAction } from "../../api/lectureLibrary";
 import LectureService from "../../services/lectureService";
 import LibraryService from "../../services/lectureLibraryService";
+import WorkspaceClient from "../../services/workspaceClient";
+import { useWorkspaceStore } from "../../store/workspaceStore";
+import { useOptionalNavigate } from "../../utils/safeNavigate";
 import DeleteLectureDialog from "../lecture/DeleteLectureDialog";
 function formatDate(value: string) {
   const date = new Date(value);
   return Number.isNaN(date.valueOf()) ? value : date.toLocaleString("zh-CN", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
 }
+function sourceBadgeLabel(lecture: LectureLibraryItem): string | null {
+  if (lecture.status === "draft") return "草稿";
+  if (lecture.source_type !== "mcp") return null;
+  const agent = (lecture.source_agent || "").trim();
+  const lower = agent.toLowerCase();
+  if (lower.includes("codex")) return "Codex";
+  if (lower.includes("agy") || lower.includes("antigravity")) return "AGY";
+  return agent ? agent.slice(0, 12) : "MCP";
+}
 const labels: Record<LifecycleAction, string> = { archive: "归档", unarchive: "取消归档", trash: "删除", restore: "恢复" };
 export default function LectureItem({ lecture, collapsed }: { lecture: LectureLibraryItem; collapsed: boolean }) {
+  const navigate = useOptionalNavigate();
   const selected = useHistoryStore(state => state.currentLectureId);
+  const badge = sourceBadgeLabel(lecture);
   const pending = useLectureLibraryStore(state => state.pending[lecture.id]);
   const error = useLectureLibraryStore(state => state.errors[lecture.id]);
   const [menu, setMenu] = useState<{ top: number; left: number } | null>(null);
@@ -46,15 +60,20 @@ export default function LectureItem({ lecture, collapsed }: { lecture: LectureLi
     else void LibraryService.mutate(useLectureLibraryStore.getState().entities[lecture.id] || lecture, action);
   }
   function select() {
+    const activeDraft = useWorkspaceStore.getState().activeDraft;
+    if (activeDraft && activeDraft.lectureId !== lecture.id) {
+      WorkspaceClient.detachDraft();
+    }
     if (selected === lecture.id && useLectureStore.getState().id !== lecture.id) void LectureService.load(lecture.id);
     else useHistoryStore.getState().selectLecture(lecture.id);
+    navigate(`/lecture/${lecture.id}`);
   }
   return (
     <div className={`lectureLibraryRow${selected === lecture.id ? " activeLibraryRow" : ""}`}>
       {lecture.lifecycle === "trashed" ? <div className="lectureTrashItem" title={lecture.title}>
-        {collapsed ? <BookOpen size={17} /> : <><span className="sidebarItemTitle">{lecture.title}</span><span className="sidebarItemTime">原分类：{lecture.archived_at ? "已归档" : "学习记录"} · {formatDate(lecture.deleted_at!)}</span></>}
+        {collapsed ? <BookOpen size={17} /> : <><span className="sidebarItemTitle">{lecture.title}{badge && <span className={`lectureSourceBadge${lecture.status === "draft" ? " isDraft" : ""}`}>{badge}</span>}</span><span className="sidebarItemTime">原分类：{lecture.archived_at ? "已归档" : "学习记录"} · {formatDate(lecture.deleted_at!)}</span></>}
       </div> : <button type="button" className="sidebarItem lectureHistoryItem lectureSelect" aria-pressed={selected === lecture.id} title={lecture.title} onClick={select}>
-        {collapsed ? <BookOpen size={18} /> : <><span className="sidebarItemTitle">{lecture.title}</span><time className="sidebarItemTime" dateTime={lecture.created_at}>{formatDate(lecture.created_at)}</time></>}
+        {collapsed ? <BookOpen size={18} /> : <><span className="sidebarItemTitle">{lecture.title}{badge && <span className={`lectureSourceBadge${lecture.status === "draft" ? " isDraft" : ""}`}>{badge}</span>}</span><time className="sidebarItemTime" dateTime={lecture.created_at}>{formatDate(lecture.created_at)}</time></>}
       </button>}
       <button ref={trigger} type="button" className="iconButton lectureMore" aria-label={`更多操作 ${lecture.title}`} aria-haspopup="menu" aria-expanded={Boolean(menu)} disabled={pending}
         title={lecture.blocked_reason || "更多操作"} onClick={() => {

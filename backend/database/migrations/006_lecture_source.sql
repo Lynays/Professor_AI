@@ -1,0 +1,2 @@
+ALTER TABLE lectures ADD COLUMN source_type VARCHAR(20) NOT NULL DEFAULT 'web';
+ALTER TABLE lectures ADD COLUMN source_agent VARCHAR(64);

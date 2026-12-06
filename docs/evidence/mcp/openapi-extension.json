@@ -1,0 +1,766 @@
+{
+  "paths": {
+    "/api/practice/lecture/{lecture_id}": {
+      "get": {
+        "tags": [
+          "Practice"
+        ],
+        "summary": "Get Lecture Practice",
+        "operationId": "get_lecture_practice_api_practice_lecture__lecture_id__get",
+        "parameters": [
+          {
+            "name": "lecture_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "title": "Lecture Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LecturePracticeStateResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/practice/save-answers": {
+      "post": {
+        "tags": [
+          "Practice"
+        ],
+        "summary": "Save Answers",
+        "operationId": "save_answers_api_practice_save_answers_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PracticeSubmitRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PracticeSaveAnswersResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspace/clients/{client_id}/state": {
+      "post": {
+        "tags": [
+          "Workspace"
+        ],
+        "summary": "Update Client State",
+        "operationId": "update_client_state_api_workspace_clients__client_id__state_post",
+        "parameters": [
+          {
+            "name": "client_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Client Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ClientStateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspace/dispatch": {
+      "post": {
+        "tags": [
+          "Workspace"
+        ],
+        "summary": "Dispatch Lecture",
+        "operationId": "dispatch_lecture_api_workspace_dispatch_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DispatchRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspace/events": {
+      "get": {
+        "tags": [
+          "Workspace"
+        ],
+        "summary": "Workspace Events",
+        "operationId": "workspace_events_api_workspace_events_get",
+        "parameters": [
+          {
+            "name": "client_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "title": "Client Id"
+            }
+          },
+          {
+            "name": "lecture_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "exclusiveMinimum": 0
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Lecture Id"
+            }
+          },
+          {
+            "name": "visible",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": true,
+              "title": "Visible"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspace/notify": {
+      "post": {
+        "tags": [
+          "Workspace"
+        ],
+        "summary": "Notify Workspace",
+        "operationId": "notify_workspace_api_workspace_notify_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NotifyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspace/status": {
+      "get": {
+        "tags": [
+          "Workspace"
+        ],
+        "summary": "Workspace Status",
+        "operationId": "workspace_status_api_workspace_status_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "schemas": {
+    "ClientStateRequest": {
+      "properties": {
+        "busy": {
+          "type": "boolean",
+          "title": "Busy",
+          "default": false
+        },
+        "busy_reason": {
+          "type": "string",
+          "enum": [
+            "none",
+            "web_task",
+            "mcp_draft"
+          ],
+          "title": "Busy Reason",
+          "default": "none"
+        },
+        "lecture_id": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "exclusiveMinimum": 0.0
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Lecture Id"
+        },
+        "visible": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Visible"
+        },
+        "release_draft": {
+          "type": "boolean",
+          "title": "Release Draft",
+          "default": false
+        }
+      },
+      "type": "object",
+      "title": "ClientStateRequest"
+    },
+    "DispatchRequest": {
+      "properties": {
+        "lecture_id": {
+          "type": "integer",
+          "exclusiveMinimum": 0.0,
+          "title": "Lecture Id"
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 255,
+          "minLength": 1,
+          "title": "Title"
+        },
+        "total_units": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "exclusiveMinimum": 0.0
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Total Units"
+        },
+        "source_agent": {
+          "type": "string",
+          "maxLength": 64,
+          "title": "Source Agent",
+          "default": "mcp"
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "draft",
+            "published"
+          ],
+          "title": "Mode",
+          "default": "draft"
+        },
+        "url": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Url"
+        }
+      },
+      "type": "object",
+      "required": [
+        "lecture_id",
+        "title"
+      ],
+      "title": "DispatchRequest"
+    },
+    "LecturePracticeStateResponse": {
+      "properties": {
+        "lecture_id": {
+          "type": "integer",
+          "title": "Lecture Id"
+        },
+        "latest": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/PracticeLatestDetail"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "history": {
+          "items": {
+            "$ref": "#/components/schemas/PracticeHistorySummary"
+          },
+          "type": "array",
+          "title": "History"
+        }
+      },
+      "type": "object",
+      "required": [
+        "lecture_id"
+      ],
+      "title": "LecturePracticeStateResponse"
+    },
+    "NotifyRequest": {
+      "properties": {
+        "event": {
+          "type": "string",
+          "enum": [
+            "lecture_updated",
+            "lecture_completed",
+            "lecture_failed",
+            "library_updated",
+            "practice_ready",
+            "practice_graded"
+          ],
+          "title": "Event"
+        },
+        "lecture_id": {
+          "type": "integer",
+          "exclusiveMinimum": 0.0,
+          "title": "Lecture Id"
+        },
+        "title": {
+          "anyOf": [
+            {
+              "type": "string",
+              "maxLength": 255
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Title"
+        },
+        "completed_units": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0.0
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Completed Units"
+        },
+        "total_units": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "exclusiveMinimum": 0.0
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Total Units"
+        },
+        "label": {
+          "anyOf": [
+            {
+              "type": "string",
+              "maxLength": 255
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Label"
+        },
+        "error": {
+          "anyOf": [
+            {
+              "type": "string",
+              "maxLength": 2000
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Error"
+        },
+        "practice_id": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "exclusiveMinimum": 0.0
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Practice Id"
+        }
+      },
+      "type": "object",
+      "required": [
+        "event",
+        "lecture_id"
+      ],
+      "title": "NotifyRequest"
+    },
+    "PracticeHistorySummary": {
+      "properties": {
+        "practice_id": {
+          "type": "integer",
+          "title": "Practice Id"
+        },
+        "status": {
+          "type": "string",
+          "title": "Status"
+        },
+        "total_score": {
+          "type": "number",
+          "title": "Total Score"
+        },
+        "passed": {
+          "type": "boolean",
+          "title": "Passed"
+        },
+        "created_at": {
+          "type": "string",
+          "title": "Created At"
+        }
+      },
+      "type": "object",
+      "required": [
+        "practice_id",
+        "status",
+        "total_score",
+        "passed",
+        "created_at"
+      ],
+      "title": "PracticeHistorySummary"
+    },
+    "PracticeLatestDetail": {
+      "properties": {
+        "practice_id": {
+          "type": "integer",
+          "title": "Practice Id"
+        },
+        "status": {
+          "type": "string",
+          "title": "Status"
+        },
+        "total_score": {
+          "type": "number",
+          "title": "Total Score",
+          "default": 0
+        },
+        "passed": {
+          "type": "boolean",
+          "title": "Passed",
+          "default": false
+        },
+        "explanation": {
+          "type": "string",
+          "title": "Explanation",
+          "default": ""
+        },
+        "created_at": {
+          "type": "string",
+          "title": "Created At",
+          "default": ""
+        },
+        "questions": {
+          "items": {
+            "$ref": "#/components/schemas/PracticeLatestQuestion"
+          },
+          "type": "array",
+          "title": "Questions"
+        }
+      },
+      "type": "object",
+      "required": [
+        "practice_id",
+        "status",
+        "questions"
+      ],
+      "title": "PracticeLatestDetail"
+    },
+    "PracticeLatestQuestion": {
+      "properties": {
+        "id": {
+          "type": "integer",
+          "title": "Id"
+        },
+        "difficulty": {
+          "type": "string",
+          "title": "Difficulty"
+        },
+        "knowledge_point": {
+          "type": "string",
+          "title": "Knowledge Point"
+        },
+        "question": {
+          "type": "string",
+          "title": "Question"
+        },
+        "student_answer": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Student Answer"
+        },
+        "score": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Score"
+        },
+        "explanation": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Explanation"
+        },
+        "reference_answer": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Reference Answer"
+        }
+      },
+      "type": "object",
+      "required": [
+        "id",
+        "difficulty",
+        "knowledge_point",
+        "question"
+      ],
+      "title": "PracticeLatestQuestion"
+    },
+    "PracticeSaveAnswersResponse": {
+      "properties": {
+        "success": {
+          "type": "boolean",
+          "title": "Success",
+          "default": true
+        },
+        "message": {
+          "type": "string",
+          "title": "Message",
+          "default": ""
+        },
+        "practice_id": {
+          "type": "integer",
+          "title": "Practice Id"
+        },
+        "status": {
+          "type": "string",
+          "title": "Status"
+        }
+      },
+      "type": "object",
+      "required": [
+        "practice_id",
+        "status"
+      ],
+      "title": "PracticeSaveAnswersResponse"
+    }
+  },
+  "extensions": {
+    "LectureDetailResponse": {
+      "properties": {
+        "source_type": {
+          "type": "string",
+          "title": "Source Type",
+          "default": "web"
+        },
+        "source_agent": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Source Agent"
+        }
+      },
+      "required": []
+    },
+    "LectureLibraryItem": {
+      "properties": {
+        "source_type": {
+          "type": "string",
+          "title": "Source Type",
+          "default": "web"
+        },
+        "source_agent": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Source Agent"
+        }
+      },
+      "required": []
+    }
+  }
+}

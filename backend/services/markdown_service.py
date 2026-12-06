@@ -17,7 +17,7 @@ class MarkdownService:
 
     @staticmethod
     def save_sections(db, lecture_id, markdown):
-        db.query(LectureSection).filter_by(lecture_id=lecture_id).delete()
+        db.query(LectureSection).filter_by(lecture_id=lecture_id).delete(synchronize_session="fetch")
         for section in MarkdownService.split_sections(markdown):
             db.add(LectureSection(lecture_id=lecture_id, **section))
         db.flush()

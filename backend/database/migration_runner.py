@@ -14,6 +14,7 @@ ADDITIVE_COLUMNS = {
     2: {'settings': {'provider'}},
     3: {'lectures': {'review_warning'}},
     4: {'chat_history': {'section_id', 'visual_context'}},
+    6: {'lectures': {'source_type', 'source_agent'}},
 }
 
 
@@ -104,8 +105,20 @@ def _validate_chat_requests(connection):
         raise RuntimeError('Invalid business migration table: chat_requests')
 
 
+def _validate_lecture_source_schema(connection):
+    columns = {column['name']: column for column in inspect(connection).get_columns('lectures')}
+    source_type = columns.get('source_type')
+    if (not source_type or str(source_type['type']).upper() != 'VARCHAR(20)' or source_type['nullable']
+            or str(source_type['default']).strip('()\'" ') != 'web'):
+        raise RuntimeError('Invalid business migration column: source_type')
+    source_agent = columns.get('source_agent')
+    if (not source_agent or str(source_agent['type']).upper() != 'VARCHAR(64)'
+            or not source_agent['nullable'] or source_agent['default'] is not None):
+        raise RuntimeError('Invalid business migration column: source_agent')
+
+
 SCHEMA_VALIDATORS = {1: _validate_lifecycle_schema, 2: _validate_settings_schema, 3: _validate_lecture_review_schema,
-                     4: _validate_chat_schema, 5: _validate_chat_requests}
+                     4: _validate_chat_schema, 5: _validate_chat_requests, 6: _validate_lecture_source_schema}
 
 
 def apply_migrations(connection):

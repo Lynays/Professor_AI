@@ -2,6 +2,8 @@ import { LoaderCircle, Check, Circle } from "lucide-react";
 import { useHistoryStore } from "../../store/historyStore";
 import { useLectureStore } from "../../store/lectureStore";
 import { useTaskStore } from "../../store/taskStore";
+import { useWorkspaceStore } from "../../store/workspaceStore";
+import WorkspaceClient from "../../services/workspaceClient";
 export default function LectureProgress() {
   const detailError = useLectureStore((state) => state.detailError);
   const readingId = useLectureStore((state) => state.id);
@@ -11,21 +13,56 @@ export default function LectureProgress() {
   const submissionError = useTaskStore((state) => state.submissionError);
   const currentTaskId = useTaskStore((state) => state.currentTaskId);
   const task = useTaskStore((state) => currentTaskId ? state.tasksById[currentTaskId] : undefined);
+  const activeDraft = useWorkspaceStore((state) => state.activeDraft);
+  const draftError = useWorkspaceStore((state) => state.draftError);
   const progress = task || { steps: [], completedCount: 0, error: null, status: "failed", connectionState: "connecting" };
   const error = progress.error || submissionError;
   const loading = submitting || task?.status === "queued" || task?.status === "running";
   const currentLectureId = selectedLectureId ?? readingId;
+  const showDraft = Boolean(
+    activeDraft && (!currentLectureId || activeDraft.lectureId === currentLectureId),
+  );
   const canShowReviewWarning = task?.status === "completed" && task.lectureId != null
     && (!currentLectureId || task.lectureId === currentLectureId);
   const reviewWarning = canShowReviewWarning && !(task.lectureId === readingId && readingWarning)
     ? task.reviewWarning : null;
-  if (!error && !loading && task?.status !== "completed") return detailError ? <p className="notice error" role="alert">{detailError}</p> : null;
+  const hasWebTaskBanner = Boolean(error || loading || task?.status === "completed");
+  if (!hasWebTaskBanner && !showDraft && !draftError) {
+    return detailError ? <p className="notice error" role="alert">{detailError}</p> : null;
+  }
   const current =
     progress.steps[progress.completedCount] ||
     (task?.status === "completed" ? "课程已生成" : progress.steps.length ? "正在保存课程…" : "正在准备课程…");
   return (
     <>
       {detailError && <p className="notice error" role="alert">{detailError}</p>}
+      {draftError && !error && <p className="notice error" role="alert">{draftError}</p>}
+      {showDraft && activeDraft && (
+        <section className="lectureProgress" aria-label="外部大脑编写进度">
+          <div className="progressHeading" role="status">
+            <LoaderCircle size={17} className="spin" />
+            <span>
+              {activeDraft.sourceAgent} 正在编写课程 · 第 {activeDraft.completedUnits}
+              {activeDraft.totalUnits ? ` / ${activeDraft.totalUnits}` : ""} 单元（{activeDraft.label}）
+            </span>
+            <button
+              type="button"
+              className="textButton draftDetachButton"
+              onClick={() => WorkspaceClient.detachDraft()}
+            >
+              释放此窗口（转后台继续）
+            </button>
+          </div>
+          {activeDraft.totalUnits && activeDraft.totalUnits > 0 ? (
+            <progress
+              value={activeDraft.completedUnits}
+              max={activeDraft.totalUnits}
+              aria-label="外部课程编写进度"
+            />
+          ) : null}
+        </section>
+      )}
+      {hasWebTaskBanner && (
       <section className="lectureProgress">
       {error ? (
         <p className="notice error" role="alert">
@@ -72,6 +109,7 @@ export default function LectureProgress() {
           )}
         </>
       )}
-    </section></>
+    </section>
+      )}</>
   );
 }

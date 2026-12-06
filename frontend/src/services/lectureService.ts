@@ -224,6 +224,37 @@ function watchTask(taskId: string, startRevision?: number, selectWhenNoLecture =
 }
 
 class LectureService {
+  async refreshQuiet(id: number) {
+    if (!id) return;
+    try {
+      const detail = await fetchLectureDetail(id);
+      const currentReadingId = useLectureStore.getState().id;
+      const currentSelectedId = useHistoryStore.getState().currentLectureId;
+      if (currentReadingId !== id && currentSelectedId !== id) return;
+      useLectureStore.getState().setLecture(
+        detail.id,
+        detail.title,
+        detail.markdown,
+        detail.sections,
+        detail.status,
+        detail.visual_blocks?.filter(b => b.source.kind === "lecture"),
+        detail.review_warning,
+      );
+      useLectureStore.getState().setDetailError(detail.error);
+      const nextPdfUrl = detail.pdf_path ? resourceURL(detail.pdf_path) : "";
+      const nextPdfName = detail.pdf_name || "";
+      const pdfState = usePDFStore.getState();
+      if (pdfState.currentPDF !== nextPdfUrl || pdfState.filename !== nextPdfName) {
+        pdfState.setPDF(nextPdfUrl, nextPdfName);
+      }
+      if (currentReadingId !== id) {
+        useChatStore.getState().clear();
+        useChatStore.setState({ messages: detail.chats.flatMap(item => messagesFor(item)) });
+      }
+    } catch {
+      // Quiet background refresh never wipes currently rendered lecture content.
+    }
+  }
   async refreshVisuals() {
     const id = useLectureStore.getState().id;
     const epoch = useChatStore.getState().epoch;
