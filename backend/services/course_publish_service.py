@@ -1,12 +1,15 @@
 """Transport-independent domain service for MCP course authoring, publishing, and revision."""
 from __future__ import annotations
 
+from contextlib import contextmanager
 from datetime import datetime, UTC
 import json
 import os
 from pathlib import Path
 import re
 import shutil
+import threading
+import time
 import uuid
 from typing import Any, Literal
 
@@ -31,6 +34,8 @@ _MAX_REVISIONS_PER_LECTURE = 5
 _SAFE_FILENAME_RE = re.compile(r"[^A-Za-z0-9._\-\u4e00-\u9fff]+")
 _ALLOWED_MARKDOWN_EXTENSIONS = frozenset({".md", ".markdown", ".txt"})
 _ALLOWED_PDF_EXTENSIONS = frozenset({".pdf"})
+_LECTURE_THREAD_LOCKS_GUARD = threading.Lock()
+_LECTURE_THREAD_LOCKS: dict[Path, threading.Lock] = {}
 
 
 class CoursePublishError(ValueError):
@@ -59,6 +64,74 @@ def _atomic_write_json(path: Path, data: dict[str, Any]) -> None:
 
 def _draft_meta_path(lecture_id: int) -> Path:
     return settings.MARKDOWN_DIR / f"{lecture_id}.draft.json"
+
+
+def _lecture_lock_path(lecture_id: int) -> Path:
+    return settings.MARKDOWN_DIR / ".locks" / f"lecture_{lecture_id}.lock"
+
+
+def _thread_lock_for(path: Path) -> threading.Lock:
+    key = path.resolve()
+    with _LECTURE_THREAD_LOCKS_GUARD:
+        lock = _LECTURE_THREAD_LOCKS.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _LECTURE_THREAD_LOCKS[key] = lock
+        return lock
+
+
+@contextmanager
+def _lecture_mutation_lock(lecture_id: int, timeout: float = 30.0):
+    """Serialize cross-thread and cross-process read-modify-write operations per lecture."""
+    lock_path = _lecture_lock_path(lecture_id)
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    thread_lock = _thread_lock_for(lock_path)
+    deadline = time.monotonic() + timeout
+    if not thread_lock.acquire(timeout=timeout):
+        raise CoursePublishError("LECTURE_BUSY", f"课程 {lecture_id} 正在写入中，请稍后重试。")
+
+    handle = None
+    acquired = False
+    try:
+        handle = lock_path.open("a+b")
+        while True:
+            try:
+                if os.name == "nt":
+                    import msvcrt
+
+                    handle.seek(0)
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                acquired = True
+                break
+            except OSError:
+                if time.monotonic() >= deadline:
+                    raise CoursePublishError(
+                        "LECTURE_BUSY",
+                        f"课程 {lecture_id} 正在被其他进程写入，请稍后重试。",
+                    )
+                time.sleep(0.02)
+        yield
+    finally:
+        if handle is not None:
+            if acquired:
+                try:
+                    if os.name == "nt":
+                        import msvcrt
+
+                        handle.seek(0)
+                        msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+                    else:
+                        import fcntl
+
+                        fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+                except OSError:
+                    pass
+            handle.close()
+        thread_lock.release()
 
 
 def _revisions_dir() -> Path:
@@ -527,61 +600,64 @@ class CoursePublishService:
             allow_local_file_paths=allow_local_file_paths,
         )
 
-        lecture = _get_accessible_or_raise(db, lecture_id)
-        if lecture.status != "draft":
-            raise CoursePublishError(
-                "LECTURE_NOT_DRAFT",
-                f"课程 {lecture_id} 当前状态为 '{lecture.status}'，仅允许向 draft 草稿写入单元。",
-            )
-        spec = course_spec(lecture.prompt)
-        lecture_title = lecture.title or "未命名课程"
-        db.rollback()
-
-        meta = _load_draft_meta(lecture_id)
-        units: dict[str, str] = dict(meta.get("units", {}))
-        previous = [units[str(i)] for i in range(1, unit_index) if str(i) in units]
-
         report = validate_markdown_content(unit_md) if validate else None
-        unit_evaluation: dict[str, Any] | None = None
-        if spec.units and 1 <= unit_index <= len(spec.units):
-            ev = evaluate_unit(unit_md, spec.units[unit_index - 1], unit_index - 1, previous, spec)
-            unit_evaluation = {
-                "score": round(ev.score * 100, 1),
-                "ratio": ev.score,
-                "passed": ev.passed,
-                "breakdown": ev.breakdown,
-                "issues": ev.issues,
-            }
 
-        units[str(unit_index)] = unit_md
-        assembled = _assemble_units(units)
-        md_path = settings.MARKDOWN_DIR / f"{lecture_id}.md"
-
-        with lecture_write_transaction(db):
-            live = _get_accessible_or_raise(db, lecture_id)
-            if live.status != "draft":
+        with _lecture_mutation_lock(lecture_id):
+            db.rollback()
+            lecture = _get_accessible_or_raise(db, lecture_id)
+            if lecture.status != "draft":
                 raise CoursePublishError(
                     "LECTURE_NOT_DRAFT",
-                    f"课程 {lecture_id} 当前状态为 '{live.status}'，无法继续写入草稿单元。",
+                    f"课程 {lecture_id} 当前状态为 '{lecture.status}'，仅允许向 draft 草稿写入单元。",
                 )
-            MarkdownService.save_markdown(md_path, assembled)
-            live.markdown_path = str(md_path)
-            MarkdownService.save_sections(db, lecture_id, assembled)
-            lecture_title = live.title or lecture_title
+            spec = course_spec(lecture.prompt)
+            lecture_title = lecture.title or "未命名课程"
+            db.rollback()
 
-        meta["units"] = units
-        meta.setdefault("last_validation", {})[str(unit_index)] = {
-            "interactive_ok": report.ok if report else True,
-            "score": unit_evaluation["ratio"] if unit_evaluation else None,
-            "passed": unit_evaluation["passed"] if unit_evaluation else True,
-            "issues": (unit_evaluation["issues"] if unit_evaluation else [])
-            + ([e.message for e in report.errors] if report else []),
-        }
-        meta["updated_at"] = _utc_iso()
-        _atomic_write_json(_draft_meta_path(lecture_id), meta)
+            meta = _load_draft_meta(lecture_id)
+            units: dict[str, str] = dict(meta.get("units", {}))
+            previous = [units[str(i)] for i in range(1, unit_index) if str(i) in units]
 
-        completed_units = len(units)
-        total_units = meta.get("total_units")
+            unit_evaluation: dict[str, Any] | None = None
+            if spec.units and 1 <= unit_index <= len(spec.units):
+                ev = evaluate_unit(unit_md, spec.units[unit_index - 1], unit_index - 1, previous, spec)
+                unit_evaluation = {
+                    "score": round(ev.score * 100, 1),
+                    "ratio": ev.score,
+                    "passed": ev.passed,
+                    "breakdown": ev.breakdown,
+                    "issues": ev.issues,
+                }
+
+            units[str(unit_index)] = unit_md
+            assembled = _assemble_units(units)
+            md_path = settings.MARKDOWN_DIR / f"{lecture_id}.md"
+
+            with lecture_write_transaction(db):
+                live = _get_accessible_or_raise(db, lecture_id)
+                if live.status != "draft":
+                    raise CoursePublishError(
+                        "LECTURE_NOT_DRAFT",
+                        f"课程 {lecture_id} 当前状态为 '{live.status}'，无法继续写入草稿单元。",
+                    )
+                MarkdownService.save_markdown(md_path, assembled)
+                live.markdown_path = str(md_path)
+                MarkdownService.save_sections(db, lecture_id, assembled)
+                lecture_title = live.title or lecture_title
+
+            meta["units"] = units
+            meta.setdefault("last_validation", {})[str(unit_index)] = {
+                "interactive_ok": report.ok if report else True,
+                "score": unit_evaluation["ratio"] if unit_evaluation else None,
+                "passed": unit_evaluation["passed"] if unit_evaluation else True,
+                "issues": (unit_evaluation["issues"] if unit_evaluation else [])
+                + ([e.message for e in report.errors] if report else []),
+            }
+            meta["updated_at"] = _utc_iso()
+            _atomic_write_json(_draft_meta_path(lecture_id), meta)
+
+            completed_units = len(units)
+            total_units = meta.get("total_units")
         return {
             "lecture_id": lecture_id,
             "title": lecture_title,
@@ -651,76 +727,78 @@ class CoursePublishService:
         review_warning: str | None = None,
         force: bool = False,
     ) -> dict[str, Any]:
-        lecture = _get_accessible_or_raise(db, lecture_id)
-        if lecture.status != "draft":
-            raise CoursePublishError(
-                "LECTURE_NOT_DRAFT",
-                f"课程 {lecture_id} 当前状态为 '{lecture.status}'，仅 draft 草稿可执行定稿。",
-            )
-        spec = course_spec(lecture.prompt)
-        meta_path = _draft_meta_path(lecture_id)
-        meta = _load_draft_meta(lecture_id) if meta_path.is_file() else {"units": {}}
-        units: dict[str, str] = meta.get("units", {})
-        if units:
-            assembled = _assemble_units(units)
-        elif lecture.markdown_path:
-            assembled = read_markdown(lecture)
-        else:
-            assembled = ""
-        current_title = lecture.title or "未命名课程"
-        db.rollback()
-
-        if not assembled.strip():
-            raise CoursePublishError("INVALID_INPUT", "草稿内容为空，请先通过 upsert_lecture_unit 写入至少一个单元。")
-
-        report = validate_markdown_content(assembled)
-        missing_units: list[int] = []
-        if spec.units and units:
-            missing_units = [idx for idx in range(1, len(spec.units) + 1) if str(idx) not in units]
-
-        if (not report.ok or missing_units) and not force:
-            return {
-                "finalized": False,
-                "lecture_id": lecture_id,
-                "title": current_title,
-                "status": "draft",
-                "missing_units": missing_units,
-                "errors": [issue.model_dump() for issue in report.errors],
-                "warnings": [issue.model_dump() for issue in report.warnings],
-                "stats": report.stats,
-            }
-
-        md_path = settings.MARKDOWN_DIR / f"{lecture_id}.md"
-        clean_title = title.strip()[:120] if isinstance(title, str) and title.strip() else None
-        clean_warning = review_warning.strip() if isinstance(review_warning, str) and review_warning.strip() else None
-
-        with lecture_write_transaction(db):
-            live = _get_accessible_or_raise(db, lecture_id)
-            if live.status != "draft":
+        with _lecture_mutation_lock(lecture_id):
+            db.rollback()
+            lecture = _get_accessible_or_raise(db, lecture_id)
+            if lecture.status != "draft":
                 raise CoursePublishError(
                     "LECTURE_NOT_DRAFT",
-                    f"课程 {lecture_id} 当前状态为 '{live.status}'，无法完成定稿。",
+                    f"课程 {lecture_id} 当前状态为 '{lecture.status}'，仅 draft 草稿可执行定稿。",
                 )
-            MarkdownService.save_markdown(md_path, assembled)
-            live.markdown_path = str(md_path)
-            MarkdownService.save_sections(db, lecture_id, assembled)
-            if clean_title:
-                live.title = clean_title
-            live.review_warning = clean_warning
-            live.status = "completed"
-            live.error = None
-            final_title = live.title or current_title
+            spec = course_spec(lecture.prompt)
+            meta_path = _draft_meta_path(lecture_id)
+            meta = _load_draft_meta(lecture_id) if meta_path.is_file() else {"units": {}}
+            units: dict[str, str] = meta.get("units", {})
+            if units:
+                assembled = _assemble_units(units)
+            elif lecture.markdown_path:
+                assembled = read_markdown(lecture)
+            else:
+                assembled = ""
+            current_title = lecture.title or "未命名课程"
+            db.rollback()
 
-        meta_path.unlink(missing_ok=True)
-        return {
-            "finalized": True,
-            "lecture_id": lecture_id,
-            "title": final_title,
-            "status": "completed",
-            "url": lecture_web_url(lecture_id),
-            "stats": report.stats,
-            "warnings": [issue.model_dump() for issue in report.warnings],
-        }
+            if not assembled.strip():
+                raise CoursePublishError("INVALID_INPUT", "草稿内容为空，请先通过 upsert_lecture_unit 写入至少一个单元。")
+
+            report = validate_markdown_content(assembled)
+            missing_units: list[int] = []
+            if spec.units and units:
+                missing_units = [idx for idx in range(1, len(spec.units) + 1) if str(idx) not in units]
+
+            if (not report.ok or missing_units) and not force:
+                return {
+                    "finalized": False,
+                    "lecture_id": lecture_id,
+                    "title": current_title,
+                    "status": "draft",
+                    "missing_units": missing_units,
+                    "errors": [issue.model_dump() for issue in report.errors],
+                    "warnings": [issue.model_dump() for issue in report.warnings],
+                    "stats": report.stats,
+                }
+
+            md_path = settings.MARKDOWN_DIR / f"{lecture_id}.md"
+            clean_title = title.strip()[:120] if isinstance(title, str) and title.strip() else None
+            clean_warning = review_warning.strip() if isinstance(review_warning, str) and review_warning.strip() else None
+
+            with lecture_write_transaction(db):
+                live = _get_accessible_or_raise(db, lecture_id)
+                if live.status != "draft":
+                    raise CoursePublishError(
+                        "LECTURE_NOT_DRAFT",
+                        f"课程 {lecture_id} 当前状态为 '{live.status}'，无法完成定稿。",
+                    )
+                MarkdownService.save_markdown(md_path, assembled)
+                live.markdown_path = str(md_path)
+                MarkdownService.save_sections(db, lecture_id, assembled)
+                if clean_title:
+                    live.title = clean_title
+                live.review_warning = clean_warning
+                live.status = "completed"
+                live.error = None
+                final_title = live.title or current_title
+
+            meta_path.unlink(missing_ok=True)
+            return {
+                "finalized": True,
+                "lecture_id": lecture_id,
+                "title": final_title,
+                "status": "completed",
+                "url": lecture_web_url(lecture_id),
+                "stats": report.stats,
+                "warnings": [issue.model_dump() for issue in report.warnings],
+            }
 
     @staticmethod
     def publish_lecture(
@@ -896,91 +974,94 @@ class CoursePublishService:
         *,
         allow_local_file_paths: bool = True,
     ) -> dict[str, Any]:
-        lecture = _get_accessible_or_raise(db, lecture_id)
-        if lecture.status == "generating":
-            raise CoursePublishError("LECTURE_BUSY", f"课程 {lecture_id} 正在生成中，暂不可修订。")
         replacement = _resolve_markdown_input(
             markdown,
             markdown_file_path,
             allow_local_file_paths=allow_local_file_paths,
         )
-        current_markdown = read_markdown(lecture) if lecture.markdown_path else ""
 
-        if section_id is not None:
-            sections = (
-                db.query(LectureSection)
-                .filter_by(lecture_id=lecture_id)
-                .order_by(LectureSection.order)
-                .all()
-            )
-            document = TeachingMarkdown(current_markdown)
-            sec_ids = document.section_ids(sections)
-            target_range: tuple[int, int] | None = None
-            for index, heading in enumerate(document.headings):
-                if sec_ids.get(heading.start) == section_id:
-                    end_idx = next(
-                        (nxt.start - 1 for nxt in document.headings[index + 1:] if nxt.level <= heading.level),
-                        len(document.lines),
-                    )
-                    target_range = (heading.start - 1, end_idx)
-                    break
-            if target_range is None:
-                raise CoursePublishError("SECTION_NOT_FOUND", f"课程 {lecture_id} 中未找到章节 {section_id}。")
-            start_idx, end_idx = target_range
-            updated_lines = list(document.lines)
-            replacement_lines = replacement.strip("\n").split("\n")
-            if (
-                end_idx < len(document.lines)
-                and (not replacement_lines or replacement_lines[-1] != "")
-            ):
-                replacement_lines.append("")
-            updated_lines[start_idx:end_idx] = replacement_lines
-            new_markdown = "\n".join(updated_lines)
-        else:
-            new_markdown = replacement
-        db.rollback()
-
-        report = validate_markdown_content(new_markdown)
-        if not report.ok and not force:
-            return {
-                "revised": False,
-                "lecture_id": lecture_id,
-                "section_id": section_id,
-                "errors": [issue.model_dump() for issue in report.errors],
-                "warnings": [issue.model_dump() for issue in report.warnings],
-                "stats": report.stats,
-            }
-
-        backup = _backup_lecture_markdown(lecture_id, current_markdown)
-        md_path = settings.MARKDOWN_DIR / f"{lecture_id}.md"
-        clean_title = title.strip()[:120] if isinstance(title, str) and title.strip() else None
-
-        with lecture_write_transaction(db):
-            live = _get_accessible_or_raise(db, lecture_id)
-            if live.status == "generating":
+        with _lecture_mutation_lock(lecture_id):
+            db.rollback()
+            lecture = _get_accessible_or_raise(db, lecture_id)
+            if lecture.status == "generating":
                 raise CoursePublishError("LECTURE_BUSY", f"课程 {lecture_id} 正在生成中，暂不可修订。")
-            MarkdownService.save_markdown(md_path, new_markdown)
-            live.markdown_path = str(md_path)
-            MarkdownService.save_sections(db, lecture_id, new_markdown)
-            if clean_title:
-                live.title = clean_title
-            if review_warning is not None:
-                live.review_warning = review_warning.strip() or None
-            live.lifecycle_revision = (live.lifecycle_revision or 0) + 1
-            final_title = live.title or "未命名课程"
-            new_revision = live.lifecycle_revision
+            current_markdown = read_markdown(lecture) if lecture.markdown_path else ""
 
-        return {
-            "revised": True,
-            "lecture_id": lecture_id,
-            "title": final_title,
-            "section_id": section_id,
-            "backup_filename": backup.name,
-            "lifecycle_revision": new_revision,
-            "url": lecture_web_url(lecture_id),
-            "stats": report.stats,
-            "warnings": [issue.model_dump() for issue in report.warnings],
-        }
+            if section_id is not None:
+                sections = (
+                    db.query(LectureSection)
+                    .filter_by(lecture_id=lecture_id)
+                    .order_by(LectureSection.order)
+                    .all()
+                )
+                document = TeachingMarkdown(current_markdown)
+                sec_ids = document.section_ids(sections)
+                target_range: tuple[int, int] | None = None
+                for index, heading in enumerate(document.headings):
+                    if sec_ids.get(heading.start) == section_id:
+                        end_idx = next(
+                            (nxt.start - 1 for nxt in document.headings[index + 1:] if nxt.level <= heading.level),
+                            len(document.lines),
+                        )
+                        target_range = (heading.start - 1, end_idx)
+                        break
+                if target_range is None:
+                    raise CoursePublishError("SECTION_NOT_FOUND", f"课程 {lecture_id} 中未找到章节 {section_id}。")
+                start_idx, end_idx = target_range
+                updated_lines = list(document.lines)
+                replacement_lines = replacement.strip("\n").split("\n")
+                if (
+                    end_idx < len(document.lines)
+                    and (not replacement_lines or replacement_lines[-1] != "")
+                ):
+                    replacement_lines.append("")
+                updated_lines[start_idx:end_idx] = replacement_lines
+                new_markdown = "\n".join(updated_lines)
+            else:
+                new_markdown = replacement
+            db.rollback()
+
+            report = validate_markdown_content(new_markdown)
+            if not report.ok and not force:
+                return {
+                    "revised": False,
+                    "lecture_id": lecture_id,
+                    "section_id": section_id,
+                    "errors": [issue.model_dump() for issue in report.errors],
+                    "warnings": [issue.model_dump() for issue in report.warnings],
+                    "stats": report.stats,
+                }
+
+            backup = _backup_lecture_markdown(lecture_id, current_markdown)
+            md_path = settings.MARKDOWN_DIR / f"{lecture_id}.md"
+            clean_title = title.strip()[:120] if isinstance(title, str) and title.strip() else None
+
+            with lecture_write_transaction(db):
+                live = _get_accessible_or_raise(db, lecture_id)
+                if live.status == "generating":
+                    raise CoursePublishError("LECTURE_BUSY", f"课程 {lecture_id} 正在生成中，暂不可修订。")
+                MarkdownService.save_markdown(md_path, new_markdown)
+                live.markdown_path = str(md_path)
+                MarkdownService.save_sections(db, lecture_id, new_markdown)
+                if clean_title:
+                    live.title = clean_title
+                if review_warning is not None:
+                    live.review_warning = review_warning.strip() or None
+                live.lifecycle_revision = (live.lifecycle_revision or 0) + 1
+                final_title = live.title or "未命名课程"
+                new_revision = live.lifecycle_revision
+
+            return {
+                "revised": True,
+                "lecture_id": lecture_id,
+                "title": final_title,
+                "section_id": section_id,
+                "backup_filename": backup.name,
+                "lifecycle_revision": new_revision,
+                "url": lecture_web_url(lecture_id),
+                "stats": report.stats,
+                "warnings": [issue.model_dump() for issue in report.warnings],
+            }
 
     @staticmethod
     def rollback_lecture_revision(
@@ -988,45 +1069,47 @@ class CoursePublishService:
         lecture_id: int,
         revision_filename: str | None = None,
     ) -> dict[str, Any]:
-        lecture = _get_accessible_or_raise(db, lecture_id)
-        if lecture.status == "generating":
-            raise CoursePublishError("LECTURE_BUSY", f"课程 {lecture_id} 正在生成中，暂不可回滚。")
-        db.rollback()
+        with _lecture_mutation_lock(lecture_id):
+            db.rollback()
+            lecture = _get_accessible_or_raise(db, lecture_id)
+            if lecture.status == "generating":
+                raise CoursePublishError("LECTURE_BUSY", f"课程 {lecture_id} 正在生成中，暂不可回滚。")
+            db.rollback()
 
-        rev_dir = _revisions_dir()
-        if revision_filename and revision_filename.strip():
-            safe_name = Path(revision_filename.strip()).name
-            if safe_name != revision_filename.strip() or not safe_name.startswith(f"{lecture_id}_") or not safe_name.endswith(".md"):
-                raise CoursePublishError("INVALID_INPUT", "revision_filename 格式非法。")
-            target = rev_dir / safe_name
-            if not target.is_file():
-                raise CoursePublishError("REVISION_NOT_FOUND", f"未找到指定修订备份：{safe_name}")
-        else:
-            candidates = sorted(rev_dir.glob(f"{lecture_id}_*.md")) if rev_dir.is_dir() else []
-            if not candidates:
-                raise CoursePublishError("REVISION_NOT_FOUND", f"课程 {lecture_id} 尚无修订备份可回滚。")
-            target = candidates[-1]
+            rev_dir = _revisions_dir()
+            if revision_filename and revision_filename.strip():
+                safe_name = Path(revision_filename.strip()).name
+                if safe_name != revision_filename.strip() or not safe_name.startswith(f"{lecture_id}_") or not safe_name.endswith(".md"):
+                    raise CoursePublishError("INVALID_INPUT", "revision_filename 格式非法。")
+                target = rev_dir / safe_name
+                if not target.is_file():
+                    raise CoursePublishError("REVISION_NOT_FOUND", f"未找到指定修订备份：{safe_name}")
+            else:
+                candidates = sorted(rev_dir.glob(f"{lecture_id}_*.md")) if rev_dir.is_dir() else []
+                if not candidates:
+                    raise CoursePublishError("REVISION_NOT_FOUND", f"课程 {lecture_id} 尚无修订备份可回滚。")
+                target = candidates[-1]
 
-        restored_md = target.read_text(encoding="utf-8")
-        md_path = settings.MARKDOWN_DIR / f"{lecture_id}.md"
+            restored_md = target.read_text(encoding="utf-8")
+            md_path = settings.MARKDOWN_DIR / f"{lecture_id}.md"
 
-        with lecture_write_transaction(db):
-            live = _get_accessible_or_raise(db, lecture_id)
-            MarkdownService.save_markdown(md_path, restored_md)
-            live.markdown_path = str(md_path)
-            MarkdownService.save_sections(db, lecture_id, restored_md)
-            live.lifecycle_revision = (live.lifecycle_revision or 0) + 1
-            final_title = live.title or "未命名课程"
-            new_revision = live.lifecycle_revision
+            with lecture_write_transaction(db):
+                live = _get_accessible_or_raise(db, lecture_id)
+                MarkdownService.save_markdown(md_path, restored_md)
+                live.markdown_path = str(md_path)
+                MarkdownService.save_sections(db, lecture_id, restored_md)
+                live.lifecycle_revision = (live.lifecycle_revision or 0) + 1
+                final_title = live.title or "未命名课程"
+                new_revision = live.lifecycle_revision
 
-        return {
-            "rolled_back": True,
-            "lecture_id": lecture_id,
-            "title": final_title,
-            "restored_from": target.name,
-            "lifecycle_revision": new_revision,
-            "url": lecture_web_url(lecture_id),
-        }
+            return {
+                "rolled_back": True,
+                "lecture_id": lecture_id,
+                "title": final_title,
+                "restored_from": target.name,
+                "lifecycle_revision": new_revision,
+                "url": lecture_web_url(lecture_id),
+            }
 
     @staticmethod
     def update_student_profile_from_evidence(

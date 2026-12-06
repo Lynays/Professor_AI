@@ -244,8 +244,19 @@ class WorkspaceHub:
                 session.busy = True
                 session.busy_reason = "web_task"
             elif busy and busy_reason == "mcp_draft":
-                session.busy = True
-                session.busy_reason = "mcp_draft"
+                # Only honor mcp_draft busy reports when this session actually owns a live draft lease.
+                has_live_lease = (
+                    session.attached_lecture_id is not None
+                    and session.attached_lecture_id in self.draft_leases
+                    and self.draft_leases[session.attached_lecture_id].client_id == client_id
+                )
+                if has_live_lease:
+                    session.busy = True
+                    session.busy_reason = "mcp_draft"
+                else:
+                    session.busy = False
+                    session.busy_reason = "none"
+                    session.attached_lecture_id = None
             else:
                 # Preserve an active server-assigned MCP draft lease until explicitly released or finished.
                 has_live_lease = (

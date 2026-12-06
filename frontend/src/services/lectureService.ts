@@ -2,7 +2,8 @@ import {
   fetchLectureDetail,
   startLecture,
 } from "../api/lecture";
-import type { LectureDetail } from "../api/lecture";
+import type { LectureDetail, Section } from "../api/lecture";
+import type { VisualContext } from "../components/interactive/visualContext";
 import { errorMessage, resourceURL } from "../api/axios";
 import { fetchLectureTask, subscribeLectureProgress } from "./lectureTaskClient";
 import type { LectureTaskStatusResponse } from "./lectureTaskClient";
@@ -223,34 +224,205 @@ function watchTask(taskId: string, startRevision?: number, selectWhenNoLecture =
   return promise;
 }
 
+function sectionsEqual(a: Section[], b: Section[]): boolean {
+  if (a.length !== b.length) return false;
+  return a.every(
+    (item, index) =>
+      item.id === b[index].id &&
+      item.level === b[index].level &&
+      item.title === b[index].title &&
+      item.order === b[index].order,
+  );
+}
+
+function reconcileSelectedSection(
+  prevSections: Section[],
+  nextSections: Section[],
+  selectedSectionId: number | null,
+  selectedSection: string,
+): { id: number | null; title: string } {
+  if (selectedSectionId === null) {
+    return { id: null, title: "" };
+  }
+  const oldSection = prevSections.find((item) => item.id === selectedSectionId);
+  if (!oldSection) {
+    const direct = nextSections.find(
+      (item) =>
+        item.id === selectedSectionId &&
+        (!selectedSection || item.title === selectedSection),
+    );
+    return direct ? { id: direct.id, title: direct.title } : { id: null, title: "" };
+  }
+  const prevSame = prevSections.filter(
+    (item) => item.level === oldSection.level && item.title === oldSection.title,
+  );
+  const nextSame = nextSections.filter(
+    (item) => item.level === oldSection.level && item.title === oldSection.title,
+  );
+  if (prevSame.length === 1 && nextSame.length === 1) {
+    return { id: nextSame[0].id, title: nextSame[0].title };
+  }
+  const occurrence = prevSame.findIndex((item) => item.id === oldSection.id);
+  if (
+    prevSame.length === nextSame.length &&
+    occurrence >= 0 &&
+    occurrence < nextSame.length
+  ) {
+    const matched = nextSame[occurrence];
+    return { id: matched.id, title: matched.title };
+  }
+  return { id: null, title: "" };
+}
+
+function matchVisualBlock(
+  detail: LectureDetail,
+  prevSections: Section[],
+  context: VisualContext,
+  sectionId: number | null,
+): { valid: boolean; nextSectionId: number | null } {
+  const source = context.source;
+  if (source.kind === "lecture") {
+    const lectureBlocks =
+      detail.visual_blocks?.filter((block) => block.source.kind === "lecture") ?? [];
+    const matched = lectureBlocks.find((block) => {
+      if (block.source.kind !== "lecture" || block.source.block_id !== source.block_id) {
+        return false;
+      }
+      if (context.kind === "template") {
+        return block.template === context.template;
+      }
+      return block.kind === "visual";
+    });
+    if (!matched) {
+      return { valid: false, nextSectionId: null };
+    }
+    return { valid: true, nextSectionId: matched.section_id };
+  }
+
+  const chatItem = detail.chats.find((item) => item.chat_id === source.chat_id);
+  const matched = chatItem?.visual_blocks?.find((block) => {
+    if (
+      block.source.kind !== "assistant" ||
+      block.source.chat_id !== source.chat_id ||
+      block.source.block_id !== source.block_id
+    ) {
+      return false;
+    }
+    if (context.kind === "template") {
+      return block.template === context.template;
+    }
+    return block.kind === "visual";
+  });
+  if (!matched || matched.section_id !== sectionId) {
+    return { valid: false, nextSectionId: null };
+  }
+  if (sectionId !== null) {
+    const reconciled = reconcileSelectedSection(prevSections, detail.sections, sectionId, "");
+    if (reconciled.id !== sectionId) {
+      return { valid: false, nextSectionId: null };
+    }
+  }
+  return { valid: true, nextSectionId: matched.section_id };
+}
+
 class LectureService {
+  applyQuietDetail(detail: LectureDetail) {
+    const prevLecture = useLectureStore.getState();
+    const prevReadingId = prevLecture.id;
+    const prevSections = prevLecture.sections;
+    const prevMarkdown = prevLecture.markdown;
+    const currentSelectedId = useHistoryStore.getState().currentLectureId;
+    if (prevReadingId !== detail.id && currentSelectedId !== detail.id) return;
+
+    useLectureStore.getState().setLecture(
+      detail.id,
+      detail.title,
+      detail.markdown,
+      detail.sections,
+      detail.status,
+      detail.visual_blocks?.filter(b => b.source.kind === "lecture"),
+      detail.review_warning,
+    );
+    useLectureStore.getState().setDetailError(detail.error);
+
+    const nextPdfUrl = detail.pdf_path ? resourceURL(detail.pdf_path) : "";
+    const nextPdfName = detail.pdf_name || "";
+    const pdfState = usePDFStore.getState();
+
+    if (prevReadingId !== detail.id) {
+      pdfState.setPDF(nextPdfUrl, nextPdfName);
+      useChatStore.getState().clear();
+      useChatStore.setState({ messages: detail.chats.flatMap(item => messagesFor(item)) });
+      return;
+    }
+
+    const prevSelectedSectionId = pdfState.selectedSectionId;
+    const prevSelectedSection = pdfState.selectedSection;
+    if (pdfState.currentPDF !== nextPdfUrl || pdfState.filename !== nextPdfName) {
+      pdfState.setPDF(nextPdfUrl, nextPdfName);
+    } else if (prevSelectedSectionId !== null || prevSelectedSection !== "") {
+      const nextSection = reconcileSelectedSection(
+        prevSections,
+        detail.sections,
+        prevSelectedSectionId,
+        prevSelectedSection,
+      );
+      if (
+        nextSection.id !== prevSelectedSectionId ||
+        nextSection.title !== prevSelectedSection
+      ) {
+        pdfState.setSection(nextSection.id, nextSection.title);
+      }
+    }
+
+    const chatState = useChatStore.getState();
+    if (chatState.pending) {
+      const check = matchVisualBlock(
+        detail,
+        prevSections,
+        chatState.pending.context,
+        chatState.pending.sectionId,
+      );
+      if (!check.valid) {
+        chatState.setPending(null);
+      } else if (check.nextSectionId !== chatState.pending.sectionId) {
+        chatState.setPending({ ...chatState.pending, sectionId: check.nextSectionId });
+      }
+    }
+
+    const latestChat = useChatStore.getState();
+    if (latestChat.retry) {
+      const retry = latestChat.retry;
+      const sectionsChanged = !sectionsEqual(prevSections, detail.sections);
+      const currentSelectedSectionId = usePDFStore.getState().selectedSectionId;
+      let retryVisualStale = false;
+      if (retry.visual_context) {
+        const retryCheck = matchVisualBlock(
+          detail,
+          prevSections,
+          retry.visual_context,
+          retry.section_id ?? null,
+        );
+        retryVisualStale =
+          !retryCheck.valid ||
+          retryCheck.nextSectionId !== (retry.section_id ?? null);
+      }
+      if (
+        retry.lecture_id !== detail.id ||
+        sectionsChanged ||
+        prevMarkdown !== detail.markdown ||
+        retryVisualStale ||
+        (!retry.visual_context && (retry.section_id ?? null) !== currentSelectedSectionId)
+      ) {
+        latestChat.setRetry(null);
+      }
+    }
+  }
   async refreshQuiet(id: number) {
     if (!id) return;
     try {
       const detail = await fetchLectureDetail(id);
-      const currentReadingId = useLectureStore.getState().id;
-      const currentSelectedId = useHistoryStore.getState().currentLectureId;
-      if (currentReadingId !== id && currentSelectedId !== id) return;
-      useLectureStore.getState().setLecture(
-        detail.id,
-        detail.title,
-        detail.markdown,
-        detail.sections,
-        detail.status,
-        detail.visual_blocks?.filter(b => b.source.kind === "lecture"),
-        detail.review_warning,
-      );
-      useLectureStore.getState().setDetailError(detail.error);
-      const nextPdfUrl = detail.pdf_path ? resourceURL(detail.pdf_path) : "";
-      const nextPdfName = detail.pdf_name || "";
-      const pdfState = usePDFStore.getState();
-      if (pdfState.currentPDF !== nextPdfUrl || pdfState.filename !== nextPdfName) {
-        pdfState.setPDF(nextPdfUrl, nextPdfName);
-      }
-      if (currentReadingId !== id) {
-        useChatStore.getState().clear();
-        useChatStore.setState({ messages: detail.chats.flatMap(item => messagesFor(item)) });
-      }
+      this.applyQuietDetail(detail);
     } catch {
       // Quiet background refresh never wipes currently rendered lecture content.
     }

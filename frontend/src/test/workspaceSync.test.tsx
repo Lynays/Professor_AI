@@ -8,9 +8,12 @@ import LectureItem from "../components/sidebar/LectureItem";
 import LectureProgress from "../components/lecture/LectureProgress";
 import MarkdownViewer from "../components/markdown/MarkdownViewer";
 import LecturePage from "../pages/LecturePage";
+import LectureService from "../services/lectureService";
 import WorkspaceClient from "../services/workspaceClient";
+import { useChatStore } from "../store/chatStore";
 import { useHistoryStore } from "../store/historyStore";
 import { useLectureStore } from "../store/lectureStore";
+import { usePDFStore } from "../store/pdfStore";
 import { useTaskStore } from "../store/taskStore";
 import {
   WORKSPACE_TAB_ID_KEY,
@@ -72,6 +75,8 @@ beforeEach(() => {
   });
   useLectureStore.getState().clear();
   useHistoryStore.getState().clear();
+  usePDFStore.getState().setPDF("", "");
+  useChatStore.getState().clear();
   useTaskStore.setState({
     tasksById: {},
     activeTaskIds: [],
@@ -311,5 +316,215 @@ describe("MCP 工作区在线协同与深链路由", () => {
     expect(useWorkspaceStore.getState().activeDraft?.completedUnits).toBe(2);
     expect(screen.getByText(/Codex 正在编写课程 · 第 2 \/ 6 单元（第二单元已写入）/)).toBeTruthy();
     stop();
+  });
+
+  it("SSE 断线期间草稿定稿，重连先对账课程状态再上报空闲并解锁问答", async () => {
+    let resolveDetail!: (value: Awaited<ReturnType<typeof fetchLectureDetail>>) => void;
+    const pendingDetail = new Promise<Awaited<ReturnType<typeof fetchLectureDetail>>>((resolve) => {
+      resolveDetail = resolve;
+    });
+
+    const stop = WorkspaceClient.start(() => {});
+    const sse1 = FakeEventSource.instances[0];
+
+    act(() => {
+      sse1.emitOpen();
+      sse1.emitData({
+        type: "open_lecture",
+        lecture_id: 77,
+        title: "断线恢复课",
+        status: "draft",
+        completed_units: 1,
+        total_units: 2,
+        label: "第一单元已写入",
+        source_agent: "Codex",
+      });
+      useLectureStore.getState().setLecture(
+        77,
+        "断线恢复课",
+        "# 断线恢复课\n\n## 第一单元\n\n草稿内容",
+        [{ id: 1, title: "第一单元", level: 2, order: 1 }],
+        "draft",
+      );
+    });
+
+    vi.mocked(api.post).mockClear();
+    vi.mocked(fetchLectureDetail).mockReturnValueOnce(pendingDetail);
+
+    // Simulate SSE disconnect and scheduled reconnect
+    vi.useFakeTimers();
+    try {
+      act(() => {
+        sse1.onerror?.();
+      });
+      expect(useWorkspaceStore.getState().connected).toBe(false);
+
+      act(() => {
+        vi.advanceTimersByTime(1100);
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+
+    expect(FakeEventSource.instances).toHaveLength(2);
+    const sse2 = FakeEventSource.instances[1];
+
+    act(() => {
+      sse2.emitOpen();
+    });
+
+    // While status reconciliation is in flight, client must NOT report stale mcp_draft busy state
+    expect(fetchLectureDetail).toHaveBeenCalledWith(77);
+    expect(api.post).not.toHaveBeenCalled();
+
+    // Backend completed the draft while SSE was down
+    await act(async () => {
+      resolveDetail({
+        id: 77,
+        title: "断线恢复课",
+        markdown: "# 断线恢复课\n\n## 第一单元\n\n草稿内容\n\n## 第二单元\n\n最终定稿",
+        pdf_path: null,
+        pdf_name: null,
+        created_at: "2026-12-06T06:00:00Z",
+        status: "completed",
+        error: null,
+        sections: [
+          { id: 10, title: "第一单元", level: 2, order: 1 },
+          { id: 11, title: "第二单元", level: 2, order: 2 },
+        ],
+        visual_blocks: [],
+        chats: [],
+      });
+      await pendingDetail;
+    });
+
+    await waitFor(() => {
+      expect(useWorkspaceStore.getState().activeDraft).toBeNull();
+      expect(useLectureStore.getState().status).toBe("completed");
+      expect(useLectureStore.getState().markdown).toContain("最终定稿");
+      expect(api.post).toHaveBeenCalledWith(
+        expect.stringContaining("/workspace/clients/"),
+        expect.objectContaining({
+          busy: false,
+          busy_reason: "none",
+          lecture_id: 77,
+          release_draft: false,
+        }),
+      );
+    });
+
+    stop();
+  });
+
+  it("静默刷新课程（PDF 未变）时准确对账重建后的章节 ID、避免 ID 复用串章并清理过期引用与重试请求", async () => {
+    const initialSections = [
+      { id: 1, title: "线性代数", level: 1, order: 1 },
+      { id: 2, title: "向量空间", level: 2, order: 2 },
+      { id: 3, title: "特征值", level: 2, order: 3 },
+    ];
+    useHistoryStore.getState().selectLecture(55);
+    useLectureStore.getState().setLecture(
+      55,
+      "线性代数",
+      "# 线性代数\n\n## 向量空间\n\n旧正文\n\n## 特征值\n\n旧特征值",
+      initialSections,
+      "completed",
+      [
+        {
+          source: { kind: "lecture", block_id: "blk-vec" },
+          section_id: 2,
+          start_line: 5,
+          end_line: 8,
+          kind: "visual",
+          template: null,
+        },
+      ],
+    );
+    usePDFStore.getState().setSection(2, "向量空间");
+    useChatStore.getState().setPending({
+      context: {
+        version: 1,
+        source: { kind: "lecture", block_id: "blk-vec" },
+        kind: "sandbox_state",
+        state: { summary: "向量图解", params: {}, metrics: {} },
+      },
+      sectionId: 2,
+      summary: "向量图解",
+    });
+    useChatStore.getState().setRetry({
+      lecture_id: 55,
+      section_id: 2,
+      question: "为什么基的个数唯一？",
+      request_id: "req-stale-1",
+    });
+
+    // Subcase A: MCP revision inserts a heading before "向量空间", SQLite reuses id=2 for "前置知识",
+    // while "向量空间" moves to id=3 (PDF unchanged!).
+    vi.mocked(fetchLectureDetail).mockResolvedValueOnce({
+      id: 55,
+      title: "线性代数",
+      markdown: "# 线性代数\n\n## 前置知识\n\n新增\n\n## 向量空间\n\n新正文\n\n## 特征值\n\n旧特征值",
+      pdf_path: null,
+      pdf_name: null,
+      created_at: "2026-12-06T06:00:00Z",
+      status: "completed",
+      error: null,
+      sections: [
+        { id: 1, title: "线性代数", level: 1, order: 1 },
+        { id: 2, title: "前置知识", level: 2, order: 2 },
+        { id: 3, title: "向量空间", level: 2, order: 3 },
+        { id: 4, title: "特征值", level: 2, order: 4 },
+      ],
+      visual_blocks: [
+        {
+          source: { kind: "lecture", block_id: "blk-vec" },
+          section_id: 3,
+          start_line: 9,
+          end_line: 12,
+          kind: "visual",
+          template: null,
+        },
+      ],
+      chats: [],
+    });
+
+    await LectureService.refreshQuiet(55);
+
+    expect(usePDFStore.getState().selectedSectionId).toBe(3);
+    expect(usePDFStore.getState().selectedSection).toBe("向量空间");
+    expect(useChatStore.getState().pending?.sectionId).toBe(3);
+    expect(useChatStore.getState().retry).toBeNull();
+
+    // Subcase B: Revision removes/renames "向量空间" and removes the diagram block.
+    useChatStore.getState().setRetry({
+      lecture_id: 55,
+      section_id: 3,
+      question: "旧追问",
+      request_id: "req-stale-2",
+    });
+    vi.mocked(fetchLectureDetail).mockResolvedValueOnce({
+      id: 55,
+      title: "线性代数",
+      markdown: "# 线性代数\n\n## 前置知识\n\n新增\n\n## 特征值\n\n新特征值",
+      pdf_path: null,
+      pdf_name: null,
+      created_at: "2026-12-06T06:00:00Z",
+      status: "completed",
+      error: null,
+      sections: [
+        { id: 10, title: "线性代数", level: 1, order: 1 },
+        { id: 11, title: "前置知识", level: 2, order: 2 },
+        { id: 12, title: "特征值", level: 2, order: 3 },
+      ],
+      visual_blocks: [],
+      chats: [],
+    });
+
+    await LectureService.refreshQuiet(55);
+
+    expect(usePDFStore.getState().selectedSectionId).toBeNull();
+    expect(usePDFStore.getState().selectedSection).toBe("");
+    expect(useChatStore.getState().pending).toBeNull();
+    expect(useChatStore.getState().retry).toBeNull();
   });
 });

@@ -1,4 +1,5 @@
 import api from "../api/axios";
+import { fetchLectureDetail } from "../api/lecture";
 import { useHistoryStore } from "../store/historyStore";
 import { useLectureStore } from "../store/lectureStore";
 import { usePracticeStore } from "../store/practiceStore";
@@ -73,12 +74,19 @@ function currentViewingLectureId(): number | null {
   );
 }
 
+function isNotFoundError(error: unknown): boolean {
+  return (error as { response?: { status?: number } })?.response?.status === 404;
+}
+
 class WorkspaceClient {
   private source: EventSource | null = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private stateTimer: ReturnType<typeof setTimeout> | null = null;
   private retryAttempt = 0;
   private active = false;
+  private reconciling = false;
+  private reconcileToken = 0;
+  private hasDisconnected = false;
   private navigateFn: ((to: string) => void) | null = null;
 
   private reportStateNow(releaseDraft = false): void {
@@ -104,12 +112,100 @@ class WorkspaceClient {
   }
 
   private scheduleStateReport(): void {
-    if (!this.active) return;
+    if (
+      !this.active ||
+      this.reconciling ||
+      !this.source ||
+      !useWorkspaceStore.getState().connected
+    ) {
+      return;
+    }
     if (this.stateTimer) clearTimeout(this.stateTimer);
     this.stateTimer = setTimeout(() => {
       this.stateTimer = null;
-      if (this.active) this.reportStateNow(false);
+      if (
+        this.active &&
+        !this.reconciling &&
+        this.source &&
+        useWorkspaceStore.getState().connected
+      ) {
+        this.reportStateNow(false);
+      }
     }, 120);
+  }
+
+  private async reconcileOnOpen(
+    source: EventSource,
+    token: number,
+    draftLectureId: number | null,
+    viewingLectureId: number | null,
+    wasReconnect: boolean,
+  ): Promise<void> {
+    const isStale = () =>
+      !this.active || this.source !== source || this.reconcileToken !== token;
+    let invalidatedLibrary = false;
+
+    try {
+      if (draftLectureId !== null) {
+        try {
+          const detail = await fetchLectureDetail(draftLectureId);
+          if (isStale()) return;
+
+          const ws = useWorkspaceStore.getState();
+          if (detail.status !== "draft") {
+            ws.clearActiveDraft(draftLectureId);
+            if (detail.status === "failed") {
+              ws.setDraftError(detail.error || "外部课程生成失败");
+            }
+            LectureService.applyQuietDetail(detail);
+            void LibraryService.invalidate();
+            invalidatedLibrary = true;
+          } else {
+            if (ws.activeDraft?.lectureId === draftLectureId && detail.title) {
+              ws.updateDraftProgress({
+                lectureId: draftLectureId,
+                title: detail.title,
+              });
+            }
+            LectureService.applyQuietDetail(detail);
+            if (wasReconnect) {
+              void LibraryService.invalidate();
+              invalidatedLibrary = true;
+            }
+          }
+        } catch (error) {
+          if (isStale()) return;
+          if (isNotFoundError(error)) {
+            useWorkspaceStore.getState().clearActiveDraft(draftLectureId);
+            LectureService.clearSelection(draftLectureId, "课程已移入回收站或不可用");
+            void LibraryService.invalidate();
+            invalidatedLibrary = true;
+          }
+        }
+      }
+
+      if (
+        viewingLectureId !== null &&
+        viewingLectureId !== draftLectureId &&
+        (wasReconnect ||
+          (useLectureStore.getState().id === viewingLectureId &&
+            useLectureStore.getState().status === "draft"))
+      ) {
+        await LectureService.refreshQuiet(viewingLectureId);
+        if (isStale()) return;
+      }
+
+      if (wasReconnect && !invalidatedLibrary) {
+        void LibraryService.invalidate();
+      }
+    } finally {
+      if (this.reconcileToken === token) {
+        this.reconciling = false;
+        if (this.active && this.source === source) {
+          this.reportStateNow(false);
+        }
+      }
+    }
   }
 
   private handleEvent(payload: WorkspaceSSEPayload): void {
@@ -229,7 +325,37 @@ class WorkspaceClient {
     source.onopen = () => {
       if (!this.active || this.source !== source) return;
       this.retryAttempt = 0;
+      const wasReconnect = this.hasDisconnected;
+      this.hasDisconnected = false;
+      const draft = useWorkspaceStore.getState().activeDraft;
+      const viewingId = currentViewingLectureId();
+      const viewingDraft =
+        viewingId !== null &&
+        useLectureStore.getState().id === viewingId &&
+        useLectureStore.getState().status === "draft";
+
+      if (draft || viewingDraft || (wasReconnect && viewingId !== null)) {
+        const token = ++this.reconcileToken;
+        this.reconciling = true;
+        if (this.stateTimer) {
+          clearTimeout(this.stateTimer);
+          this.stateTimer = null;
+        }
+        useWorkspaceStore.getState().setConnected(true);
+        void this.reconcileOnOpen(
+          source,
+          token,
+          draft?.lectureId ?? null,
+          viewingId,
+          wasReconnect,
+        );
+        return;
+      }
+
       useWorkspaceStore.getState().setConnected(true);
+      if (wasReconnect) {
+        void LibraryService.invalidate();
+      }
       this.reportStateNow(false);
     };
 
@@ -247,6 +373,11 @@ class WorkspaceClient {
       if (this.source !== source) return;
       source.close();
       this.source = null;
+      this.hasDisconnected = true;
+      if (this.stateTimer) {
+        clearTimeout(this.stateTimer);
+        this.stateTimer = null;
+      }
       useWorkspaceStore.getState().setConnected(false);
       if (!this.active) return;
       const delay = Math.min(1000 * 2 ** this.retryAttempt, 15000);
@@ -262,6 +393,9 @@ class WorkspaceClient {
     this.navigateFn = navigate;
     this.active = true;
     this.retryAttempt = 0;
+    this.reconciling = false;
+    this.hasDisconnected = false;
+    this.reconcileToken += 1;
 
     const unsubTask = useTaskStore.subscribe(() => this.scheduleStateReport());
     const unsubWorkspace = useWorkspaceStore.subscribe(() =>
@@ -279,6 +413,9 @@ class WorkspaceClient {
 
     return () => {
       this.active = false;
+      this.reconciling = false;
+      this.hasDisconnected = false;
+      this.reconcileToken += 1;
       this.navigateFn = null;
       if (this.reconnectTimer) {
         clearTimeout(this.reconnectTimer);

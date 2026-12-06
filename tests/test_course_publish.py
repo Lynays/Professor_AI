@@ -1,7 +1,11 @@
 """Unit tests for CoursePublishService: drafts, units, PDF tables, validation, revision, rollback."""
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, UTC
 import json
 from pathlib import Path
+import subprocess
+import sys
+import time
 
 import pymupdf
 import pytest
@@ -280,3 +284,142 @@ def test_create_draft_aligns_title_with_course_plan_and_exposes_expected_h1(publ
             + ("内容正文说明缓存命中与缺失机制。" * 60),
         )
         assert u1["unit_evaluation"]["breakdown"]["structure"] == 1.0
+
+
+def test_concurrent_cross_process_draft_upserts_preserve_all_units(publish_env):
+    sessions, tmp_path = publish_env
+    db_path = tmp_path / "publish.db"
+    md_dir = tmp_path / "markdown"
+    upload_dir = tmp_path / "uploads"
+
+    with sessions() as db:
+        created = CoursePublishService.create_draft(
+            db,
+            title="跨进程并发课",
+            topic_request="并发单元测试",
+            mode="custom",
+            total_units=4,
+            source_agent="codex",
+        )
+        lecture_id = created["lecture_id"]
+
+    start_at = time.time() + 0.4
+    worker_script = (
+        "import sys, time\n"
+        "from pathlib import Path\n"
+        "from sqlalchemy import create_engine\n"
+        "from sqlalchemy.orm import sessionmaker\n"
+        "from backend.config import settings\n"
+        "from backend.database.db import configure_sqlite_engine\n"
+        "from backend.services.course_publish_service import CoursePublishService\n"
+        "db_path, md_dir, upload_dir, lecture_id, unit_idx, start_at = (\n"
+        "    Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3]),\n"
+        "    int(sys.argv[4]), int(sys.argv[5]), float(sys.argv[6]),\n"
+        ")\n"
+        "settings.MARKDOWN_DIR = md_dir\n"
+        "settings.UPLOAD_DIR = upload_dir\n"
+        "engine = create_engine(f'sqlite:///{db_path}', connect_args={'check_same_thread': False, 'timeout': 10.0})\n"
+        "configure_sqlite_engine(engine)\n"
+        "Session = sessionmaker(bind=engine)\n"
+        "delay = start_at - time.time()\n"
+        "if delay > 0:\n"
+        "    time.sleep(delay)\n"
+        "heading = f'# 跨进程并发课\\n\\n' if unit_idx == 1 else ''\n"
+        "body = f'{heading}## 单元 {unit_idx}\\n\\n这是并发写入的独立单元 {unit_idx} 正文标记 UNIT_MARKER_{unit_idx}。'\n"
+        "with Session() as db:\n"
+        "    CoursePublishService.upsert_unit(db, lecture_id, unit_idx, markdown=body)\n"
+        "engine.dispose()\n"
+    )
+
+    procs = [
+        subprocess.Popen(
+            [
+                sys.executable,
+                "-c",
+                worker_script,
+                str(db_path),
+                str(md_dir),
+                str(upload_dir),
+                str(lecture_id),
+                str(unit_idx),
+                str(start_at),
+            ],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        for unit_idx in range(1, 5)
+    ]
+
+    for idx, proc in enumerate(procs, start=1):
+        out, err = proc.communicate(timeout=30)
+        assert proc.returncode == 0, f"Worker {idx} failed: stdout={out!r} stderr={err!r}"
+
+    meta = json.loads((md_dir / f"{lecture_id}.draft.json").read_text(encoding="utf-8"))
+    assert set(meta["units"].keys()) == {"1", "2", "3", "4"}
+
+    assembled = (md_dir / f"{lecture_id}.md").read_text(encoding="utf-8")
+    for unit_idx in range(1, 5):
+        assert f"UNIT_MARKER_{unit_idx}" in assembled
+    assert assembled.index("UNIT_MARKER_1") < assembled.index("UNIT_MARKER_2") < assembled.index("UNIT_MARKER_3") < assembled.index("UNIT_MARKER_4")
+
+    with sessions() as db:
+        sections = db.query(LectureSection).filter_by(lecture_id=lecture_id).order_by(LectureSection.order).all()
+        titles = [s.title for s in sections]
+        for unit_idx in range(1, 5):
+            assert f"单元 {unit_idx}" in titles
+
+
+def test_concurrent_thread_upsert_and_finalize_leaves_consistent_state(publish_env):
+    sessions, tmp_path = publish_env
+    md_dir = tmp_path / "markdown"
+
+    with sessions() as db:
+        created = CoursePublishService.create_draft(
+            db,
+            title="定稿并发课",
+            topic_request="定稿竞态测试",
+            mode="custom",
+            total_units=2,
+            source_agent="agy",
+        )
+        lecture_id = created["lecture_id"]
+        CoursePublishService.upsert_unit(
+            db,
+            lecture_id,
+            1,
+            markdown="# 定稿并发课\n\n## 第一单元\n\n基础内容。",
+        )
+
+    def do_upsert():
+        with sessions() as db:
+            try:
+                CoursePublishService.upsert_unit(
+                    db,
+                    lecture_id,
+                    2,
+                    markdown="## 第二单元\n\n补充内容 UNIT_2_OK。",
+                )
+                return "upserted"
+            except CoursePublishError as exc:
+                assert exc.code == "LECTURE_NOT_DRAFT"
+                return "rejected"
+
+    def do_finalize():
+        with sessions() as db:
+            res = CoursePublishService.finalize_lecture(db, lecture_id)
+            assert res["finalized"] is True
+            return "finalized"
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        f_upsert = pool.submit(do_upsert)
+        f_finalize = pool.submit(do_finalize)
+        upsert_outcome = f_upsert.result(timeout=15)
+        assert f_finalize.result(timeout=15) == "finalized"
+
+    # Regardless of serialization order, completed lecture must NEVER retain an orphaned .draft.json
+    assert not (md_dir / f"{lecture_id}.draft.json").exists()
+    final_md = (md_dir / f"{lecture_id}.md").read_text(encoding="utf-8")
+    assert "基础内容。" in final_md
+    if upsert_outcome == "upserted":
+        assert "UNIT_2_OK" in final_md

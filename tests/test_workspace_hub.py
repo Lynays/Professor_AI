@@ -247,3 +247,39 @@ def test_same_tab_fast_navigation_releases_old_draft_lease_without_leak(hub):
         assert attached70["type"] == "draft_attached" and attached70["lecture_id"] == 70
 
     asyncio.run(scenario())
+
+
+def test_stale_mcp_draft_heartbeat_without_lease_does_not_mark_window_busy(hub):
+    async def scenario():
+        tab = await hub.register_client("tab-reconnect", visible=True)
+        dispatched = await hub.dispatch(lecture_id=80, title="断线期间完成的课", total_units=2, source_agent="codex")
+        assert dispatched["decision"] == "reused_window"
+        _ = tab.queue.get_nowait()
+
+        # Browser SSE disconnects while MCP finishes the lecture and removes the lease
+        await hub.unregister_client("tab-reconnect", tab)
+        await hub.notify(event="lecture_completed", lecture_id=80, title="断线期间完成的课")
+        assert 80 not in hub.draft_leases
+
+        # Reconnected session has no live lease; even a stale mcp_draft busy report must NOT lock it busy
+        reconnected = await hub.register_client("tab-reconnect", lecture_id=80, visible=True)
+        assert reconnected.busy is False and reconnected.attached_lecture_id is None
+
+        state_resp = await hub.update_client_state(
+            "tab-reconnect",
+            busy=True,
+            busy_reason="mcp_draft",
+            lecture_id=80,
+            visible=True,
+        )
+        assert state_resp == {"ok": True, "registered": True, "active_draft": None}
+        assert reconnected.busy is False
+        assert reconnected.busy_reason == "none"
+        assert reconnected.attached_lecture_id is None
+
+        # Subsequent course must still reuse this idle window instead of falling back to background_only
+        next_dispatch = await hub.dispatch(lecture_id=81, title="后续新课", total_units=2, source_agent="agy")
+        assert next_dispatch["decision"] == "reused_window"
+        assert next_dispatch["client_id"] == "tab-reconnect"
+
+    asyncio.run(scenario())
