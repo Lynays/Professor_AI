@@ -12,7 +12,7 @@ const visual = [
 ].join("\n");
 
 const ellipse = '~~~interactive-block\n{"type":"experiment","template":"ellipse-rectangle-v1"}\n~~~';
-const sorting = readFileSync("e2e/fixtures/sorting.md", "utf8").trimEnd();
+const sorting = readFileSync("e2e/fixtures/sorting.md", "utf8").replace(/\r\n/g, "\n").trimEnd();
 function manifest(markdown: string, chatId?: number): VisualBlock[] {
   // These teaching fixtures use top-level fences. Production positions come from the API.
   const blocks: VisualBlock[] = [];
@@ -130,7 +130,7 @@ test("折叠、PDF、主题与追加回复保留各图的操作", async ({page})
   await page.getByRole("button", {name: "收起教材"}).click();
   await page.getByRole("button", {name: "查看教材"}).click();
   await expect(page.locator(".react-pdf__Page canvas")).toBeVisible();
-  await page.getByRole("button", {name: "书香"}).click();
+  await page.getByRole("button", {name: "夜读"}).click();
   const input = page.getByRole("textbox", {name: "课程问题"});
   await input.fill("再讲一步");
   await input.press("Enter");

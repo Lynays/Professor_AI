@@ -14,7 +14,7 @@ import { useAppearanceStore } from "../store/appearanceStore";
 beforeEach(() => {
   useLectureStore.getState().clear();
   usePDFStore.getState().setPDF("");
-  useAppearanceStore.getState().setTheme("classic");
+  useAppearanceStore.getState().setTheme("cashmere");
 });
 
 describe("parseInteractiveBlock 容错解析", () => {

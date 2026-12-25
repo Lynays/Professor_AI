@@ -86,73 +86,56 @@ export function parseVisualMetadata(rawCode: string): VisualMetadata {
   };
 }
 
+export type SandboxTheme = Appearance | "classic" | "scholar";
+
 export function resolveSandboxMode(
-  theme: Appearance,
+  theme: SandboxTheme,
   canvasMode: CanvasMode,
-): "dark" | "classic" | "scholar" {
-  return canvasMode === "dark" ? "dark" : theme;
+): "dark" | "cashmere" {
+  if (canvasMode === "dark" || theme === "obsidian") return "dark";
+  return "cashmere";
 }
 
 const SANDBOX_BASE_CSS = `
 :root,
-html[data-mode="classic"] {
-  --viz-bg: #faf8fd;
-  --viz-surface: #ffffff;
-  --viz-surface-2: #f1ecf8;
-  --viz-ink: #2f283d;
-  --viz-muted: #6f6680;
-  --viz-accent: #0f9d8a;
-  --viz-accent-strong: #0b7c6d;
-  --viz-accent-soft: rgba(15, 157, 138, 0.16);
-  --viz-secondary: #79539b;
-  --viz-axis: rgba(66, 56, 86, 0.56);
-  --viz-grid: rgba(118, 89, 143, 0.13);
-  --viz-line: rgba(118, 89, 143, 0.22);
-  --viz-track: rgba(118, 89, 143, 0.16);
-  --viz-thumb: #ffffff;
-  --viz-thumb-ring: rgba(15, 157, 138, 0.4);
-  --viz-font: Inter, -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
-  --viz-mono: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
-  color-scheme: light;
-}
-html[data-mode="scholar"] {
-  --viz-bg: #f8f6ee;
-  --viz-surface: #fdfbf6;
-  --viz-surface-2: #eeefe4;
-  --viz-ink: #2f3731;
-  --viz-muted: #646e61;
-  --viz-accent: #1f826d;
-  --viz-accent-strong: #176655;
-  --viz-accent-soft: rgba(31, 130, 109, 0.16);
-  --viz-secondary: #476353;
-  --viz-axis: rgba(52, 61, 54, 0.54);
-  --viz-grid: rgba(128, 122, 92, 0.15);
-  --viz-line: rgba(144, 124, 82, 0.24);
-  --viz-track: rgba(100, 110, 92, 0.18);
-  --viz-thumb: #fffdf8;
-  --viz-thumb-ring: rgba(31, 130, 109, 0.36);
-  --viz-font: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
-  --viz-mono: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+html[data-mode="cashmere"] {
+  --viz-bg: #F7F2EA;
+  --viz-surface: #FBF8F2;
+  --viz-surface-2: #EFE8DD;
+  --viz-ink: #241C16;
+  --viz-muted: #6E6055;
+  --viz-accent: #B44B2B;
+  --viz-accent-strong: #963B20;
+  --viz-accent-soft: rgba(180, 75, 43, 0.14);
+  --viz-secondary: #856133;
+  --viz-axis: rgba(54, 38, 24, 0.56);
+  --viz-grid: rgba(54, 38, 24, 0.11);
+  --viz-line: rgba(54, 38, 24, 0.20);
+  --viz-track: rgba(54, 38, 24, 0.15);
+  --viz-thumb: #FBF8F2;
+  --viz-thumb-ring: rgba(180, 75, 43, 0.34);
+  --viz-font: "Segoe UI Variable Text", "Noto Sans SC", "Source Han Sans SC", "PingFang SC", sans-serif;
+  --viz-mono: "Cascadia Code", "JetBrains Mono", Consolas, monospace;
   color-scheme: light;
 }
 html[data-mode="dark"] {
-  --viz-bg: #2f3134;
-  --viz-surface: #393c40;
-  --viz-surface-2: #43474c;
-  --viz-ink: #f2f4f7;
-  --viz-muted: #b5bcc4;
-  --viz-accent: #18b89c;
-  --viz-accent-strong: #2ad0b3;
-  --viz-accent-soft: rgba(24, 184, 156, 0.22);
-  --viz-secondary: #8fb4ff;
-  --viz-axis: rgba(240, 244, 248, 0.72);
-  --viz-grid: rgba(255, 255, 255, 0.12);
-  --viz-line: rgba(255, 255, 255, 0.17);
-  --viz-track: rgba(255, 255, 255, 0.15);
-  --viz-thumb: #ffffff;
-  --viz-thumb-ring: rgba(24, 184, 156, 0.45);
-  --viz-font: Inter, -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
-  --viz-mono: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+  --viz-bg: #16171D;
+  --viz-surface: #1E2028;
+  --viz-surface-2: #262934;
+  --viz-ink: #F2ECE2;
+  --viz-muted: #9B958B;
+  --viz-accent: #DFAC67;
+  --viz-accent-strong: #EABD7D;
+  --viz-accent-soft: rgba(223, 172, 103, 0.20);
+  --viz-secondary: #82A8E8;
+  --viz-axis: rgba(242, 236, 226, 0.68);
+  --viz-grid: rgba(242, 232, 215, 0.10);
+  --viz-line: rgba(242, 232, 215, 0.17);
+  --viz-track: rgba(242, 232, 215, 0.15);
+  --viz-thumb: #F2ECE2;
+  --viz-thumb-ring: rgba(223, 172, 103, 0.42);
+  --viz-font: "Segoe UI Variable Text", "Noto Sans SC", "Source Han Sans SC", "PingFang SC", sans-serif;
+  --viz-mono: "Cascadia Code", "JetBrains Mono", Consolas, monospace;
   color-scheme: dark;
 }
 *, *::before, *::after {
@@ -316,7 +299,7 @@ button:hover {
 
 export function buildSandboxDocument(
   meta: VisualMetadata,
-  options: { theme: Appearance; canvasMode: CanvasMode; instanceId: string },
+  options: { theme: SandboxTheme; canvasMode: CanvasMode; instanceId: string },
 ): string {
   const mode = resolveSandboxMode(options.theme, options.canvasMode);
   const safeId = JSON.stringify(options.instanceId);

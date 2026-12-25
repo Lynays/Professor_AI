@@ -8,6 +8,7 @@ interface Props {
   sectionId?: number;
   children: ReactNode;
 }
+
 export default function MarkdownSection({ level, sectionId, children }: Props) {
   const setSection = usePDFStore((state) => state.setSection);
   const selected = usePDFStore((state) => state.selectedSectionId);
@@ -15,24 +16,34 @@ export default function MarkdownSection({ level, sectionId, children }: Props) {
     state.sections.find((item) => item.id === sectionId),
   );
   const Tag = `h${level}` as "h1" | "h2" | "h3" | "h4" | "h5" | "h6";
+  const isActive = Boolean(sectionId && selected === sectionId);
+
   return (
     <Tag
       id={sectionId ? `section-${sectionId}` : undefined}
-      className={`markdownHeading heading${level}${sectionId && selected === sectionId ? " activeHeading" : ""}`}
+      className={`markdownHeading heading${level}${isActive ? " activeHeading" : ""}`}
     >
       {section ? (
-        <button
-          className="headingButton"
-          aria-pressed={selected === section.id}
-          title="选择此章节作为问答范围"
-          onClick={() => {
-            const chat = useChatStore.getState();
-            if (!chat.pending && selected !== section.id) chat.setRetry(null);
-            setSection(section.id, section.title);
-          }}
-        >
-          {children}
-        </button>
+        <span className="headingButton">
+          <button
+            type="button"
+            className="headingButtonContent"
+            aria-pressed={isActive}
+            title="选择此章节作为问答范围"
+            onClick={() => {
+              const chat = useChatStore.getState();
+              if (!chat.pending && selected !== section.id) chat.setRetry(null);
+              setSection(section.id, section.title);
+            }}
+          >
+            {children}
+          </button>
+          {level > 1 && (
+            <span className="headingFocusTag" aria-hidden="true">
+              {isActive ? "已聚焦" : "聚焦提问"}
+            </span>
+          )}
+        </span>
       ) : (
         children
       )}
