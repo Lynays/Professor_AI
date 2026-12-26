@@ -8,13 +8,12 @@ from fastapi import HTTPException
 from backend.core.interactive_guide import strip_interactive_blocks
 from backend.core.model_manager import ModelProviderError
 from backend.core.structured_output import parse_output
-from backend.teaching_templates.models import LectureReview
+from backend.teaching_templates.models import LectureReview, UNIT_PASS_SCORE
 from backend.workflows.models import REVIEW_FAILURE_PREFIX
 
 logger = logging.getLogger(__name__)
 
 UNIT_PASS_THRESHOLD = 0.88
-UNIT_PASS_SCORE = 88.0
 UNIT_WEIGHTS = {
     "chars": 0.40,
     "term_coverage": 0.25,
@@ -163,7 +162,25 @@ def _has_valid_unit_scores(review, unit_count):
     )
 
 
+def _review_targets(review, spec):
+    # affected_units is a summary. Require a low score, missing goal or
+    # located blocker before spending a unit's repair budget.
+    targets = {i for i, score in enumerate(review.unit_scores) if score < UNIT_PASS_SCORE}
+    missing = set(review.missing_goal_ids)
+    for item in review.findings:
+        if item.blocking:
+            targets.add(item.unit - 1)
+        if item.category == "missing_goal":
+            missing.add(item.goal_id)
+    targets.update(i for i, unit in enumerate(spec.units) if missing.intersection(unit.goal_ids))
+    return sorted(targets)
+
+
 def _semantic_failing_indexes(review, parts, spec):
+    if review.review_version == 2:
+        return _review_targets(review, spec)
+
+    # Preserve the original score-first repair policy for stored v1 reports.
     if _has_valid_unit_scores(review, len(spec.units)):
         return [i for i, score in enumerate(review.unit_scores) if score < UNIT_PASS_SCORE]
     det_issue_set = set(deterministic_issues(parts, spec))
@@ -194,6 +211,31 @@ def _semantic_failing_indexes(review, parts, spec):
                 targeted.append(i)
         return targeted
     return list(range(len(spec.units)))
+
+
+def _validate_review(review, spec):
+    count = len(spec.units)
+    goals = {goal.id for goal in spec.goals}
+    if review.review_version != 2 or not _has_valid_unit_scores(review, count):
+        raise ValueError("终审版本或单元分数无效")
+    if not goals.issuperset(review.missing_goal_ids) or any(
+        not 1 <= unit <= count for unit in review.affected_units
+    ):
+        raise ValueError("终审目标或单元编号无效")
+    for item in review.findings:
+        if item.unit > count or (item.goal_id is not None and item.goal_id not in goals):
+            raise ValueError("终审问题定位无效")
+        if item.category == "missing_goal" and item.goal_id not in spec.units[item.unit - 1].goal_ids:
+            raise ValueError("缺失目标与教学单元不符")
+    if not review.passed and not _review_targets(review, spec):
+        raise ValueError("终审结论冲突，无法确定问题严重程度或修订位置")
+
+
+def _incomplete_review(reason, parts, spec):
+    return LectureReview(
+        coverage_ok=False, scope_ok=False, examples_ok=False, coherence_ok=False,
+        issues=[f"{REVIEW_FAILURE_PREFIX}{reason}", *deterministic_issues(parts, spec)],
+    )
 
 
 async def write_course(flow):
@@ -286,7 +328,6 @@ async def write_course(flow):
         if state.lecture_audits >= 2:
             return state.lecture_review
         markdown = "\n\n".join(state.lecture_parts)
-        det_issues = deterministic_issues(state.lecture_parts, spec)
         unit_count = len(spec.units)
         try:
             result = await runner.arun("review-teaching-course" if spec.adaptive else "review-lecture", state.model_dump(), context={
@@ -294,58 +335,44 @@ async def write_course(flow):
                 "units": [u.model_dump() for u in spec.units],
                 "pdf_source": state.pdf_content if state.pdf_path else "没有上传 PDF。",
                 "review_instruction": (
-                    f"请按 1～{unit_count} 的顺序对每个教学单元独立打出 0～100 的综合达标分，填入 unit_scores"
-                    f"（长度必须等于 {unit_count}）。"
-                    f"放行标准：单个单元只要有 {int(UNIT_PASS_SCORE)}% 及以上内容满足本单元教学目标、"
-                    "事实准确性、示例质量、术语与衔接要求即视为通过（>= 88 分）。"
-                    "不要因个别轻微瑕疵（如单个术语格式偏差、少量字数浮动或措辞细节）将整体达标单元打回。"
-                    "仅将得分 < 88 的单元编号（1-based）写入 affected_units；"
-                    "若全部单元均 >= 88 分，四个 *_ok 应为 true 且 affected_units 为空。"
+                    f"使用 review_version=2。按单元顺序给出 {unit_count} 个 0～100 的 unit_scores。"
+                    f"通过须每项至少 {UNIT_PASS_SCORE:g} 分、四项 *_ok 均为 true，且无缺失目标、阻断问题或未核实事项。"
+                    "不论分数，事实错误、来源错误、必要目标遗漏均为 blocking，缺失目标用真实 ID 列入 missing_goal_ids。"
+                    "在 findings 逐项列出单元号、严重程度、类别、关联目标 ID（无则 null）、位置、依据和修复要求。"
+                    "仅轻微措辞或小幅长度偏差可记为 minor（wording 或 length），只写入 findings，不影响达标。"
+                    "issues 只列阻断或无法核实的问题。affected_units 列出低分、目标遗漏或 blocking 涉及的单元"
+                    f"（1～{unit_count}），不得因高分忽略问题。通过时 issues、missing_goal_ids、affected_units 均为空。"
                 ),
             }, schema=LectureReview)
             review = parse_output(result, LectureReview)
+            _validate_review(review, spec)
         except (ValueError, HTTPException) as exc:
             if isinstance(exc, HTTPException) and exc.status_code != 502 and not isinstance(exc, ModelProviderError):
                 raise
             detail = exc.detail if isinstance(exc, HTTPException) else str(exc)
             logger.warning("讲义审核输出异常，直接保留最后一次生成内容：%s", detail)
-            review = LectureReview(
-                coverage_ok=False, scope_ok=False, examples_ok=False, coherence_ok=False,
-                issues=[f"{REVIEW_FAILURE_PREFIX}{detail}", *det_issues],
-            )
-            state.lecture_review = review
+            review = _incomplete_review(detail, state.lecture_parts, spec)
             state.lecture_audits = 2
             state.review_incomplete = True
-            flow.save_partial()
-            return review
-        if review.unit_scores:
-            if _has_valid_unit_scores(review, unit_count):
-                review.unit_scores = [min(100.0, max(0.0, float(score))) for score in review.unit_scores]
-            else:
-                logger.warning(
-                    "讲义审核返回的 unit_scores 无效（期望 %d 个有限数值），退化为兼容审核模式：%s",
-                    unit_count, review.unit_scores,
-                )
-                review.unit_scores = []
-        valid_goal_ids = {g.id for g in spec.goals}
-        invalid_goals = [gid for gid in review.missing_goal_ids if gid not in valid_goal_ids]
-        invalid_units = [i for i in review.affected_units if i < 1 or i > unit_count]
-        if invalid_goals or invalid_units:
-            logger.warning("讲义审核返回了无效目标或单元编号，已忽略无效项：goals=%s, units=%s", invalid_goals, invalid_units)
-            review.missing_goal_ids = [gid for gid in review.missing_goal_ids if gid in valid_goal_ids]
-            review.affected_units = [i for i in review.affected_units if 1 <= i <= unit_count]
-        if det_issues:
-            review.issues.extend(det_issues)
-        state.lecture_review = review
-        state.lecture_audits += 1
-        flow.save_partial()
+        else:
+            review.issues.extend(
+                f"第 {item.unit} 单元 {item.location}：{item.evidence}；{item.repair}"
+                for item in review.findings if item.blocking
+            )
+            review.issues.extend(deterministic_issues(state.lecture_parts, spec))
+            state.lecture_audits += 1
+            state.review_incomplete = False
         return review
 
-    review = state.lecture_review or await audit()
+    if state.lecture_review is None:
+        state.lecture_review = await audit()
+        flow.save_partial()
+    review = state.lecture_review
     failing_indexes = _semantic_failing_indexes(review, state.lecture_parts, spec)
     if failing_indexes and state.lecture_audits < 2:
         previous_parts = list(state.lecture_parts)
         previous_review = review
+        resumed_repair = bool(state.repaired_units)
         previous_det_scores = {
             index: evaluate_unit(previous_parts[index], spec.units[index], index, previous_parts[:index], spec).score
             for index in failing_indexes
@@ -364,7 +391,8 @@ async def write_course(flow):
             _has_valid_unit_scores(previous_review, len(spec.units))
             and _has_valid_unit_scores(new_review, len(spec.units))
         )
-        for index in repaired_now:
+        # A verified fix for a blocker takes precedence over its old high score.
+        for index in repaired_now if not new_review.passed else ():
             if both_scored:
                 if new_review.unit_scores[index] < previous_review.unit_scores[index]:
                     logger.warning(
@@ -372,9 +400,8 @@ async def write_course(flow):
                         index + 1, previous_review.unit_scores[index], new_review.unit_scores[index],
                     )
                     state.lecture_parts[index] = previous_parts[index]
-                    new_review.unit_scores[index] = previous_review.unit_scores[index]
                     rolled_back = True
-            elif not new_review.passed:
+            else:
                 new_det_score = evaluate_unit(
                     state.lecture_parts[index], spec.units[index], index, state.lecture_parts[:index], spec
                 ).score
@@ -386,8 +413,14 @@ async def write_course(flow):
                     state.lecture_parts[index] = previous_parts[index]
                     rolled_back = True
         if rolled_back:
-            state.lecture_review = new_review
-            flow.save_partial()
+            if not resumed_repair and state.lecture_parts == previous_parts and not state.review_incomplete:
+                new_review = previous_review
+            else:
+                new_review = _incomplete_review("回滚后的正文未经完整复审", state.lecture_parts, spec)
+                state.review_incomplete = True
+        # Checkpoint the final text and its report together, never a discarded draft.
+        state.lecture_review = new_review
+        flow.save_partial()
         review = new_review
     if not review.passed:
         logger.warning(

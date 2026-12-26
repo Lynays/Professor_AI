@@ -262,7 +262,6 @@ def spec():
     return fill_style(universal_spec("微积分入门"), CoursePlan.model_validate(plan()))
 
 
-@pytest.mark.xfail(strict=True, raises=KnownGap, reason="Part 01: high scores mask missing goals and source errors")
 def test_review_conflict(spec):
     assert spec.units[0].goal_ids == ["G0"]
     parts = [sample_unit(spec, i) for i in range(6)]
@@ -272,8 +271,6 @@ def test_review_conflict(spec):
         missing_goal_ids=["G0"], issues=["第 1 单元来源有误"], affected_units=[1], unit_scores=[88] * 6,
     )
     selected = _semantic_failing_indexes(review, parts, spec)
-    if review.passed and selected == []:
-        raise KnownGap("passed=True, selected=[]")
     assert not review.passed and selected == [0]
 
 

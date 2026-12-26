@@ -242,7 +242,14 @@ class LectureService:
                     if topic.strip():
                         lecture.title = topic.strip()[:120]
                 MarkdownService.save_sections(db, lecture_id, markdown)
-                lecture.review_warning = REVIEW_INCOMPLETE_WARNING if getattr(workflow_state, "review_incomplete", False) else None
+                if spec.units:
+                    review = getattr(workflow_state, "lecture_review", None)
+                    if review is None or workflow_state.review_incomplete:
+                        lecture.review_warning = REVIEW_INCOMPLETE_WARNING
+                    elif not review.passed:
+                        lecture.review_warning = "讲义已生成，有待修订"
+                    else:
+                        lecture.review_warning = None
                 lecture.status, job.status = "completed", "completed"
             completed = True
             ProgressStore.push(task_id, cls._result(lecture, markdown, payload["pdf_name"]))
