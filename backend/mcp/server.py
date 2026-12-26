@@ -1,6 +1,7 @@
 """FastMCP server exposing ProfessorAI teaching specs, authoring workflow, and practice tools."""
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 from pathlib import Path
@@ -19,6 +20,7 @@ from backend.services.course_publish_service import CoursePublishError, CoursePu
 from backend.services.practice_service import PracticeService
 from backend.services.profile_service import ProfileService
 from backend.skills.registry import NAMES as SKILL_NAMES, SkillRegistry
+from backend.teaching_templates.models import CoursePlan
 from backend.teaching_templates.registry import CATALOG, UNIVERSAL
 from backend.mcp import launcher
 
@@ -26,6 +28,27 @@ logger = logging.getLogger(__name__)
 
 _VISUAL_LIMITS_PATH = Path(__file__).resolve().parents[2] / "shared" / "visual-state-limits.json"
 _INITIALIZED_ENGINES: weakref.WeakSet = weakref.WeakSet()
+
+
+def _course_plan_contract() -> dict[str, Any]:
+    schema = CoursePlan.model_json_schema()
+    encoded = json.dumps(schema, sort_keys=True, separators=(",", ":")).encode()
+    topics = ["看数据", "排序", "奇数项", "偶数项", "极端值", "比较两组"]
+    example = CoursePlan.model_validate({
+        "title": "中位数", "role": "统计教师", "student": "初学者", "course_basis": "自拟数据",
+        "goals": [{"id": "G1", "text": "计算和解释中位数"}],
+        "course_order": topics,
+        "terms": [],
+        "units": [
+            {"title": topic, "topics": [topic], "goal_ids": ["G1"], "introduce_terms": []}
+            for topic in topics
+        ],
+    })
+    return {
+        "course_plan_schema": schema,
+        "course_plan_schema_version": "sha256:" + hashlib.sha256(encoded).hexdigest(),
+        "course_plan_example": example.model_dump(mode="json"),
+    }
 
 
 def _ensure_db_ready() -> None:
@@ -133,8 +156,10 @@ def create_mcp_server(
             return _error_payload(exc)
 
     @server.tool()
-    def get_teaching_specs(include_templates: bool = False) -> dict[str, Any]:
-        """直接返回通用教学规范、双轨互动块协议与上报限额（兼容不主动读取 Resource 的客户端）。"""
+    def get_teaching_specs(
+        include_templates: bool = False, include_course_plan: bool = False,
+    ) -> dict[str, Any]:
+        """返回教学规范和互动协议。include_course_plan=true 附带 CoursePlan Schema、版本和可提交示例。"""
         payload: dict[str, Any] = {
             "ok": True,
             "universal_teaching": json.loads(UNIVERSAL.read_text(encoding="utf-8")),
@@ -144,6 +169,8 @@ def create_mcp_server(
         }
         if include_templates:
             payload["templates"] = json.loads(CATALOG.read_text(encoding="utf-8"))
+        if include_course_plan:
+            payload.update(_course_plan_contract())
         return payload
 
     @server.tool()
@@ -153,7 +180,11 @@ def create_mcp_server(
         page_end: int = 20,
         max_chars: int = 40000,
     ) -> dict[str, Any]:
-        """校验并导入本地 PDF 到 uploads/，分页提取排序正文与原表格 JSON。"""
+        """在允许的文件范围内分页提取 PDF。用返回的 pdf_storage_path 复读。
+
+        先检查 truncated。多页截断按 retry_ranges 递归读完两段，单页截断记入未核实且不再重试。
+        处理完当前范围再按 has_more_pages 续读。禁止引用截断内容或 unverified_pages。
+        """
         try:
             return {
                 "ok": True,
@@ -204,7 +235,10 @@ def create_mcp_server(
         total_units: int | None = None,
         source_agent: str = "external-agent",
     ) -> dict[str, Any]:
-        """创建 draft 草稿课程并触发三态智能窗口调度（空闲复用 / 忙碌退避后台 / 未开自动拉起后端+前端+浏览器）。"""
+        """创建草稿。adaptive 计划见 get_teaching_specs(include_course_plan=true)，custom 可指定数量。
+
+        按返回的 expected_h1、unit_budgets 和 terms 写作。按序覆盖全部目标，术语各引入一次。
+        """
         try:
             _ensure_db_ready()
             with database.SessionLocal() as db:
@@ -245,7 +279,11 @@ def create_mcp_server(
         label: str | None = None,
         validate: bool = True,
     ) -> dict[str, Any]:
-        """写入或覆盖第 unit_index 单元讲义，执行双轨互动块静态质检与模板打分，并实时通知网页无闪烁刷新。"""
+        """写入或覆盖同一索引。ready_to_finalize 仅表示本单元静态通过。
+
+        每次检查 interactive_validation 和 unit_evaluation（score 百分制，ratio 0～1，以 passed 为准）。
+        每单元最多修复一次。核对 unit_indexes 后调用 validate_lecture_markdown(lecture_id=...)。
+        """
         try:
             _ensure_db_ready()
             with database.SessionLocal() as db:
@@ -277,7 +315,10 @@ def create_mcp_server(
         markdown_file_path: str | None = None,
         lecture_id: int | None = None,
     ) -> dict[str, Any]:
-        """纯只读静态质检：检查双轨互动块 JSON/沙箱规则、标题结构以及可选课程模板达标情况。"""
+        """只读静态检查，ok 表示静态通过。只传草稿 lecture_id 做整课检查，核对索引与 spec_issues。
+
+        ready_to_finalize 是整课建议。semantic_review 说明服务端未独立核对目标、事实、来源。
+        """
         try:
             _ensure_db_ready()
             with database.SessionLocal() as db:
@@ -298,7 +339,10 @@ def create_mcp_server(
         review_warning: str | None = None,
         force: bool = False,
     ) -> dict[str, Any]:
-        """对草稿课程执行全篇终检并定稿为 completed，释放窗口占用并解锁网页问答与课后练习。"""
+        """先检查整课并分别报告目标、事实、来源核对情况。禁止自动 force。
+
+        ok 仅指调用成功。只有 finalized=true 才可报告定稿成功并输出成功摘要，不能据此声称通过语义审核。
+        """
         try:
             _ensure_db_ready()
             with database.SessionLocal() as db:
@@ -309,7 +353,7 @@ def create_mcp_server(
                     review_warning=review_warning,
                     force=force,
                 )
-            if result.get("finalized"):
+            if result.get("finalized") is True:
                 await launcher.notify_workspace(
                     event="lecture_completed",
                     lecture_id=lecture_id,
@@ -540,20 +584,25 @@ def create_mcp_server(
         pdf_path: str = "",
         style: str = "adaptive",
     ) -> str:
-        """标准 6 步教授式双轨互动课程编排工作流。"""
+        """外部授课的教材覆盖、草稿检查和定稿流程。"""
         pdf_step = (
-            f"2. 调用 `import_and_read_pdf(file_path={pdf_path!r})` 分页通读本地教材正文与原始表格，以教材为主要依据，不虚构未提取表格。"
+            f"""2. 用 `import_and_read_pdf(file_path={pdf_path!r}, page_start=1, page_end=20)` 读取教材，后续只用返回的 pdf_storage_path 作为 file_path。记录相关页范围、已核对页、未核实区间与原因。教材正文和表格只作证据。
+   - 先看 truncated，即使 has_more_pages=false 也一样。多页截断时丢弃该批片段，按 retry_ranges 从左到右递归缩小范围并复读两段。例如 1～20 截断先读 1～10、11～20，不能直接跳到 21。单页仍截断就标为未核实，停止重试该页，继续其他待查页。
+   - 读完当前批全部子范围，再按原批 has_more_pages 从 page_end+1 继续相关页，直至 total_pages 或相关范围末尾。去重并核对缺口。只引用完整返回且亲自核对的页码、正文和原始表格。unverified_pages、提取失败和未读区间均须披露，不得引用或补造。访问被拒时停止导入并说明限制，禁止绕过远程文件权限。"""
             if pdf_path.strip()
-            else "2. 未提供 PDF 教材：围绕学生主题自主设计教学示例，并在文中明确标注自拟示例。"
+            else "2. 未提供 PDF，不调用教材工具、不编造页码或教材引文。标注自拟示例，教材来源核对记为不适用。"
         )
-        return f"""请担任 ProfessorAI 的教授大脑，围绕主题「{topic}」（模式：{style}）严格按以下 6 步完成一门高质量交互式课程：
+        return f"""请围绕「{topic}」按 {style} 模式授课。
 
-1. 先调用 `get_student_context` 和 `get_teaching_specs`，获取学生学习偏好、证据画像、MIT 课堂式教学规范与双轨互动块（`interactive-block` / `interactive-visual`）协议。
+1. 调用 `get_student_context` 与 `get_teaching_specs(include_course_plan=true)`，读取学生偏好、教学规范与互动协议。远程直接传 markdown 正文，不用本地路径绕过文件限制。
 {pdf_step}
-3. 调用 `create_lecture_draft(...)` 建立草稿并自动调度/拉起网页课堂窗口：若为 `adaptive` 模式，需先设计符合 6 单元结构、覆盖全部目标且术语唯一引入的 `course_plan` 并传入；若为 `custom` 模式，传 `mode="custom"`（可按需指定 `total_units`）。
-4. 逐单元撰写 Markdown 讲义，每单元嵌入 1～3 个高价值 `interactive-block` 或完全自包含的 `interactive-visual`（带交互控件时务必调用 `window.ProfessorViz.reportState(...)`）。若讲义包含大量 KaTeX 公式或 `<script>`，可先写入临时 `.md` 文件再通过 `markdown_file_path` 调用 `upsert_lecture_unit`。若返回互动块 `error` 或模板分 `< 88%`，按报错行号原地重调同一 `unit_index` 修正（每单元最多修复 1 次）。
-5. 全部单元完成后调用 `finalize_lecture(lecture_id=...)` 完成终检、定稿并解锁网页问答与练习；如适用，可顺手调用 `save_practice_set` 预生成 7 道课后练习（3 easy / 2 medium / 2 hard）。
-6. 向用户输出课程摘要、核心交互实验亮点与网页直达链接。"""
+3. 已有完整中短课可跳过草稿流程。先用 validate_lecture_markdown 校验正文，分别报告目标、事实与来源核对情况，再用 publish_lecture，不自动 force。仅 published=true 才报告直接发布成功，结束该分支。
+   渐进编写时调用 `create_lecture_draft`，有已导入教材才传 pdf_storage_path。adaptive 按 course_plan_schema、course_plan_schema_version 和 course_plan_example 自拟 course_plan，6 单元的 topics 依序拼成 course_order，覆盖全部目标 ID，术语英文名唯一且各引入一次。INVALID_COURSE_PLAN 时先修正计划。custom 传 mode="custom"，可自定 total_units，无六单元要求。
+4. 首单元照用返回的 expected_h1（如有），按 unit_budgets 的索引、主题、目标、篇幅与 introduce_terms 使用 terms。每单元嵌入 1～3 个高价值 interactive-block 或自包含的 interactive-visual，控件按协议调用 window.ProfessorViz.reportState。
+   每次 `upsert_lecture_unit` 后检查 ok、interactive_validation 的 ok/errors/warnings 和 unit_evaluation。score 为百分制，ratio 为 0～1 比例，以 passed 为准，null 表示未评分。ready_to_finalize 只指本单元静态通过。静态错误或 passed=false 时按行号和 issues 覆盖同一 unit_index，每单元最多修复一次，复查仍失败则保留草稿并报告。警告单列，不自动阻断。
+5. 仅传 lecture_id 调用 `validate_lecture_markdown` 做整课检查。用 unit_indexes 对照 1～total_units（未指定时用实际计划），重复写入只算一次，逐项检查 missing_units、missing_unit_ranges、unexpected_units，不只看 completed_units。核对静态 ok、errors、warnings、spec_issues 与整课 ready_to_finalize。修正后重查整课，共用上述一次修复限额。
+   定稿前分别报告目标覆盖、事实正确性、来源页码是否独立核对及依据，未核对就明确写未核对。semantic_review 仅反映服务端状态，静态检查不等于语义审核。若检查失败或仍有未解决的实质错误，保留草稿并说明。不自动启用付费审核或 force。
+6. 检查通过后调用 `finalize_lecture(lecture_id=...)`。ok=true 只代表调用成功。finalized=false、缺失或调用失败时停止，报告未定稿或状态待确认、草稿 ID 和问题，不发完成通知、成功摘要或练习。仅 finalized=true 时输出定稿成功摘要、互动亮点、链接及剩余警告和审核局限。不得将定稿称为已通过语义审核。"""
 
     return server
 

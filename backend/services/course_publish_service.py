@@ -25,7 +25,7 @@ from backend.services.lecture_lifecycle_service import LectureLifecycleService
 from backend.services.markdown_service import MarkdownService
 from backend.services.profile_service import ProfileService
 from backend.services.visual_blocks import TeachingMarkdown, chat_detail
-from backend.teaching_templates.models import CoursePlan
+from backend.teaching_templates.models import CoursePlan, TeachingSpec
 from backend.teaching_templates.planner import fill_style
 from backend.teaching_templates.registry import course_prompt, course_spec, universal_spec
 from backend.teaching_templates.writer import character_count, deterministic_issues, evaluate_unit
@@ -296,6 +296,70 @@ def _assemble_units(units: dict[str, str]) -> str:
     return "\n\n".join(ordered)
 
 
+def _draft_text(lecture: Lecture, meta: dict[str, Any]) -> str:
+    if units := meta.get("units"):
+        return _assemble_units(units)
+    return read_markdown(lecture) if lecture.markdown_path else ""
+
+
+def _review_status() -> dict[str, str]:
+    # Neither template scores nor an external review_warning attest to a semantic audit.
+    return dict.fromkeys(("goals", "facts", "sources"), "not_reviewed")
+
+
+def _unit_coverage(units: dict[str, str], total: int | None) -> dict[str, Any]:
+    indexes = sorted(int(key) for key, text in units.items() if text.strip())
+    # An open-ended custom draft has no declared last unit. Still surface internal gaps.
+    end = total if total is not None else max(indexes, default=0)
+    # Both total_units and custom indexes are client supplied. Never expand a
+    # sparse range into an unbounded response.
+    gaps = []
+    start = 1
+    for index in indexes:
+        if index > end:
+            break
+        if index > start:
+            gaps.append([start, index - 1])
+        start = index + 1
+    if start <= end:
+        gaps.append([start, end])
+    missing_count = sum(hi - lo + 1 for lo, hi in gaps)
+    missing = [i for lo, hi in gaps for i in range(lo, hi + 1)] if missing_count <= 1000 else None
+    extra = [i for i in indexes if i > end]
+    return {
+        "unit_indexes": indexes,
+        "total_units": total,
+        "missing_units": missing,
+        "missing_unit_ranges": gaps,
+        "unexpected_units": extra,
+        "indexes_complete": bool(indexes) and not gaps and not extra,
+    }
+
+
+def _draft_checks(text: str, spec: TeachingSpec, meta: dict[str, Any]) -> dict[str, Any]:
+    """Read-only preflight and finalization use the same assembled draft and index mapping."""
+    report = validate_markdown_content(text)
+    units = meta.get("units", {})
+    coverage = _unit_coverage(units, len(spec.units) or meta.get("total_units"))
+    issues = []
+    if spec.units:
+        # Do not shift unit 5 into slot 4 when an earlier unit is missing.
+        parts = [units.get(str(i), "").strip() for i in range(1, len(spec.units) + 1)]
+        issues = deterministic_issues(parts, spec)
+    # Preserve the original publication policy. Custom counts and template quality
+    # are authoring advice, not additional server-side vetoes.
+    missing_required = bool(units) and any(str(i) not in units for i in range(1, len(spec.units) + 1))
+    return {
+        **report.model_dump(),
+        **coverage,
+        "spec_issues": issues,
+        "ready_to_finalize": report.ok and coverage["indexes_complete"] and not issues,
+        "readiness_scope": "course",
+        "would_block_without_force": not report.ok or missing_required,
+        "semantic_review": _review_status(),
+    }
+
+
 def _set_source_metadata(lecture: Lecture, source_type: str, source_agent: str | None) -> None:
     if hasattr(lecture, "source_type"):
         lecture.source_type = source_type
@@ -448,23 +512,28 @@ class CoursePublishService:
                 actual_end = min(page_end, total_pages)
                 chunks: list[str] = []
                 has_content = False
+                unavailable_pages = []
                 for index in range(page_start - 1, actual_end):
                     page = document[index]
                     text = page.get_text(sort=True)
-                    has_content |= bool(text.strip())
+                    page_has_content = bool(text.strip())
                     try:
                         tables = [table.extract() for table in page.find_tables().tables]
                     except Exception:
                         tables = []
+                        unavailable_pages.append(index + 1)
                         text += "\n[Table extraction unavailable; do not invent source table rows.]"
                     if tables:
                         text += "\n[Source tables, verbatim cells]\n" + json.dumps(tables, ensure_ascii=False)
-                        has_content |= any(
+                        page_has_content |= any(
                             cell and str(cell).strip()
                             for table in tables
                             for row in table
                             for cell in row
                         )
+                    has_content |= page_has_content
+                    if not page_has_content and index + 1 not in unavailable_pages:
+                        unavailable_pages.append(index + 1)
                     chunks.append(f"[Page {index + 1}]\n{text}")
                 content = "\n".join(chunks)
                 if not has_content:
@@ -475,8 +544,14 @@ class CoursePublishService:
             raise CoursePublishError("INVALID_PDF", f"PDF 解析失败：{exc}") from exc
 
         truncated = len(content) > max_chars
+        retry_ranges = []
         if truncated:
             content = content[:max_chars]
+            if page_start < actual_end:
+                middle = (page_start + actual_end) // 2
+                retry_ranges = [[page_start, middle], [middle + 1, actual_end]]
+            else:
+                unavailable_pages = [page_start]
 
         return {
             "pdf_storage_path": str(stored_path),
@@ -486,6 +561,9 @@ class CoursePublishService:
             "page_end": actual_end,
             "has_more_pages": actual_end < total_pages,
             "truncated": truncated,
+            "retry_ranges": retry_ranges,
+            "unverified_pages": unavailable_pages,
+            "next_page_start": actual_end + 1 if not retry_ranges and actual_end < total_pages else None,
             "content": content,
         }
 
@@ -616,10 +694,9 @@ class CoursePublishService:
 
             meta = _load_draft_meta(lecture_id)
             units: dict[str, str] = dict(meta.get("units", {}))
-            previous = [units[str(i)] for i in range(1, unit_index) if str(i) in units]
-
             unit_evaluation: dict[str, Any] | None = None
             if spec.units and 1 <= unit_index <= len(spec.units):
+                previous = [units[str(i)] for i in range(1, unit_index) if str(i) in units]
                 ev = evaluate_unit(unit_md, spec.units[unit_index - 1], unit_index - 1, previous, spec)
                 unit_evaluation = {
                     "score": round(ev.score * 100, 1),
@@ -663,10 +740,12 @@ class CoursePublishService:
             "title": lecture_title,
             "unit_index": unit_index,
             "completed_units": completed_units,
-            "total_units": total_units,
+            **_unit_coverage(units, total_units),
             "unit_evaluation": unit_evaluation,
             "interactive_validation": report.model_dump() if report else None,
-            "ready_to_finalize": report.ok if report else True,
+            "ready_to_finalize": report.ok if report else False,
+            "readiness_scope": "unit_static",
+            "semantic_review": _review_status(),
             "char_count": character_count(assembled),
             "url": lecture_web_url(lecture_id),
         }
@@ -681,18 +760,14 @@ class CoursePublishService:
         allow_local_file_paths: bool = True,
     ) -> dict[str, Any]:
         spec = None
-        parts: list[str] | None = None
         if lecture_id is not None:
             lecture = _get_accessible_or_raise(db, lecture_id)
             spec = course_spec(lecture.prompt)
             if markdown is None and not (markdown_file_path and str(markdown_file_path).strip()):
-                meta_path = _draft_meta_path(lecture_id)
-                if lecture.status == "draft" and meta_path.is_file():
+                if lecture.status == "draft":
                     meta = _load_draft_meta(lecture_id)
-                    units = meta.get("units", {})
-                    parts = [units[k] for k in sorted(units.keys(), key=int)]
-                    text = _assemble_units(units)
-                elif lecture.markdown_path:
+                    return _draft_checks(_draft_text(lecture, meta), spec, meta)
+                if lecture.markdown_path:
                     text = read_markdown(lecture)
                 else:
                     text = ""
@@ -712,11 +787,7 @@ class CoursePublishService:
         report = validate_markdown_content(text)
         result = report.model_dump()
         if spec is not None and spec.id != "custom":
-            result["spec_issues"] = (
-                deterministic_issues(parts, spec)
-                if parts is not None and spec.units
-                else deterministic_issues(text, spec)
-            )
+            result["spec_issues"] = deterministic_issues(text, spec)
         return result
 
     @staticmethod
@@ -736,36 +807,26 @@ class CoursePublishService:
                     f"课程 {lecture_id} 当前状态为 '{lecture.status}'，仅 draft 草稿可执行定稿。",
                 )
             spec = course_spec(lecture.prompt)
-            meta_path = _draft_meta_path(lecture_id)
-            meta = _load_draft_meta(lecture_id) if meta_path.is_file() else {"units": {}}
-            units: dict[str, str] = meta.get("units", {})
-            if units:
-                assembled = _assemble_units(units)
-            elif lecture.markdown_path:
-                assembled = read_markdown(lecture)
-            else:
-                assembled = ""
+            meta = _load_draft_meta(lecture_id)
+            assembled = _draft_text(lecture, meta)
             current_title = lecture.title or "未命名课程"
             db.rollback()
 
             if not assembled.strip():
                 raise CoursePublishError("INVALID_INPUT", "草稿内容为空，请先通过 upsert_lecture_unit 写入至少一个单元。")
 
-            report = validate_markdown_content(assembled)
-            missing_units: list[int] = []
-            if spec.units and units:
-                missing_units = [idx for idx in range(1, len(spec.units) + 1) if str(idx) not in units]
-
-            if (not report.ok or missing_units) and not force:
+            checks = _draft_checks(assembled, spec, meta)
+            # The MCP wrapper's ok describes the tool call, even on refusal.
+            checks["static_ok"] = checks.pop("ok")
+            checks["forced"] = bool(force and checks["would_block_without_force"])
+            if checks["would_block_without_force"] and not force:
                 return {
+                    **checks,
                     "finalized": False,
                     "lecture_id": lecture_id,
                     "title": current_title,
                     "status": "draft",
-                    "missing_units": missing_units,
-                    "errors": [issue.model_dump() for issue in report.errors],
-                    "warnings": [issue.model_dump() for issue in report.warnings],
-                    "stats": report.stats,
+                    "message": "未定稿，草稿已保留。请检查 errors 和 missing_units。",
                 }
 
             md_path = settings.MARKDOWN_DIR / f"{lecture_id}.md"
@@ -789,15 +850,14 @@ class CoursePublishService:
                 live.error = None
                 final_title = live.title or current_title
 
-            meta_path.unlink(missing_ok=True)
+            _draft_meta_path(lecture_id).unlink(missing_ok=True)
             return {
+                **checks,
                 "finalized": True,
                 "lecture_id": lecture_id,
                 "title": final_title,
                 "status": "completed",
                 "url": lecture_web_url(lecture_id),
-                "stats": report.stats,
-                "warnings": [issue.model_dump() for issue in report.warnings],
             }
 
     @staticmethod
