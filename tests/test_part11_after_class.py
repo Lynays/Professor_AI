@@ -1,40 +1,33 @@
 """Part 11. Exercise the HTTP and SDK boundaries using only synthetic course data."""
-from dataclasses import replace
+import asyncio
 import json
 
 import pytest
 from fastapi import HTTPException
 
+from backend.config import settings
 from backend.database.models import ChatHistory, Lecture, Practice, PracticeQuestion, StudentProfile
+from backend.mcp.server import create_mcp_server
 from backend.runtime.agent_manager import AgentManager
 from backend.services.practice_service import PracticeService
 from backend.services.profile_service import ProfileService
-from backend.skills.registry import MANIFEST, SkillRegistry
+from backend.skills.registry import MANIFEST
 from backend.teaching_templates.registry import course_prompt, resolve_request
 from test_gemini_integration import (
-    GEMINI_HOST, GEMINI_KEY, GEMINI_MODEL, completion, gemini_system, mock_transport, post_settings,
+    GEMINI_HOST, GEMINI_KEY, GEMINI_MODEL, ROUTER_MODEL, completion, gemini_system, mock_transport, post_settings,
 )
+from test_outline_mapping import lesson, report
 from test_phase1 import FakeCrew, make_lecture, practice_output, system
+from test_phase2_mcp import _parse_tool_result
 from test_teaching_templates import selection
 from test_visual_context import ELLIPSE, SORT
+from test_writing_delivery import _messages, _result
 
 
 @pytest.fixture
-def after_class_v2(monkeypatch):
-    """Preview the integrator's four task selections without editing the shared registry."""
-    names = ("answer-question", "generate-practice", "evaluate-answers", "update-learning-profile")
-    for name in names:
-        if MANIFEST[name].task == "SKILL.md":
-            monkeypatch.setitem(MANIFEST, name, replace(MANIFEST[name], task="v2.md"))
-    SkillRegistry.load.cache_clear()
-    try:
-        yield
-    finally:
-        SkillRegistry.load.cache_clear()
-
-
-@pytest.fixture
-def sdk(gemini_system, after_class_v2, monkeypatch):
+def sdk(gemini_system, monkeypatch):
+    for name in ("answer-question", "generate-practice", "evaluate-answers", "update-learning-profile"):
+        assert MANIFEST[name].task == "v2.md"
     client, sessions, root = gemini_system
     calls, replies = [], []
 
@@ -111,6 +104,140 @@ def test_qa_scope_history_and_current_visual_at_sdk(sdk):
     foreign = dict(clicked, lecture_id=other, section_id=other_section, request_id="wrong-course")
     assert client.post("/api/chat", json=foreign).status_code == 409
     assert len(calls) == 6
+
+
+@pytest.mark.parametrize("provider,model,host", [
+    ("gemini", GEMINI_MODEL, GEMINI_HOST),
+    ("openrouter", ROUTER_MODEL, "openrouter.ai"),
+    ("ollama", "llama3.2", "ollama.test"),
+])
+def test_mcp_revision_does_not_reassign_chat_history(gemini_system, monkeypatch, provider, model, host):
+    client, sessions, _ = gemini_system
+    monkeypatch.setattr(settings, "OLLAMA_BASE_URL", "http://ollama.test")
+    original = "# 线性代数\n## 向量空间\n向量的运算。\n## 特征值\n特征方程。"
+    messages = []
+
+    def respond(request):
+        name, message, _ = _messages(request, host)
+        if "Current Section:" in message:
+            messages.append(message)
+            return completion(model, "Final Answer: 本轮解释")
+        if name is None:
+            return completion(model, "Final Answer: " + original)
+        reply = {
+            "TeachingRequest": dict(topic="线性代数"),
+            "Dependencies": dict(prerequisites=[]),
+            "TeachingOutline": dict(mapping_version=2, lesson_flow=[lesson("线性代数")]),
+            "OutlineReview": report(),
+            "LectureReview": dict(coverage_ok=True, scope_ok=True, examples_ok=True, coherence_ok=True),
+        }[name]
+        return completion(model, json.dumps(reply, ensure_ascii=False))
+
+    mock_transport(monkeypatch, respond)
+    assert post_settings(client, provider, model, "synthetic").status_code == 200
+    task = client.post("/api/lecture", data=dict(
+        prompt="线性代数", model=model, provider=provider, api_key="synthetic",
+    )).json()["task_id"]
+    assert _result(client, task) == original  # HTTP/SSE through to the persisted lecture
+    course = client.get(f"/api/lecture/tasks/{task}").json()["lecture_id"]
+    mcp = create_mcp_server()
+
+    def detail():
+        return client.get(f"/api/lecture/{course}").json()
+
+    def ask(section, question, **kwargs):
+        response = client.post("/api/chat", json=dict(
+            lecture_id=course, section_id=section, question=question, **kwargs))
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    def history():
+        turns = json.loads(messages[-1].split("最近对话（从早到晚，仅用于理解疑问）：\n", 1)[1].splitlines()[0])
+        return [turn["question"] for turn in turns]
+
+    _, vector, eigen = [s["id"] for s in detail()["sections"]]
+    first = ask(vector, "向量数据 [8,13]", request_id="vector-original")
+    ask(eigen, "特征数据 [21,34]")
+    assert history() == []
+    before = detail()["chats"]
+    revised = original.replace("## 向量空间", "## 前置知识\n矩阵。\n## 向量空间").replace(
+        "向量的运算。", "向量的运算。\n" + ELLIPSE)
+    result = _parse_tool_result(asyncio.run(mcp.call_tool(
+        "revise_lecture", dict(lecture_id=course, markdown=revised))))
+    assert result["ok"] and result["revised"]
+    current = detail()
+    _, intro, moved_vector, moved_eigen = [s["id"] for s in current["sections"]]
+    assert (intro, moved_vector) == (vector, eigen)
+    assert current["chats"] == before
+    assert ask(vector, "向量数据 [8,13]", request_id="vector-original") == first
+    assert len(messages) == 2
+    block, = current["visual_blocks"]
+    cite = dict(version=1, kind="template", source=block["source"], template=block["template"],
+                selection=dict(mode="slider", x=2.83))
+    follow = ask(moved_vector, "继续", visual_context=cite, request_id="vector-follow")
+    assert history() == ["向量数据 [8,13]"]
+    assert "模板已复算" in messages[-1] and "15.999990" in messages[-1]
+    assert ask(moved_vector, "继续", visual_context=cite, request_id="vector-follow") == follow
+    assert len(messages) == 3
+    ask(intro, "前置问题")
+    assert history() == []
+    ask(moved_eigen, "再解释特征值")
+    assert history() == ["特征数据 [21,34]"]
+    ask(moved_vector, "再解释向量")
+    assert history() == ["向量数据 [8,13]", "继续"]
+    assert detail()["chats"][:2] == before
+
+
+def test_moved_history_filters_before_limit_and_stops_at_ambiguous_revision(system, monkeypatch):
+    client, sessions, root = system
+    original = "# 课程\n## 向量\n甲\n## 矩阵\n乙"
+    course = make_lecture(sessions, root, original)
+    _, vector, matrix = client.get(f"/api/lecture/{course}").json()["sections"]
+    with sessions.begin() as db:
+        for i in range(13):
+            for section in (vector, matrix):
+                db.add(ChatHistory(lecture_id=course, section_id=section["id"], section=section["title"],
+                                   question=f"{section['title']}{i}", answer="答"))
+        db.add(ChatHistory(lecture_id=course, section="向量", question="无章节标识", answer="答"))
+    calls = []
+    monkeypatch.setattr(AgentManager, "qa", lambda: FakeCrew(handler=lambda inputs: calls.append(inputs) or "答"))
+    mcp = create_mcp_server()
+
+    def revise(markdown):
+        result = _parse_tool_result(asyncio.run(mcp.call_tool(
+            "revise_lecture", dict(lecture_id=course, markdown=markdown))))
+        assert result["ok"] and result["revised"]
+        return [s["id"] for s in client.get(f"/api/lecture/{course}").json()["sections"]]
+
+    def ask(section, question):
+        assert client.post("/api/chat", json=dict(lecture_id=course, section_id=section,
+                                                   question=question)).status_code == 200
+        return [q["question"] for q in json.loads(calls[-1]["chat_history"])]
+
+    _, _, moved = revise("# 课程\n## 矩阵\n乙\n## 向量\n甲")
+    assert moved == matrix["id"]
+    assert ask(moved, "移动后") == [f"向量{i}" for i in range(3, 13)]
+    other_root = root / "other"
+    other_root.mkdir()
+    other = make_lecture(sessions, other_root, original)
+    foreign = client.get(f"/api/lecture/{other}").json()["sections"][1]["id"]
+    assert client.post("/api/chat", json=dict(lecture_id=other, section_id=foreign, question="别课向量")).is_success
+    assert json.loads(calls[-1]["chat_history"]) == []
+    _, moved_again, _ = revise(original)
+    assert ask(moved_again, "再次移动") == [f"向量{i}" for i in range(4, 13)] + ["移动后"]
+
+    # Duplicate headings cannot inherit another occurrence's turns, including
+    # when SQLite recycles the exact same ID and title across revisions.
+    _, left, right = revise("# 课程\n## 向量\n甲\n## 向量\n丙")
+    assert left == moved_again
+    assert ask(left, "左章") == []
+    assert ask(right, "右章") == []
+    assert ask(left, "追问左章") == ["左章"]
+    _, sole, _ = revise(original)
+    assert sole == left and ask(sole, "恢复唯一") == []
+    assert ask(sole, "同章追问") == ["恢复唯一"]
+    with sessions() as db:
+        assert db.query(ChatHistory).filter_by(lecture_id=course).count() == 34
 
 
 def grade_output(ids):

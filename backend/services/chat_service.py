@@ -1,6 +1,8 @@
 from contextlib import nullcontext
+from datetime import datetime
 import json
 from fastapi import HTTPException
+from backend.config import settings
 from backend.database.models import LectureSection, ChatHistory
 from backend.models.visual_context import ELLIPSE, normalized_context
 from backend.runtime.agent_manager import AgentManager
@@ -69,6 +71,42 @@ def current_document(db, lecture):
     return document, sections, document.section_ids(sections)
 
 
+def section_history(history, lecture, sections, section_id, title):
+    # SQLite may reuse an ID for a different heading when revise_lecture rebuilds
+    # the outline. Never match an ID alone or include an unscoped question.
+    named = history.filter(ChatHistory.section == title, ChatHistory.section_id.is_not(None))
+    exact = named.filter_by(section_id=section_id)
+    if not lecture.lifecycle_revision:
+        return exact
+
+    # Each MCP backup is the outline immediately BEFORE its UTC timestamp.
+    # Cross a revision only while the title identifies one section on both
+    # sides. Even the same ID + title can be misleading after duplicate moves.
+    paths = (settings.MARKDOWN_DIR / "revisions").glob(f"{lecture.id}_*.md")
+    try:
+        revisions = sorted(((datetime.strptime(p.stem, f"{lecture.id}_%Y%m%dT%H%M%S%fZ"), p)
+                            for p in paths), reverse=True)
+    except (OSError, ValueError):
+        return exact
+    if not revisions:
+        return exact
+    latest = revisions[0][0]
+    if sum(s.title == title for s in sections) != 1:
+        return exact.filter(ChatHistory.created_at >= latest)
+
+    scoped = named.filter((ChatHistory.section_id == section_id) | (ChatHistory.created_at < latest))
+    for boundary, path in revisions:
+        if not scoped.filter(ChatHistory.created_at < boundary).with_entities(ChatHistory.id).first():
+            break
+        try:
+            old = TeachingMarkdown(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return scoped.filter(ChatHistory.created_at >= boundary)
+        if sum(h.title == title for h in old.headings) != 1:
+            return scoped.filter(ChatHistory.created_at >= boundary)
+    return scoped
+
+
 def prepare(db, lecture, section_id, question, visual_context):
     document, sections, section_ids = current_document(db, lecture)
     snapshot = (resolve_reference(db, lecture.id, section_id, visual_context, document, section_ids)
@@ -93,7 +131,7 @@ def prepare(db, lecture, section_id, question, visual_context):
             content, title = "\n".join(selected), section.title
     history = db.query(ChatHistory).filter_by(lecture_id=lecture.id)
     if section_id is not None:
-        history = history.filter_by(section_id=section_id)
+        history = section_history(history, lecture, sections, section_id, title)
     history = history.order_by(ChatHistory.id.desc()).limit(10).all()
     inputs = {"lecture_content": content, "section_title": title, "question": question,
               "chat_history": json.dumps([recent_turn(h) for h in reversed(history)], ensure_ascii=False),
