@@ -41,6 +41,8 @@ class UnitEvaluation:
     issues: list[str]
     breakdown: dict[str, float]
     blocking_issues: list[str] = field(default_factory=list)
+    unclosed_fence: bool = False
+    fragment: bool = False
 
     @property
     def passed(self) -> bool:
@@ -154,16 +156,18 @@ def _term_usage(body, spec, *, exempt_title):
             if term is None:
                 continue
             name = term.english
-            expected = (re.escape(name) + r"\s*[（(]\s*" + re.escape(term.chinese)
+            expected = (r"\s*[（(]\s*" + re.escape(term.chinese)
                         + r"\s*[，,]\s*" + re.escape(term.japanese) + r"\s*[）)]\s*[：:]")
-            prefix = re.compile(expected, re.I).match(text, match.start())
+            prefix = re.compile(expected, re.I).match(text, match.end())
             # A soft break can introduce the explanation. A later sentence or
             # paragraph must not supply the missing text for a placeholder.
             if prefix:
-                if _EXPLANATION.match(text, prefix.end()):
-                    usage.defined.add(name)
-                else:
+                # Check placeholders after aliases too. Only the prescribed
+                # English name earns full first-use credit.
+                if not _EXPLANATION.match(text, prefix.end()):
                     usage.placeholders.add(name)
+                elif match[0].casefold() == name.casefold():
+                    usage.defined.add(name)
             if name not in usage.seen and name not in usage.defined:
                 usage.failed[name] = f"{name} 首次出现必须使用：{name}（{term.chinese}，{term.japanese}）：简短解释"
             usage.seen.add(name)
@@ -195,7 +199,8 @@ def evaluate_unit(text, unit, index, previous, spec) -> UnitEvaluation:
 
     body = list(_body(tokens))
     structure_score, blocking = _structure(body, index, spec.title)
-    blocking.extend(_fence_issues(tokens, index))
+    fence_issues = list(_fence_issues(tokens, index))
+    blocking.extend(fence_issues)
     issues.extend(blocking)
 
     current = _term_usage(body, spec, exempt_title=index == 0)
@@ -252,7 +257,10 @@ def evaluate_unit(text, unit, index, previous, spec) -> UnitEvaluation:
         "structure": structure_score,
     }
     score = round(sum(UNIT_WEIGHTS[name] * breakdown[name] for name in UNIT_WEIGHTS), 6)
-    return UnitEvaluation(score=score, issues=issues, breakdown=breakdown, blocking_issues=blocking)
+    # A draft missing more than half its minimum is a fragment for selection
+    # only. The existing length score also penalizes excess, so cannot tell us this.
+    return UnitEvaluation(score=score, issues=issues, breakdown=breakdown, blocking_issues=blocking,
+                          unclosed_fence=bool(fence_issues), fragment=count * 2 < unit.min_chars)
 
 
 def unit_issues(text, unit, index, previous, spec):
@@ -465,14 +473,20 @@ def _blockers(review, spec, index):
     return problems
 
 
-def _regresses_rules(original, revision):
-    if revision.passed:
+def _prefer_revision_by_rules(original, revision) -> bool | None:
+    """Decide whether the drafts are comparable before consulting scores."""
+    if original.passed != revision.passed:
+        return revision.passed
+    # Never introduce a fragment or an open fence, even in exchange for
+    # fixing the other problem. Keep the known draft on conflicting risks.
+    if ((revision.fragment and not original.fragment)
+            or (revision.unclosed_fence and not original.unclosed_fence)):
         return False
-    if original.passed or (not original.blocking_issues and revision.blocking_issues):
+    if original.fragment != revision.fragment or original.unclosed_fence != revision.unclosed_fence:
         return True
-    # Removing a blocker is insufficient if the result is still rejected
-    # and scores worse, e.g. a bare heading replacing a full unit.
-    return bool(original.blocking_issues) and revision.score < original.score
+    if bool(original.blocking_issues) != bool(revision.blocking_issues):
+        return not revision.blocking_issues
+    return None
 
 
 def _prefer_original(index, spec, before, after, originals, revisions):
@@ -481,7 +495,8 @@ def _prefer_original(index, spec, before, after, originals, revisions):
     revision = evaluate_unit(revisions[index], unit, index, revisions[:index], spec)
     # A failed or interrupted rule retry can leave a fragment as the best
     # *revision*. It still has to compete with the complete first-review draft.
-    if _regresses_rules(original, revision):
+    prefer_revision = _prefer_revision_by_rules(original, revision)
+    if prefer_revision is False:
         return True
     if after.passed:
         return False
@@ -492,10 +507,12 @@ def _prefer_original(index, spec, before, after, originals, revisions):
         # or keep the same blockers just because the score went up.
         if old or new:
             return not new < old
+        if prefer_revision is True:
+            return False
         if _has_valid_unit_scores(before, len(spec.units)):
             return after.unit_scores[index] < before.unit_scores[index]
     # An invalid audit is not evidence that blockers were fixed.
-    return revision.score < original.score
+    return prefer_revision is None and revision.score < original.score
 
 
 async def write_course(flow):
@@ -602,7 +619,8 @@ async def write_course(flow):
             state.pending_unit_repair = None
             return v1
         ev2 = evaluate_unit(v2, spec.units[index], index, state.lecture_parts[:index], spec)
-        if ev2.passed or (not _regresses_rules(ev1, ev2) and ev2.score >= ev1.score):
+        prefer_revision = _prefer_revision_by_rules(ev1, ev2)
+        if prefer_revision is True or (prefer_revision is None and ev2.score >= ev1.score):
             chosen_text, chosen_ev = v2, ev2
         else:
             logger.warning(

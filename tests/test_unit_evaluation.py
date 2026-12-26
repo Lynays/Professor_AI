@@ -12,7 +12,7 @@ from backend.teaching_templates.writer import character_count, deterministic_iss
 from backend.workflows.lecture_flow import LectureFlow
 from backend.workflows.models import LectureState, STEPS
 from fixtures.prompt_workflow.probe import CONTEXT
-from test_adaptive_teaching import AdaptiveRunner, selection
+from test_adaptive_teaching import AdaptiveRunner, run, selection
 from test_final_review import ReviewRunner, finding, report
 from test_gemini_integration import GEMINI_HOST, GEMINI_MODEL, completion, mock_transport
 from test_mcp_server import _parse_tool_result, mcp_env
@@ -259,42 +259,69 @@ def test_mcp_tool_keeps_weighted_fields_and_agrees_with_template_evaluation(mcp_
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("case", ["362", "4", "interactive", "python", "closed"])
+@pytest.mark.parametrize("case", [
+    "362", "4", "interactive", "python", "closed", "term-fragment",
+    "close-interactive", "close-python", "open-interactive", "open-python",
+])
 def test_retry_through_http_sdk_and_journal(system, monkeypatch, case):
     """Use the real application and CrewAI. Only the provider HTTP response is synthetic."""
     client, sessions, directory = system
     runner = AdaptiveRunner("微积分入门")
     spec = runner.spec
+    if case == "term-fragment":
+        # Give unit two a required term so restoring it can outscore a full draft.
+        spec.units[1].introduce_terms = spec.units[0].introduce_terms
+        spec.units[0].introduce_terms = []
+        runner.plan["units"][1]["introduce_terms"] = spec.units[1].introduce_terms
+        runner.plan["units"][0]["introduce_terms"] = []
     parts = [sample_unit(spec, i) for i in range(6)]
-    fragment = case in ("362", "4")
+    fragment = case in ("362", "4", "term-fragment")
     index = 1 if fragment else 0
     if fragment:
-        draft = "# 多余标题\n\n" + sized_unit(spec, 1, 1724)
+        draft = ("# 多余标题\n\n## 本节\n\n" + "例" * 1722 if case == "term-fragment" else
+                 "# 多余标题\n\n" + sized_unit(spec, 1, 1724))
         retry = "## 四字残稿" if case == "4" else sized_unit(spec, 1, 362)
-        assert character_count(draft) == 1728 and character_count(retry) == int(case)
+        assert character_count(draft) == 1728 and character_count(retry) == (4 if case == "4" else 362)
         original = evaluate_unit(draft, spec.units[1], 1, parts[:1], spec)
         replacement = evaluate_unit(retry, spec.units[1], 1, parts[:1], spec)
-        assert original.score == .925 and not original.passed
+        assert original.score == (.675 if case == "term-fragment" else .925) and not original.passed
         assert replacement.score == (.601 if case == "4" else .6905) and not replacement.passed
+    elif case.startswith(("open-", "close-")):
+        fence = "```python" if case.endswith("python") else "~~~interactive-visual"
+        suffix = "\n\n" + fence + "\n# 演示"
+        open_draft = sized_unit(spec, 0, 1119 - character_count(suffix)) + "\n\n### 例题" + suffix
+        assert character_count(open_draft) == 1121
+        assert evaluate_unit(open_draft, spec.units[0], 0, [], spec).score == 1
+        if case.startswith("close-"):
+            draft = open_draft
+            retry = sized_unit(spec, 0, 1123).replace("以下为", "### Derivative\n\n以下为")
+            assert character_count(retry) == 1133
+            assert evaluate_unit(retry, spec.units[0], 0, [], spec).score == .8
+        else:
+            draft, retry = "前言\n\n" + parts[0], open_draft
+            assert evaluate_unit(draft, spec.units[0], 0, [], spec).score == .925
     else:
         fence = "```python" if case == "python" else "~~~interactive-visual"
         draft = parts[0] + "\n\n" + fence + "\n# 演示"
         retry = draft + "\n~~~~" if case == "closed" else draft
     parts[index] = draft
     expected = parts.copy()
-    if case == "closed":
+    if case == "closed" or case.startswith("close-"):
         expected[index] = retry
 
     replies = [asyncio.run(runner.arun(skill, {})) for skill in
                ("understand-request", "plan-teaching-course", "analyze-dependencies", "build-outline", "check-outline")]
     sent = []
     pending = []
+    accepted = []
     checkpoint = TaskStore.checkpoint
 
     def capture(store, task_id, snapshot, *args, **kwargs):
         result = checkpoint(store, task_id, snapshot, *args, **kwargs)
         if snapshot.get("pending_unit_repair") == index:
             pending.append(store.get(task_id)["state"])
+        if len(snapshot["lecture_parts"]) == index + 1 and not snapshot.get("repair_checkpoint"):
+            accepted.append(store.get(task_id)["state"])
         return result
 
     def respond(request):
@@ -338,7 +365,7 @@ def test_retry_through_http_sdk_and_journal(system, monkeypatch, case):
     assert len(sent) == 13 and saved.lecture_audits == 1 and saved.repair_checkpoint is None
     context = sent[6 + index]
     assert context["unit_index"] == index + 1 and context["current_draft"] == draft
-    assert ("一级标题" if fragment else "未闭合") in context["repair_feedback"][0]
+    assert ("一级标题" if fragment or case.startswith("open-") else "未闭合") in context["repair_feedback"][0]
     if case in ("interactive", "python"):
         assert any("拼接" in issue for issue in saved.lecture_review.issues)
     if fragment:
@@ -348,6 +375,13 @@ def test_retry_through_http_sdk_and_journal(system, monkeypatch, case):
         flow = LectureFlow.build(runner=resumed).restore(snapshot)
         assert flow.kickoff() == saved.markdown and not flow.state.lecture_review.passed
         assert [i for i, _ in resumed.written] == [2, 3, 4, 5] and resumed.reviews == 1
+    if case.startswith(("open-", "close-")) or case == "term-fragment":
+        snapshot, = accepted
+        resumed = AdaptiveRunner(runner.topic)
+        resumed.spec = spec
+        flow = LectureFlow.build(runner=resumed).restore(snapshot)
+        assert flow.kickoff() == saved.markdown and not flow.state.lecture_review.passed
+        assert [i for i, _ in resumed.written] == list(range(index + 1, 6)) and resumed.reviews == 1
 
 
 def test_fragment_cannot_replace_blocked_original_after_semantic_repair_or_restart():
@@ -424,3 +458,83 @@ def test_placeholder_after_heading_is_independent_of_first_mention():
     assert [i for i, _ in runner.written] == [0, 0, 1, 2, 3, 4, 5] and runner.reviews == 1
     assert runner.written[1][1]["repair_feedback"] == ev.issues
     assert flow.state.lecture_parts[0] == text and flow.state.lecture_review.passed
+
+
+def test_alias_placeholder_after_heading_is_not_a_definition():
+    spec = resolve_request(fixed_selection())
+    term = next(t for t in spec.terms if t.english.endswith(" / DML"))
+    text = sample_unit(spec, 0).replace(term.english, "DML").replace("以下为自拟示例。", "## DML")
+    valid = evaluate_unit(text, spec.units[0], 0, [], spec)
+    assert valid.passed and valid.score == .9
+    bad = text.replace(term.explanation, "？")
+    assert "**DML（数据操作语言，データ操作言語）**：？" in bad
+    ev = evaluate_unit(bad, spec.units[0], 0, [], spec)
+    assert ev.score == valid.score and not ev.passed
+    assert len(ev.blocking_issues) == 1 and "仅有标点" in ev.blocking_issues[0]
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("preferred,other", [
+    ("closed", "open"), ("heading", "open"), ("closed", "heading"),
+    ("missing", "fragment"), ("overlong", "fragment"), ("heading", "fragment"),
+    ("fragment", "fragment-heading"), ("open", "fragment-open"),
+    ("fragment", "fragment-open"), ("heading", "missing"), ("fragment", "shorter"),
+    ("half", "below-half"), ("nested", "open"),
+    ("fragment", "open"),  # Conflicting risks: keep the first draft in either order.
+])
+def test_rejected_drafts_preserve_integrity_in_both_orders(preferred, other, reverse):
+    class Runner(AdaptiveRunner):
+        async def arun(self, name, inputs, context=None, schema=None):
+            if name == "write-lecture" and context["unit_index"] == 1:
+                self.written.append((0, context))
+                return second if context["repair_feedback"] else first
+            return await super().arun(name, inputs, context, schema)
+
+    runner = Runner("微积分入门")
+    spec = runner.spec
+    complete = sized_unit(spec, 0, 1100)
+    closed = sized_unit(spec, 0, 1100, break_terms=("Derivative",))
+    fragment = sized_unit(spec, 0, 362)
+    fence = "\n\n~~~~interactive-visual\n~~~"
+    candidates = {
+        "closed": closed, "open": complete + fence, "heading": "#" + complete,
+        "missing": "## 标题\n\n" + "例" * 1100,
+        "fragment": fragment, "fragment-heading": "#" + fragment, "fragment-open": fragment + fence,
+        "shorter": sized_unit(spec, 0, 150), "overlong": sized_unit(spec, 0, 5000),
+        "half": "#" + sized_unit(spec, 0, 500), "below-half": sized_unit(spec, 0, 499),
+        "nested": closed + "\n\n> ~~~~python\n> ~~~\n> ~~~~\n\n- ```interactive\n  {}\n  ```",
+    }
+    first, second = candidates[preferred], candidates[other]
+    if reverse:
+        first, second = second, first
+    expected = first if (preferred, other) == ("fragment", "open") else candidates[preferred]
+    state = run(runner).state
+    assert [i for i, _ in runner.written] == [0, 0, 1, 2, 3, 4, 5]
+    assert state.lecture_parts[0] == expected and not state.lecture_review.passed
+    assert state.lecture_audits == 1 and state.repair_checkpoint is None
+
+
+@pytest.mark.parametrize("introduce_fence", [True, False])
+def test_reaudit_and_restart_agree_on_fence_risk_despite_semantic_score(introduce_fence):
+    class Runner(ReviewRunner):
+        async def arun(self, name, inputs, context=None, schema=None):
+            if name == "write-lecture" and context["unit_index"] == 1:
+                self.written.append((0, context))
+                return opened if bool(self.reviews) == introduce_fence else closed
+            return await super().arun(name, inputs, context, schema)
+
+    second = report(unit_scores=[100 if introduce_fence else 80] + [95] * 5)
+    runner = Runner(report(unit_scores=[87] + [95] * 5), second)
+    opened = sample_unit(runner.spec, 0) + "\n\n~~~python\n# 演示"
+    closed = "前言\n\n" + sample_unit(runner.spec, 0)
+    snapshots = []
+    flow = template_flow(runner, snapshots)
+    markdown = kickoff(flow, runner.spec)
+    assert [i for i, _ in runner.written] == [0, 0, 1, 2, 3, 4, 5, 0, 0] and runner.reviews == 2
+    edited = next(s for s in snapshots if s["repaired_units"] == [0])
+    resumed = Runner(second)
+    restored = LectureFlow.build(runner=resumed).restore(edited)
+    assert restored.kickoff() == markdown and not resumed.written and resumed.reviews == 1
+    assert restored.state.lecture_review == flow.state.lecture_review
+    assert flow.state.lecture_parts[0] == closed and len(TeachingMarkdown(markdown).headings) == 12
+    assert not flow.state.lecture_review.passed and not flow.state.review_incomplete
