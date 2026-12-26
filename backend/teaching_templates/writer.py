@@ -1,13 +1,19 @@
 """Bounded unit generation, deterministic checks, and semantic lecture acceptance."""
 from dataclasses import dataclass
+from json import JSONDecodeError
 import logging
 import math
 import re
 
+from crewai.utilities.converter import ConverterError
+from crewai.utilities.exceptions.context_window_exceeding_exception import LLMContextLengthExceededError
 from fastapi import HTTPException
+from httpx import TransportError
+from openai import APIError, ContentFilterFinishReasonError, LengthFinishReasonError
+from pydantic import ValidationError
 from backend.core.interactive_guide import strip_interactive_blocks
 from backend.core.model_manager import ModelProviderError
-from backend.core.structured_output import parse_output
+from backend.core.structured_output import StructuredOutputError, parse_output
 from backend.teaching_templates.models import LectureReview, UNIT_PASS_SCORE
 from backend.workflows.models import REVIEW_FAILURE_PREFIX
 
@@ -213,22 +219,48 @@ def _semantic_failing_indexes(review, parts, spec):
     return list(range(len(spec.units)))
 
 
+class _ReviewFailure(Exception):
+    """A recoverable failure after a complete draft exists."""
+
+
+async def _review_call(request):
+    """Normalize only model failures, never checkpoint or evaluation errors."""
+    try:
+        return await request
+    except HTTPException as exc:
+        if not isinstance(exc, ModelProviderError) and exc.status_code not in (502, 504):
+            raise
+    except (APIError, TransportError, ConnectionError, TimeoutError, LLMContextLengthExceededError,
+            ContentFilterFinishReasonError, LengthFinishReasonError, ConverterError, JSONDecodeError):
+        pass
+    except ValidationError as exc:
+        if exc.title != LectureReview.__name__:
+            raise
+    except ValueError as exc:
+        # CrewAI 1.14.7 wraps SDK 404s and uses a plain ValueError for empty replies.
+        empty_reply = exc.args == ("Invalid response from LLM call - None or empty.",)
+        if not empty_reply and not isinstance(exc.__cause__, APIError):
+            raise
+    # SDK exception messages can include response bodies or credentials.
+    raise _ReviewFailure("模型调用失败或返回内容无效") from None
+
+
 def _validate_review(review, spec):
     count = len(spec.units)
     goals = {goal.id for goal in spec.goals}
     if review.review_version != 2 or not _has_valid_unit_scores(review, count):
-        raise ValueError("终审版本或单元分数无效")
+        raise _ReviewFailure("终审版本或单元分数无效")
     if not goals.issuperset(review.missing_goal_ids) or any(
         not 1 <= unit <= count for unit in review.affected_units
     ):
-        raise ValueError("终审目标或单元编号无效")
+        raise _ReviewFailure("终审目标或单元编号无效")
     for item in review.findings:
         if item.unit > count or (item.goal_id is not None and item.goal_id not in goals):
-            raise ValueError("终审问题定位无效")
+            raise _ReviewFailure("终审问题定位无效")
         if item.category == "missing_goal" and item.goal_id not in spec.units[item.unit - 1].goal_ids:
-            raise ValueError("缺失目标与教学单元不符")
+            raise _ReviewFailure("缺失目标与教学单元不符")
     if not review.passed and not _review_targets(review, spec):
-        raise ValueError("终审结论冲突，无法确定问题严重程度或修订位置")
+        raise _ReviewFailure("终审结论冲突，无法确定问题严重程度或修订位置")
 
 
 def _incomplete_review(reason, parts, spec):
@@ -268,8 +300,12 @@ async def write_course(flow):
                 "可按需嵌入 interactive-block 或 interactive-visual 增强直观理解（交互代码块不计入字数预算，也不触发术语首现校验）。"
             ),
         }
-        result = await runner.arun("write-lecture", state.model_dump(), context=context)
+        request = runner.arun("write-lecture", state.model_dump(), context=context)
+        revising = state.lecture_review is not None
+        result = await _review_call(request) if revising else await request
         if not isinstance(result, str) or not result.strip():
+            if revising:
+                raise _ReviewFailure("教学单元返回为空")
             raise HTTPException(502, "教学单元返回为空")
         return result.strip()
 
@@ -330,7 +366,7 @@ async def write_course(flow):
         markdown = "\n\n".join(state.lecture_parts)
         unit_count = len(spec.units)
         try:
-            result = await runner.arun("review-teaching-course" if spec.adaptive else "review-lecture", state.model_dump(), context={
+            request = runner.arun("review-teaching-course" if spec.adaptive else "review-lecture", state.model_dump(), context={
                 "lecture": markdown, "teaching_spec": spec.model_dump(),
                 "units": [u.model_dump() for u in spec.units],
                 "pdf_source": state.pdf_content if state.pdf_path else "没有上传 PDF。",
@@ -344,12 +380,10 @@ async def write_course(flow):
                     f"（1～{unit_count}），不得因高分忽略问题。通过时 issues、missing_goal_ids、affected_units 均为空。"
                 ),
             }, schema=LectureReview)
-            review = parse_output(result, LectureReview)
+            review = parse_output(await _review_call(request), LectureReview)
             _validate_review(review, spec)
-        except (ValueError, HTTPException) as exc:
-            if isinstance(exc, HTTPException) and exc.status_code != 502 and not isinstance(exc, ModelProviderError):
-                raise
-            detail = exc.detail if isinstance(exc, HTTPException) else str(exc)
+        except (_ReviewFailure, StructuredOutputError) as exc:
+            detail = exc.detail if isinstance(exc, StructuredOutputError) else str(exc)
             logger.warning("讲义审核输出异常，直接保留最后一次生成内容：%s", detail)
             review = _incomplete_review(detail, state.lecture_parts, spec)
             state.lecture_audits = 2
@@ -381,7 +415,20 @@ async def write_course(flow):
         for index in failing_indexes:
             if index in state.repaired_units:
                 continue
-            state.lecture_parts[index] = await accepted_unit(index, [*review.issues, *review.missing_goal_ids])
+            try:
+                state.lecture_parts[index] = await accepted_unit(index, [*review.issues, *review.missing_goal_ids])
+            except _ReviewFailure as exc:
+                logger.warning("第 %d 单元终审修订失败，保留修订前正文：%s", index + 1, exc)
+                state.lecture_parts = previous_parts
+                state.repaired_units = [i for i in state.repaired_units if i not in repaired_now]
+                state.pending_unit_repair = None
+                state.lecture_audits = 2  # Seal this checkpoint against another repair on resume.
+                if resumed_repair:
+                    # Earlier edits survived a restart. The first review no longer describes this draft.
+                    state.lecture_review = _incomplete_review("修订中断，保留的正文未经复审", previous_parts, spec)
+                    state.review_incomplete = True
+                flow.save_partial()
+                return "\n\n".join(previous_parts)
             state.repaired_units.append(index)
             repaired_now.append(index)
             flow.save_partial()
