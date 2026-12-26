@@ -1,4 +1,6 @@
 """Internal schemas mirror existing tasks; public DTOs are unchanged."""
+from typing import Literal
+
 from pydantic import BaseModel, Field, StrictBool, model_validator
 from backend.teaching_templates.models import TeachingSpec, LectureReview
 
@@ -53,6 +55,17 @@ REVIEW_INCOMPLETE_WARNING = "讲义已生成，终审未完成"
 REVIEW_FAILURE_PREFIX = "讲义审核异常："
 
 
+class RepairCheckpoint(BaseModel):
+    """Only live while a unit call or a batch of semantic edits is outstanding."""
+
+    version: Literal[1] = 1
+    flow_id: str = Field(min_length=1)
+    pending_index: int | None = None
+    rule_draft: str | None = None
+    # First-review versions, keyed by zero-based unit, for rollback after restart.
+    originals: dict[int, str] = Field(default_factory=dict)
+
+
 class LectureState(BaseModel):
     id: str = ""
     version: int = 2
@@ -75,6 +88,7 @@ class LectureState(BaseModel):
     lecture_audits: int = Field(default=0, ge=0, le=2)
     repaired_units: list[int] = Field(default_factory=list)
     pending_unit_repair: int | None = None
+    repair_checkpoint: RepairCheckpoint | None = None
     planning_attempts: int = Field(default=0, ge=0, le=2)
 
     @model_validator(mode="before")
@@ -110,6 +124,26 @@ class LectureState(BaseModel):
             raise ValueError("Invalid repaired unit checkpoint")
         if self.pending_unit_repair is not None and not (0 <= self.pending_unit_repair <= len(self.lecture_parts)):
             raise ValueError("Invalid pending repair checkpoint")
+        repair = self.repair_checkpoint
+        if repair is not None:
+            if (repair.flow_id != self.id or not self.teaching_spec or not self.teaching_spec.units
+                    or len(self.completed) != 6 or self.lecture_audits >= 2):
+                raise ValueError("Repair checkpoint does not belong to this active workflow")
+            index = repair.pending_index
+            if self.lecture_review is None:
+                if (index != len(self.lecture_parts) or index >= len(self.teaching_spec.units)
+                        or not repair.rule_draft or repair.originals):
+                    raise ValueError("Invalid initial unit repair")
+            elif (len(self.lecture_parts) != len(self.teaching_spec.units)
+                  or not set(repair.originals).issubset(self.repaired_units)
+                  or any(not text.strip() for text in repair.originals.values())
+                  or (index is not None and (not 0 <= index < len(self.lecture_parts) or index in self.repaired_units))):
+                raise ValueError("Invalid semantic repair")
+            if repair.rule_draft is not None:
+                if not repair.rule_draft.strip() or index is None or index != self.pending_unit_repair:
+                    raise ValueError("Rule candidate does not match the admitted unit")
+            elif self.pending_unit_repair is not None:
+                raise ValueError("Missing rule candidate")
         if self.lecture_review or self.lecture_audits or self.pending_unit_repair is not None:
             if not self.teaching_spec or not self.teaching_spec.units or len(self.completed) < 6:
                 raise ValueError("Review/repair requires a template and completed planning")

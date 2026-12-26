@@ -60,6 +60,8 @@ def check_message(call, course_role=""):
         paths.append(PROMPTS / "lecture.md")
         if course_role:
             keys = UNIT
+            if call.context["repair_feedback"]:
+                keys += " current_draft"
     resources = tuple(path.read_text(encoding="utf-8") for path in paths)
     assert skill.resources == resources
     assert call.backstory == ("\n\n".join(resources) or "你是严谨的教学助手，只根据提供的材料工作。")
@@ -177,8 +179,8 @@ def test_unit_retry(monkeypatch, scenario):
     first, retry = [m for m in probe.messages if m.label == "write-lecture/2"]
     assert not first.context["repair_feedback"] and retry.context["repair_feedback"]
     assert PREVIOUS in retry.context["previous_lecture"]
-    # Part 03 will deliver the current draft separately from completed units.
-    assert DRAFT not in retry.body
+    assert DRAFT in retry.context["current_draft"] and retry.body.count(DRAFT) == 1
+    assert DRAFT not in retry.context["previous_lecture"]
     for call in probe.messages:
         check_message(call, state.teaching_spec.role)
 
