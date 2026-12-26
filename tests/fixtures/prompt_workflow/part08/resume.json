@@ -1,0 +1,187 @@
+{
+  "uninterrupted": [
+    {
+      "stage": "TeachingRequest",
+      "unit": null,
+      "messages_sha256": "9a3e59027ce4861dc76bc0b7d0ab94e001826ed375132333567c5d92d9c629db"
+    },
+    {
+      "stage": "MaterialAnalysis",
+      "unit": null,
+      "messages_sha256": "e5d3e492f34b21cfcabe171f521af579ad46dbaf9aad103aabc30cf43b4677b1"
+    },
+    {
+      "stage": "CoursePlan",
+      "unit": null,
+      "messages_sha256": "0ce26798090ee1085becf3931fe9b4adf04aac7f954da0425a3df823f4aa5cfb"
+    },
+    {
+      "stage": "Dependencies",
+      "unit": null,
+      "messages_sha256": "5fa879edeeac9009087176d06a891676289e15d8ec0ca294009999a7ddf24d34"
+    },
+    {
+      "stage": "TeachingOutline",
+      "unit": null,
+      "messages_sha256": "887d6916fcc07e8b30aa5d061c978cf919dddd05aed240c8901767b531b7e4bb"
+    },
+    {
+      "stage": "OutlineReview",
+      "unit": null,
+      "messages_sha256": "5aca0f5bc18c522e9a542b61e49dc6f2f352a7c338daa4de7d9f30e4c581ccd3"
+    },
+    {
+      "stage": "TeachingOutline",
+      "unit": null,
+      "messages_sha256": "46edd3e3b252dadaf44246adba4957cd4075f1fc0500015b959c245565b4a994"
+    },
+    {
+      "stage": "unit",
+      "unit": 1,
+      "messages_sha256": "524321a59289b306af0510d50b389b120f8a6b8502038917705fa3722ae9a0fc",
+      "previous_lecture_chars": 0,
+      "previous_lecture_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "stage": "unit",
+      "unit": 2,
+      "messages_sha256": "213135b227f0103ec36aa33173c298477d1fae2cf56e6180afde5e5eeeb467f1",
+      "previous_lecture_chars": 1232,
+      "previous_lecture_sha256": "770b08f04a0fb61234c93258af91bf7ed1f9215f91d8f6ce4ed0d181ea92ec65"
+    },
+    {
+      "stage": "unit",
+      "unit": 3,
+      "messages_sha256": "d9d7c0a47f428aba5632d9ca31740e47dc829f5bbc82f251ed0db752747c2425",
+      "previous_lecture_chars": 3003,
+      "previous_lecture_sha256": "60a7bf9e1f6eb0261f1e94daf1697834b9671bb0fa312326dedf09f3ba95fa63"
+    },
+    {
+      "stage": "unit",
+      "unit": 4,
+      "messages_sha256": "18b4591dfea02f2373dcee52e3930a12453970258b4e3ffad0c6fb1a39f6ecff",
+      "previous_lecture_chars": 5001,
+      "previous_lecture_sha256": "582c3827dcc3fdae4473226da9ced4329a3a911b2160655aeb783ff4c0ef5fcc"
+    },
+    {
+      "stage": "unit",
+      "unit": 5,
+      "messages_sha256": "5277fccd5195e356ccbcbff6588dddf74b1f582a002d720b4aa43344bf524f21",
+      "previous_lecture_chars": 7467,
+      "previous_lecture_sha256": "344e40eedadca0aaf720bd752f17cc862de4639819549445d27f7c7c9f785cc7"
+    },
+    {
+      "stage": "unit",
+      "unit": 6,
+      "messages_sha256": "ee41c703201f23694cae1cf09147ad175e2fdb73b330dfceb5d9d77540356639",
+      "previous_lecture_chars": 9038,
+      "previous_lecture_sha256": "1ae7a7a61b6c2be3159d69fae10eb5b3314059a8e82bfcc6e77e8718d4ef0962"
+    },
+    {
+      "stage": "LectureReview",
+      "unit": null,
+      "messages_sha256": "be7ab5915e5c22d1f5ec9e17417b84f1e245372b8c043488389662689f4391ff"
+    },
+    {
+      "stage": "revision",
+      "unit": 1,
+      "messages_sha256": "e852242b47785a3b60fba0c7e72179f2f98c03d6447046f7c1bb6d9addabd330",
+      "previous_lecture_chars": 0,
+      "previous_lecture_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "stage": "LectureReview",
+      "unit": null,
+      "messages_sha256": "2fa3e06cc54449e6ab4f0be5bd6f8697362480e180d6cbe7385ca1b8f755e648"
+    }
+  ],
+  "from_two_then_stop_after_third": [
+    {
+      "stage": "unit",
+      "unit": 3,
+      "messages_sha256": "d9d7c0a47f428aba5632d9ca31740e47dc829f5bbc82f251ed0db752747c2425",
+      "previous_lecture_chars": 3003,
+      "previous_lecture_sha256": "60a7bf9e1f6eb0261f1e94daf1697834b9671bb0fa312326dedf09f3ba95fa63"
+    }
+  ],
+  "restart_after_commit": [
+    {
+      "stage": "unit",
+      "unit": 4,
+      "messages_sha256": "18b4591dfea02f2373dcee52e3930a12453970258b4e3ffad0c6fb1a39f6ecff",
+      "previous_lecture_chars": 5001,
+      "previous_lecture_sha256": "582c3827dcc3fdae4473226da9ced4329a3a911b2160655aeb783ff4c0ef5fcc"
+    },
+    {
+      "stage": "unit",
+      "unit": 5,
+      "messages_sha256": "5277fccd5195e356ccbcbff6588dddf74b1f582a002d720b4aa43344bf524f21",
+      "previous_lecture_chars": 7467,
+      "previous_lecture_sha256": "344e40eedadca0aaf720bd752f17cc862de4639819549445d27f7c7c9f785cc7"
+    },
+    {
+      "stage": "unit",
+      "unit": 6,
+      "messages_sha256": "ee41c703201f23694cae1cf09147ad175e2fdb73b330dfceb5d9d77540356639",
+      "previous_lecture_chars": 9038,
+      "previous_lecture_sha256": "1ae7a7a61b6c2be3159d69fae10eb5b3314059a8e82bfcc6e77e8718d4ef0962"
+    },
+    {
+      "stage": "LectureReview",
+      "unit": null,
+      "messages_sha256": "be7ab5915e5c22d1f5ec9e17417b84f1e245372b8c043488389662689f4391ff"
+    },
+    {
+      "stage": "revision",
+      "unit": 1,
+      "messages_sha256": "e852242b47785a3b60fba0c7e72179f2f98c03d6447046f7c1bb6d9addabd330",
+      "previous_lecture_chars": 0,
+      "previous_lecture_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "stage": "LectureReview",
+      "unit": null,
+      "messages_sha256": "2fa3e06cc54449e6ab4f0be5bd6f8697362480e180d6cbe7385ca1b8f755e648"
+    }
+  ],
+  "from_three": [
+    {
+      "stage": "unit",
+      "unit": 4,
+      "messages_sha256": "18b4591dfea02f2373dcee52e3930a12453970258b4e3ffad0c6fb1a39f6ecff",
+      "previous_lecture_chars": 5001,
+      "previous_lecture_sha256": "582c3827dcc3fdae4473226da9ced4329a3a911b2160655aeb783ff4c0ef5fcc"
+    },
+    {
+      "stage": "unit",
+      "unit": 5,
+      "messages_sha256": "5277fccd5195e356ccbcbff6588dddf74b1f582a002d720b4aa43344bf524f21",
+      "previous_lecture_chars": 7467,
+      "previous_lecture_sha256": "344e40eedadca0aaf720bd752f17cc862de4639819549445d27f7c7c9f785cc7"
+    },
+    {
+      "stage": "unit",
+      "unit": 6,
+      "messages_sha256": "ee41c703201f23694cae1cf09147ad175e2fdb73b330dfceb5d9d77540356639",
+      "previous_lecture_chars": 9038,
+      "previous_lecture_sha256": "1ae7a7a61b6c2be3159d69fae10eb5b3314059a8e82bfcc6e77e8718d4ef0962"
+    },
+    {
+      "stage": "LectureReview",
+      "unit": null,
+      "messages_sha256": "be7ab5915e5c22d1f5ec9e17417b84f1e245372b8c043488389662689f4391ff"
+    },
+    {
+      "stage": "revision",
+      "unit": 1,
+      "messages_sha256": "e852242b47785a3b60fba0c7e72179f2f98c03d6447046f7c1bb6d9addabd330",
+      "previous_lecture_chars": 0,
+      "previous_lecture_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "stage": "LectureReview",
+      "unit": null,
+      "messages_sha256": "2fa3e06cc54449e6ab4f0be5bd6f8697362480e180d6cbe7385ca1b8f755e648"
+    }
+  ]
+}

@@ -1,6 +1,7 @@
 """Bounded unit generation, deterministic checks, and semantic lecture acceptance."""
+from copy import deepcopy
 from dataclasses import dataclass, field
-from json import JSONDecodeError
+from json import JSONDecodeError, dumps
 import logging
 import math
 import re
@@ -19,6 +20,7 @@ from backend.core.structured_output import StructuredOutputError, parse_output
 from backend.services.footnote_labels import gfm_footnote_labels
 from backend.services.visual_blocks import TeachingMarkdown, headings_in, visual_tokens
 from backend.teaching_templates.models import LectureReview, UNIT_PASS_SCORE
+from backend.workflows.material_evidence import _source_pages
 from backend.workflows.models import REVIEW_FAILURE_PREFIX, RepairCheckpoint
 
 logger = logging.getLogger(__name__)
@@ -515,9 +517,114 @@ def _prefer_original(index, spec, before, after, originals, revisions):
     return prefer_revision is None and revision.score < original.score
 
 
+def _unit_delivery(state, index, pages):
+    spec = state.teaching_spec
+    unit = spec.units[index]
+    delivery = unit.model_dump()
+    goals = {goal.id: goal for goal in spec.goals}
+    terms = {term.english: term for term in spec.terms}
+    delivery["goals"] = [goals[gid].model_dump() for gid in unit.goal_ids if gid in goals]
+    delivery["terms"] = [terms[name].model_dump() for name in unit.introduce_terms if name in terms]
+    no_pdf = "未上传课件；明确标注自拟示例，不可声称来自课件。"
+    if state.repaired_outline.mapping_version == 1:
+        # No positional guesses for older outlines. Preserve the original source contract.
+        return delivery, state.pdf_content if state.pdf_path else no_pdf
+
+    item = state.repaired_outline.lesson_flow[index]
+    delivery.update(lesson=item.model_dump(), evidence_ids=list(item.evidence_ids))
+    if not state.pdf_path:
+        return delivery, no_pdf
+    # Keep original reference numbers in the course index. Supply only the assigned
+    # excerpts, including the original table header/row and cross-page conditions.
+    excerpts = []
+    for ref in item.evidence_ids:
+        evidence = state.material.evidence[ref - 1]
+        source = evidence.quote
+        if evidence.source == "table":
+            table = pages[evidence.page][1][evidence.table - 1]
+            rows = [table[0], table[evidence.row - 1]]
+            source = f"表 {evidence.table} 表头与第 {evidence.row} 行\n" + dumps(rows, ensure_ascii=False)
+        excerpts.append(f"证据 {ref} [Page {evidence.page}]\n{source}")
+        if evidence.source == "formula":
+            excerpts.append(f"适用条件 [Page {evidence.condition_page}]\n{evidence.conditions}")
+    return delivery, "\n".join(excerpts) or "本单元没有可核对的教材片段。不得编造引用，标明自拟或补充。"
+
+
+def _continuity(parts, spec):
+    """Index verbatim anchors in the chosen Markdown. Never replace the full prefix."""
+    units = []
+    questions = {}
+    for index, text in enumerate(parts):
+        body = list(_body(_tokens(text)))
+        usage = _term_usage(body, spec, exempt_title=index == 0)
+        entry = dict(unit_index=index + 1, goal_ids=list(spec.units[index].goal_ids),
+                     seen_terms=sorted(usage.seen), defined_terms=sorted(usage.defined),
+                     symbols=[], examples=[], open_questions=[])
+        units.append(entry)
+        lines = text.splitlines()
+        for token in body:
+            if token.type == "math_block":
+                start, end = token.map
+                entry["symbols"].append("\n".join(lines[start:end]))
+                continue
+            if token.type != "inline":
+                continue
+            for line in token.content.splitlines():
+                if re.search(r"\$|\\\(|\\\[|记作|记为|记\s*\w+\s*为|符号|表示|=", line):
+                    entry["symbols"].append(line)
+                if re.search(r"案例|例题|示例|举例|例如|沿用|接续|example|case study", line, re.I):
+                    entry["examples"].append(line)
+                # Only close a question on an explicit answer with the same wording.
+                # Unmarked questions remain prompts to verify against the original text.
+                for question in re.findall(r"(?:^|(?<=[。！？?：:]))[^。！？?：:\n]+[?？]", line):
+                    key = question.strip().rstrip("?？")
+                    if re.match(r"^(?:回答|解答|答案|回收|answer)", line.strip("*# "), re.I):
+                        questions.pop(key, None)
+                    else:
+                        questions.setdefault(key, (entry, line))
+    for entry, line in questions.values():
+        if line not in entry["open_questions"]:
+            entry["open_questions"].append(line)
+    return units
+
+
+def _continuity_check(parts, originals, spec):
+    changed = sorted(i + 1 for i, old in originals.items() if old != parts[i])
+    if not changed or changed[0] == len(parts):
+        return {}
+    units = _continuity(parts, spec)
+    references = []
+    for n in changed:
+        # Locate downstream uses of removed inline notation and glossary definitions.
+        # These are review leads, not blockers. Reworded cases still need semantic review.
+        old = originals[n - 1]
+        notation = set(re.findall(r"\$[^$\n]+\$|`[^`\n]+`", old))
+        removed = {symbol for symbol in notation if symbol not in parts[n - 1]}
+        prior = _term_usage(list(_body(_tokens(old))), spec, exempt_title=n == 1)
+        dropped = prior.defined.difference(units[n - 1]["defined_terms"])
+        for later in units[n:]:
+            symbols = {s for s in removed if s in parts[later["unit_index"] - 1]}
+            terms = dropped.intersection(later["seen_terms"])
+            if symbols or terms:
+                references.append(dict(from_unit=n, used_in=later["unit_index"],
+                                       symbols=sorted(symbols), terms=sorted(terms)))
+    return dict(changed_units=changed, check_units=list(range(changed[0] + 1, len(parts) + 1)),
+                units=units, references_to_verify=references)
+
+
 async def write_course(flow):
     state, runner = flow.state, flow._runner
     spec = state.teaching_spec
+    course = {
+        "original_request": state.user_request,
+        "teaching_spec": spec.model_dump(),
+        "request": state.request.model_dump(),
+        "outline": state.repaired_outline.model_dump(),
+        "material": state.material.model_dump(),
+    }
+    scoped = getattr(runner, "scoped_writing", True)
+    mapped = state.repaired_outline.mapping_version == 2
+    pages = _source_pages(state.pdf_content) if scoped and mapped and state.pdf_path else {}
 
     def checkpoint():
         if state.repair_checkpoint is None:
@@ -528,17 +635,23 @@ async def write_course(flow):
 
     async def generate(index, feedback=None, draft=None):
         unit = spec.units[index]
+        previous = state.lecture_parts[:index]
+        if scoped:
+            delivery, source = _unit_delivery(state, index, pages)
+            if mapped and state.repair_checkpoint:
+                # Earlier edits in this batch can still roll back at re-audit.
+                originals = state.repair_checkpoint.originals
+                previous = [originals.get(i, part) for i, part in enumerate(previous)]
+        else:
+            delivery = unit.model_dump()
+            source = state.pdf_content if state.pdf_path else "未上传课件；明确标注自拟示例，不可声称来自课件。"
         context = {
-            "original_request": state.user_request,
-            "teaching_spec": spec.model_dump(),
-            "request": state.request.model_dump(),
-            "outline": state.repaired_outline.model_dump(),
-            "material": state.material.model_dump(),
-            "pdf_source": state.pdf_content if state.pdf_path else "未上传课件；明确标注自拟示例，不可声称来自课件。",
+            **deepcopy(course),
+            "pdf_source": source,
             "unit_index": index + 1,
             "unit_count": len(spec.units),
-            "unit": unit.model_dump(),
-            "previous_lecture": "\n\n".join(state.lecture_parts[:index]),
+            "unit": delivery,
+            "previous_lecture": "\n\n".join(previous),
             "repair_feedback": feedback or [],
             "writing_instruction": (
                 "只输出本教学单元的完整 Markdown 正文，不输出计划或验收声明。严格按 unit.topics 的顺序授课，"
@@ -552,6 +665,8 @@ async def write_course(flow):
                 "可按需嵌入 interactive-block 或 interactive-visual 增强直观理解（交互代码块不计入字数预算，也不触发术语首现校验）。"
             ),
         }
+        if scoped:
+            context["continuity"] = _continuity(previous, spec)
         if draft is not None:
             context["current_draft"] = draft
             context["writing_instruction"] += (
@@ -647,7 +762,7 @@ async def write_course(flow):
         markdown = "\n\n".join(state.lecture_parts)
         unit_count = len(spec.units)
         try:
-            request = runner.arun("review-teaching-course" if spec.adaptive else "review-lecture", state.model_dump(), context={
+            context = {
                 "lecture": markdown, "teaching_spec": spec.model_dump(),
                 "units": [u.model_dump() for u in spec.units],
                 "pdf_source": state.pdf_content if state.pdf_path else "没有上传 PDF。",
@@ -660,7 +775,18 @@ async def write_course(flow):
                     "issues 只列阻断或无法核实的问题。affected_units 列出低分、目标遗漏或 blocking 涉及的单元"
                     f"（1～{unit_count}），不得因高分忽略问题。通过时 issues、missing_goal_ids、affected_units 均为空。"
                 ),
-            }, schema=LectureReview)
+            }
+            if scoped and state.repair_checkpoint:
+                check = _continuity_check(state.lecture_parts, state.repair_checkpoint.originals, spec)
+                if check:
+                    context["continuity_check"] = check
+                    context["review_instruction"] += (
+                        "按 continuity_check 逐一核对 check_units 对已修改单元的引用。references_to_verify "
+                        "仅提示原记号或定义消失后的后续用法，不直接判错。检查符号、术语、"
+                        "案例数据、推导及问题回收是否仍与实际正文一致。按现有标准定位问题，不重写。"
+                    )
+            request = runner.arun("review-teaching-course" if spec.adaptive else "review-lecture",
+                                  state.model_dump(), context=context, schema=LectureReview)
             review = parse_output(await _review_call(request), LectureReview)
             _validate_review(review, spec)
         except (_ReviewFailure, StructuredOutputError) as exc:

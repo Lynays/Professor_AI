@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 
 import pytest
+import yaml
 
 from backend.core.interactive_guide import interactive_instructions
 from backend.core.model_manager import ModelManager
@@ -71,6 +72,9 @@ def check_message(call, course_role="", version="v2"):
             keys = keys.replace("teaching_style", "teaching_spec")
         if call.name.startswith("review-"):
             keys = "lecture " + COMMON + " pdf_source review_instruction"
+            if "continuity_check" in call.context:
+                keys += " continuity_check"
+                assert call.context["continuity_check"]["changed_units"] == [2]
         if call.name in ("answer-question", "generate-practice", "evaluate-answers"):
             keys = COMMON
         if call.context.get("teaching_spec", {}).get("adaptive"):
@@ -80,10 +84,22 @@ def check_message(call, course_role="", version="v2"):
             "answer-question", "generate-practice", "evaluate-answers"))
     resources = tuple(path.read_text(encoding="utf-8") for path in paths)
     assert skill.resources == resources
-    assert call.backstory == ("\n\n".join(resources) or "你是严谨的教学助手，只根据提供的材料工作。")
-    assert call.goal == skill.description
     override = course_role and call.name in ("write-lecture", "answer-question")
-    assert call.role == (course_role if override else skill.role)
+    if version == "v2" and call.name == "write-lecture":
+        modes = yaml.safe_load((PROMPTS.parent / "skills/write-lecture/writing-v2.yaml").read_text(encoding="utf-8"))
+        mode = "course"
+        if "unit_index" in call.context:
+            keys += " continuity"
+            mode = "revision" if "current_draft" in call.context else "unit"
+        expected = modes[mode]
+        assert call.goal == expected["goal"]
+        assert call.role == (f"{expected['role']} · {course_role}" if override else expected["role"])
+        assert call.backstory == expected["background"] + "\n\n" + resources[-1]
+        assert call.body.startswith(expected["task"])
+    else:
+        assert call.backstory == ("\n\n".join(resources) or "你是严谨的教学助手，只根据提供的材料工作。")
+        assert call.goal == skill.description
+        assert call.role == (course_role if override else skill.role)
     assert set(call.context) == set(keys.split())
     body = call.body
     assert body.count(SPEC) == (version == "v1" and call.name != "update-learning-profile")

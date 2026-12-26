@@ -81,6 +81,11 @@ class Probe:
         self.answers = TeachingRunner(repair=scenario == "outline")
         by_goal = {SkillRegistry.load(name).description: name for name in NAMES}
         assert len(by_goal) == len(NAMES)
+        # The three v2 deliveries share the existing capability and response type.
+        for goal in ("按用户的语言、结构、篇幅和风格交付本次完整 Markdown 讲义。",
+                     "只交付指定单元的 Markdown 正文，完成该单元分配的目标。",
+                     "只修订指定单元的原稿，交付该单元修订后的完整 Markdown。"):
+            by_goal[goal] = "write-lecture"
 
         def create(*, role, goal, backstory, **options):
             # Observe both sync and async calls AFTER _prepare returns.

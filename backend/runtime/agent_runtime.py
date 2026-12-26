@@ -1,11 +1,15 @@
 """The single model execution boundary used by all teaching workflows."""
+from dataclasses import replace
+from functools import lru_cache
 import json
+
+import yaml
 from fastapi import HTTPException
 from pydantic import BaseModel
 from backend.core.interactive_guide import interactive_instructions
 from backend.core.model_manager import ModelManager
 from backend.core.structured_output import parse_output
-from backend.skills.registry import CURRENT_VERSION, NAMES, VERSIONS, SkillRegistry
+from backend.skills.registry import CURRENT_VERSION, NAMES, ROOT, VERSIONS, SkillRegistry
 from backend.teaching_templates.models import TeachingSpec
 
 
@@ -66,6 +70,26 @@ def _project(skill, inputs, context, spec):
     return skill.role
 
 
+@lru_cache(maxsize=1)
+def _writing_resources():
+    return yaml.safe_load((ROOT / "write-lecture/writing-v2.yaml").read_text(encoding="utf-8"))
+
+
+def _writing_skill(skill, context):
+    """Select all four layers together, without mutating the cached Skill or its public name."""
+    resources = _writing_resources()
+    mode = "course"
+    if "unit_index" in context:
+        mode = "revision" if "current_draft" in context else "unit"
+    section = resources[mode]
+    task = section["task"]
+    if mode != "course":
+        task += resources["unit_context"]
+    task += "\n学习偏好（仅供未指定事项参考）：\n{student_profile}"
+    return replace(skill, role=section["role"] if context else skill.role, description=section["goal"], instructions=task,
+                   resources=(section["background"], skill.resources[-1]))
+
+
 class AgentRuntime:
     def __init__(self, prompt_version=CURRENT_VERSION, *, overrides=None):
         overrides = dict(overrides or {})
@@ -74,9 +98,15 @@ class AgentRuntime:
             raise ValueError("Unknown teaching skill or prompt version")
         self._versions = {name: overrides.get(name, prompt_version) for name in NAMES}
 
+    @property
+    def scoped_writing(self):
+        return self._versions["write-lecture"] == "v2"
+
     def _prepare(self, skill_name, inputs, context, schema):
         from backend.core.agent_factory import AgentFactory
         skill = SkillRegistry.load(skill_name, self._versions.get(skill_name))
+        if skill_name == "write-lecture" and self.scoped_writing:
+            skill = _writing_skill(skill, context or {})
         instructions = skill.render(inputs)
         spec = TeachingSpec.model_validate(inputs["teaching_spec"]) if inputs.get("teaching_spec") else None
         serializable = {key: value.model_dump() if isinstance(value, BaseModel) else value
@@ -84,6 +114,8 @@ class AgentRuntime:
         role = skill.role
         if skill.version == "v2":
             role = _project(skill, inputs, serializable, spec)
+            if skill_name == "write-lecture" and "unit_index" in serializable and role != skill.role:
+                role = f"{skill.role} · {role}"
             if spec:
                 instructions += "\n\nFollow the frozen teaching_spec in context for this capability."
         elif spec:

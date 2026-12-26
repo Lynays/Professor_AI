@@ -428,6 +428,7 @@ def test_all_http_capabilities_use_selected_skills(system, monkeypatch):
     client, sessions, _ = system
     calls = []
     role_to_skill = {SkillRegistry.load(name).role: name for name in NAMES}
+    role_to_skill["自定义整课讲师"] = "write-lecture"
     async def respond(name, messages):
         calls.append((name, messages))
         if name == "answer-question": return "根据本课，函数将输入映射为输出。"

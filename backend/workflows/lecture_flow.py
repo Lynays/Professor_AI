@@ -136,6 +136,10 @@ class LectureFlow(Flow[LectureState]):
             from backend.teaching_templates.writer import write_course
             return self._complete("markdown", await write_course(self))
         from backend.workflows.custom_evidence import custom_pdf_source
+        # Keep the typed custom handoff independent of the checkpoint. _execute
+        # supplies the original request and course settings alongside the summary.
         return await self._execute("markdown", "write-lecture", None, {
-            "request": self.state.request, "outline": self.state.repaired_outline,
-            "material": self.state.material, "pdf_source": custom_pdf_source(self.state)})
+            "request": self.state.request.model_copy(deep=True),
+            "outline": self.state.repaired_outline.model_copy(deep=True),
+            "material": self.state.material.model_copy(deep=True),
+            "pdf_source": custom_pdf_source(self.state)})
