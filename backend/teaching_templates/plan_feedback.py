@@ -79,15 +79,27 @@ def _alignment_hints(plan):
             yield f"terms[{i}].english 缺少首次引入，请在一个单元的 introduce_terms 中列出。"
 
 
+def _json_hint(line=None, column=None):
+    position = f" 第 {line} 行第 {column} 列" if line and column else ""
+    return [f"JSON{position}解析失败，请只返回合法的完整 CoursePlan JSON 对象。"]
+
+
 def plan_feedback(exc, plan=None):
     cause = exc.__cause__ if isinstance(exc, StructuredOutputError) else exc
     if isinstance(cause, json.JSONDecodeError):
-        return [f"JSON 第 {cause.lineno} 行第 {cause.colno} 列解析失败，请只返回合法的完整 CoursePlan JSON 对象。"]
+        return _json_hint(cause.lineno, cause.colno)
     hints = []
     if plan is not None:
         hints = list(islice(_alignment_hints(plan), _LIMIT))
     elif isinstance(cause, ValidationError):
-        errors = cause.errors(include_input=False, include_context=False, include_url=False)
+        errors = cause.errors(include_input=False, include_url=False)
+        for error in errors:
+            if error["type"] == "json_invalid":
+                # SDK validation uses Pydantic's JSON parser. Only its numeric
+                # position may leave this boundary, never the raw diagnostic.
+                detail = error.get("ctx", {}).get("error", "")
+                position = re.search(r"at line ([0-9]{1,10}) column ([0-9]{1,10})\Z", detail)
+                return _json_hint(*position.groups()) if position else _json_hint()
         hints = [_field_hint(error) for error in errors[:_LIMIT]]
     if not hints:
         hints = ["请按 Schema 检查 CoursePlan 的字段和单元映射。"]

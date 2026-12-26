@@ -1,22 +1,26 @@
 """Part 06. Exercise delivered messages, persisted evidence and bounded plan corrections."""
 import asyncio
 import json
+from types import SimpleNamespace
 
 import pymupdf
 import pytest
 from fastapi import HTTPException
 
+from backend.config import settings
+from backend.core.model_manager import ModelManager
 from backend.core.structured_output import StructuredOutputError, parse_output
 from backend.runtime.agent_runtime import AgentRuntime
 from backend.runtime.task_store import TaskStore
 from backend.teaching_templates.models import CoursePlan
-from backend.teaching_templates.planner import BUDGETS, fill_style
+from backend.teaching_templates.planner import BUDGETS, fill_style, plan_course
 from backend.teaching_templates.registry import course_prompt, course_spec, resolve_request, universal_spec
-from backend.workflows.models import MaterialAnalysis, TeachingRequest
+from backend.workflows.material_evidence import check_material
+from backend.workflows.models import LectureState, MaterialAnalysis, TeachingRequest
 from fixtures.prompt_workflow.probe import CONTEXT, Probe, inputs, plan
 from test_adaptive_teaching import selection
 from test_agent_skills import TeachingRunner
-from test_gemini_integration import GEMINI_HOST, GEMINI_MODEL, completion, mock_transport
+from test_gemini_integration import GEMINI_HOST, GEMINI_MODEL, ROUTER_MODEL, completion, mock_transport
 from test_phase1 import system
 from test_teaching_templates import sample_unit
 
@@ -161,6 +165,59 @@ def test_extraction_gap_survives_retry_even_if_analysis_omits_it(monkeypatch):
     assert restored.material == state.material and restored.material.analysis_status == "insufficient"
 
 
+@pytest.mark.parametrize("header,cell,complete,partial", [
+    ("金额（万元）", "29", "万元", "元"),
+    ("销售额", "29亿元", "亿元", "元"),
+    ("面积 (m²)", "29", "m²", "m"),
+    ("体积 [m³]", "29", "m³", "m"),
+    ("密度【kg/m³】", "29", "kg/m³", "kg"),
+    ("speed (m/s)", "29", "m/s", "m"),
+    ("speed (m/s)", "29", "m/s", "s"),
+    ("加速度", "29 m/s²", "m/s²", "m/s"),
+    ("m^3", "29", "m^3", "m"),
+    ("压力 (MPa)", "29", "MPa", "Pa"),
+])
+def test_units_require_a_complete_source_label(header, cell, complete, partial):
+    tables = [[["时间", header], ["3", cell]]]
+    source = "[Page 1]\n[Source tables, verbatim cells]\n" + json.dumps(tables, ensure_ascii=False)
+    candidate = dict(CELL, header=header, page=1, quote=cell)
+    material = MaterialAnalysis(analysis_status="related", evidence=[
+        dict(candidate, unit=complete), dict(candidate, unit=partial),
+    ])
+    checked = check_material(material, source)
+    good, bad = checked.evidence
+    assert good == material.evidence[0] and good.quote == cell
+    assert bad.source == "unverified" and "单位" in bad.reason and not bad.quote and not bad.unit
+    assert checked.analysis_status == "insufficient" and material.analysis_status == "related"
+
+
+@pytest.mark.parametrize("header,cell,unit", [
+    ("金额（万元）", "29元", "元"), ("金额（万元）", "29元", "万元"),
+    ("速度 (m)/(s)", "29", "s"), ("速度 (m)/s", "29", "m"), ("面积", "29", "m²"),
+])
+def test_ambiguous_or_conflicting_units_are_not_confirmed(header, cell, unit):
+    source = "[Page 1]\n[Source tables, verbatim cells]\n" + json.dumps([[["t", header], ["3", cell]]])
+    candidate = dict(CELL, header=header, page=1, quote=cell, unit=unit)
+    result = check_material(MaterialAnalysis(analysis_status="related", evidence=[candidate]), source)
+    assert result.evidence[0].source == "unverified" and "单位" in result.evidence[0].reason
+
+
+def test_custom_material_checkpoint_and_legacy_resume(monkeypatch):
+    source = SOURCE.partition("[Page 3]")[0]
+    unchecked = {"analysis_status": "related", "evidence": [dict(CELL, page=77, quote="9999"), FORMULA]}
+    initial = AnalysisProbe(monkeypatch)
+    initial.material = unchecked
+    state = initial.run(mode="custom", pdf_text=source)
+    checkpoint = initial.snapshots[1]
+    assert checkpoint["material"] == state.material.model_dump() == initial.progress[1].model_dump()
+    assert state.material.evidence[0].source == "unverified" and state.material.evidence[0].page is None
+    resumed = AnalysisProbe(monkeypatch)
+    restored = resumed.run(checkpoint=dict(checkpoint, material=unchecked))
+    assert restored.material == state.material and resumed.messages == initial.messages[2:]
+    assert resumed.messages[-1].context["pdf_source"] == source
+    assert restored.planning_attempts == 0 and len(resumed.progress) == 5
+
+
 @pytest.mark.parametrize("case,expected", [
     ("invalid_id", "units[2].goal_ids[0]"), ("missing_goal", "goals[2].id"),
     ("duplicate_term", "units[2].introduce_terms[0]"), ("glossary", "terms[1].english"),
@@ -217,21 +274,24 @@ def test_generic_parser_keeps_public_error():
         parse_output({"topic": "   "}, TeachingRequest)
 
 
-def test_web_upload_through_sdk_and_retry(system, monkeypatch):
+@pytest.mark.parametrize("scenario", ["goal_retry", "wrong_unit", "custom"])
+def test_web_upload_through_sdk_and_retry(system, monkeypatch, scenario):
     """Real admission, PDF extraction, CrewAI, SDK serialization and SSE. No provider network."""
     client, sessions, _ = system
     topic = "讲变化率，研究生程度"
-    prompt = selection(topic).replace("\n", "\r\n")
-    spec = fill_style(resolve_request(prompt), CoursePlan.model_validate(plan()))
+    custom = scenario == "custom"
+    prompt = topic if custom else selection(topic).replace("\n", "\r\n")
+    spec = None if custom else fill_style(resolve_request(prompt), CoursePlan.model_validate(plan()))
+    header = "distance (m)" if scenario == "goal_retry" else "speed (m/s)"
     with pymupdf.open() as doc:
         for value in ("11", "29"):
             page = doc.new_page()
-            page.insert_text((50, 40), "Experiment")
+            page.insert_text((50, 40), "Experiment " + ("F=ma" if value == "11" else "constant mass"))
             for x in (50, 150, 250):
                 page.draw_line((x, 60), (x, 120))
             for y in (60, 90, 120):
                 page.draw_line((50, y), (250, y))
-            for x, y, text in ((60, 80, "time (s)"), (160, 80, "distance (m)"), (60, 110, "3"), (160, 110, value)):
+            for x, y, text in ((60, 80, "time (s)"), (160, 80, header), (60, 110, "3"), (160, 110, value)):
                 page.insert_text((x, y), text)
         pdf = doc.tobytes()
     calls = []
@@ -248,14 +308,22 @@ def test_web_upload_through_sdk_and_retry(system, monkeypatch):
             reply = dict(topic="变化率", target_audience="", teaching_style="", depth="研究生程度",
                          special_requirements=[])
         elif name == "MaterialAnalysis":
-            reply = dict(analysis_status="related", evidence=[dict(CELL, header="distance (m)")])
+            evidence = [dict(CELL, header=header)]
+            if custom:
+                valid = dict(CELL, header=header, unit="m/s")
+                evidence.extend([dict(valid, page=77, quote="9999"), dict(valid, table=2),
+                                 dict(valid, quote="9999"), dict(FORMULA, condition_page=1, conditions="constant mass"),
+                                 valid, dict(FORMULA, conditions="constant mass")])
+            reply = dict(analysis_status="related", evidence=evidence)
         elif name == "CoursePlan":
             reply = plan()
-            if not ctx["validation_feedback"]:
+            if scenario == "goal_retry" and not ctx["validation_feedback"]:
                 reply["units"][2]["goal_ids"] = ["G09"]
         elif name == "LectureReview":
             reply = dict(coverage_ok=True, scope_ok=True, examples_ok=True, coherence_ok=True, unit_scores=[95]*6)
         elif name is None:
+            if custom:
+                return completion(GEMINI_MODEL, "Final Answer: # 变化率\n核对原表。")
             return completion(GEMINI_MODEL, "Final Answer: " + sample_unit(spec, ctx["unit_index"] - 1))
         else:
             skill = {"Dependencies": "analyze-dependencies", "TeachingOutline": "build-outline",
@@ -272,19 +340,70 @@ def test_web_upload_through_sdk_and_retry(system, monkeypatch):
     events = [json.loads(line[6:]) for line in stream.splitlines() if line.startswith("data: ")]
     assert [e["index"] for e in events if e["type"] == "step"] == list(range(7))
     assert events[-1]["type"] == "result" and "G09" not in stream
-    assert [c[0] for c in calls] == ["TeachingRequest", "MaterialAnalysis", "CoursePlan", "CoursePlan",
-                                     "Dependencies", "TeachingOutline", "OutlineReview", *([None]*6), "LectureReview"]
-    for _, message, ctx in calls[:4]:
+    plan_count = {"goal_retry": 2, "wrong_unit": 1, "custom": 0}[scenario]
+    writing = [None] if custom else [None]*6 + ["LectureReview"]
+    assert [c[0] for c in calls] == ["TeachingRequest", "MaterialAnalysis", *(["CoursePlan"] * plan_count),
+                                     "Dependencies", "TeachingOutline", "OutlineReview", *writing]
+    for _, message, ctx in calls[:2 + plan_count]:
         assert message.count(topic) == 1 and ctx["original_request"] == topic
         assert all(mark not in message for mark in ("two-pages.pdf", "PDF Path", "SQL", "关系代数", "员工表"))
     assert "本科入门" in calls[0][1] and "未指定" in calls[0][1]
-    assert "[Page 2]" in calls[1][1] and "distance (m)" in calls[1][1]
+    assert "[Page 2]" in calls[1][1] and header in calls[1][1]
+    saved = TaskStore.for_sessions(sessions).get(task)
+    state = saved["state"]
+    assert state["planning_attempts"] == plan_count
+    if scenario != "goal_retry":
+        material = state["material"]
+        assert material["analysis_status"] == "insufficient"
+        assert "单位" in material["evidence"][0]["reason"]
+        if custom:
+            missing = material["evidence"][:5]
+            assert missing[1]["page"] is None and "条件" in missing[4]["reason"]
+            cell, formula = material["evidence"][5:]
+            assert cell["unit"] == "m/s" and cell["quote"] == "29" and formula["condition_page"] == 2
+            assert calls[-1][2]["pdf_source"] == state["pdf_content"]
+        else:
+            missing = material["evidence"]
+        assert all(e["source"] == "unverified" and e["reason"] and not e["quote"] for e in missing)
+        for name, message, ctx in calls[2:]:
+            if name != "LectureReview":
+                assert ctx["material"] == material and "9999" not in message
+        return
     retry = calls[3][2]
     assert "units[2].goal_ids[0]" in retry["validation_feedback"][0]
     assert retry["request"]["depth"] == "研究生程度" and "本科入门" in retry["student_profile"]
-    saved = TaskStore.for_sessions(sessions).get(task)
     assert saved["state"]["planning_attempts"] == 2 and saved["state"]["teaching_spec"] == spec.model_dump()
     assert saved["state"]["material"] == retry["material"]
     item, = retry["material"]["evidence"]
     assert item["source"] == "table" and item["page"] == 2 and item["quote"] == "29"
     assert retry["pdf_source"] == saved["state"]["pdf_content"]
+
+
+@pytest.mark.parametrize("provider,model,host", [
+    ("gemini", GEMINI_MODEL, GEMINI_HOST),
+    ("openrouter", ROUTER_MODEL, "openrouter.ai"),
+    ("ollama", "llama3.2", "ollama.test"),
+])
+def test_sdk_json_position_only(monkeypatch, provider, model, host):
+    monkeypatch.setattr(settings, "OLLAMA_BASE_URL", "http://ollama.test")
+    feedback = []
+
+    def respond(request):
+        assert request.url.host == host
+        message = "\n".join(m["content"] for m in json.loads(request.content)["messages"])
+        ctx = json.JSONDecoder().raw_decode(message.split(CONTEXT, 1)[1])[0]
+        feedback.append(ctx["validation_feedback"])
+        reply = '{\n"title":PRIVATE_DRAFT}' if len(feedback) == 1 else json.dumps(plan())
+        return completion(model, reply)
+
+    mock_transport(monkeypatch, respond)
+    state = LectureState(**inputs("adaptive", ""), request=TeachingRequest(topic="变化率"),
+                         material=MaterialAnalysis(), completed=["request", "material"])
+    flow = SimpleNamespace(state=state, _runner=AgentRuntime(), save_partial=lambda: None)
+    ModelManager.configure("synthetic-key", model, provider == "ollama", provider)
+    try:
+        asyncio.run(plan_course(flow))
+    finally:
+        ModelManager.reset()
+    assert state.teaching_spec.resolved and state.planning_attempts == len(feedback) == 2
+    assert feedback == [[], ["JSON 第 2 行第 9 列解析失败，请只返回合法的完整 CoursePlan JSON 对象。"]]
