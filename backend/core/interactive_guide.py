@@ -1,4 +1,7 @@
 """Hybrid dual-track interactive content protocol and Markdown filtering."""
+import re
+
+from backend.models.visual_context import ELLIPSE, LIMITS
 
 INTERACTIVE_FENCES = frozenset({"interactive-block", "interactive-visual", "interactive"})
 
@@ -63,72 +66,110 @@ def strip_interactive_blocks(markdown: str) -> str:
     return "".join(output)
 
 
-_COMMON_SCHEMA = r"""
-### 双轨可互动内容规范（Hybrid Interactive Blocks）
+_PROTOCOL = r"""
+### 双轨可互动内容规范
+在 Markdown 中使用独立、成对闭合的三反引号围栏，开头标明语言。旧围栏 `interactive` 兼容 JSON 对象或 HTML。
 
-为了让讲义与答疑真正图文并茂、便于动手探索，你可以在合适的位置插入以下两种围栏代码块（前端会自动将其渲染为可交互卡片；其余正文仍按正常 Markdown 与 KaTeX 编写）：
+#### `interactive-block` 原生卡片
+每块只放一个严格合法 JSON 对象。type 从以下选择，可加 title 和说明 caption。字段支持行内 Markdown 与 KaTeX，JSON 内反斜杠双写，如 `"$f(x)=\\frac{1}{x}$"`。下列 [] 表示非空数组，? 标注可选字段。
+- flow 流程：steps[{label, detail?, badge?}]。
+- bars 重点：items[{label, level?, value?, description?, detail?}]。默认用 level，若用 0–100 的 value，caption 须说明数值含义及教材表、测验或计算规则，自拟数据注明示例。
+- compare 对照：tabs[{label, summary?, points[字符串], example?}]，或分组 groups[{title, subtitle?, items[{label, detail?}], shared?, sharedDetail?}]。
+- stepper 推导：steps[{title, content, highlight?}]。
+- quiz 自测：question、options（至少两个非空字符串）、answer（从 0 开始的整数选项索引）、explanation 解析。
+- experiment 固定实验：template 仅支持 `%s`（椭圆半轴 4 和 2）。
 
-#### 轨道 A：`interactive-block`（原生可互动文本与结构图，严格合法 JSON，适合高频使用）
-支持 6 种 `type`，字段中支持行内 Markdown 与 KaTeX（注意 JSON 中反斜杠需双写，如 `"$f(x)=\\frac{1}{x}$"`）：
+#### `interactive-visual` 动态图解
+曲线、几何、模拟、算法动画等使用自包含 HTML/SVG/JS。首行可写 `<!-- title: 图解标题 | canvas: dark -->`。控件、内联样式、响应式 SVG（viewBox 留足边距）、脚本和首次绘制放在同一围栏内。禁止外部依赖、外链资源及网络请求。普通 html 或 javascript 围栏只显示源码。
+可操作图必须在首次绘制、每次操作和重置绘制完成后调用 `window.ProfessorViz.reportState({summary, params, metrics})`。摘要、参数与读数须对应当前画面。
+""" % ELLIPSE
 
-1. **`flow`（流程图 / 链路步骤图，点击可看每步详情，支持逐步高亮）**：
-```interactive-block
-{"type":"flow","title":"浏览器访问网页的完整链路","caption":"点击任意步骤查看原理解析","steps":[{"label":"用户输入 URL","detail":"解析协议、域名、端口与路径。"},{"label":"DNS 解析域名，获取 IP 地址","detail":"通过本地缓存与递归查询定位目标服务器。"},{"label":"建立网络连接（TCP + TLS 或 QUIC）","detail":"完成握手与加密通道协商。"}]}
-```
 
-2. **`bars`（知识点权重 / 重点程度 / 对比进度条）**：
-```interactive-block
-{"type":"bars","title":"本节核心知识点权重","items":[{"label":"拉格朗日乘数法","level":"核心重点","description":"构造 $F=f-\\lambda g$，求偏导并判断极值。","detail":"等式约束下目标梯度与约束梯度共线。"},{"label":"三分法","level":"重要","description":"理解一维单谷函数的搜索区间更新规则。"}]}
-```
+def _state_limits() -> str:
+    return (
+        f"summary 为非空摘要，最多 {LIMITS['summary']} 字符。params、metrics 各为最多 {LIMITS['fields']} 项的对象，"
+        f"键长 1–{LIMITS['key']} 字符。值为有限数字、布尔值、至多 {LIMITS['text']} 字符的文本，"
+        f"或最多 {LIMITS['array']} 项的上述标量数组。整帧不超过 {LIMITS['bytes']} UTF-8 字节。\n"
+    )
 
-3. **`compare`（结构分组架构图 或 概念对比切换卡）**：
-   - 分组结构图（如进程/线程与共享资源、层次架构）：使用 `groups` 数组，每组含 `title`、`subtitle`（可选）、`items`（每项 `{label, detail?}`）、`shared`（可选，底部共享资源框）与 `sharedDetail`（可选）：
-```interactive-block
-{"type":"compare","title":"进程与线程结构对比","caption":"点击模块查看隔离与共享关系","groups":[{"title":"进程 A","items":[{"label":"线程 1","detail":"拥有独立调用栈与寄存器"},{"label":"线程 2"},{"label":"线程 3"}],"shared":"进程内共享资源","sharedDetail":"共享代码段、堆内存与打开的文件句柄"},{"title":"进程 B","items":[{"label":"线程 1"},{"label":"线程 2"},{"label":"线程 3"}],"shared":"进程内共享资源"}]}
-```
-   - 易混概念对比（如 `INNER JOIN` vs `LEFT JOIN`、同步 vs 异步）：使用 `tabs` 数组，每项含 `label`、`summary`、`points`（字符串数组）、`example`（可选）。
 
-4. **`stepper`（分步推导 / 算法演进步进器，支持上一步/下一步）**：
-   - `{"type":"stepper","title":"逐步推导","steps":[{"title":"步骤标题","highlight":"核心公式或关键变化","content":"为什么这样做以及推理过程"}]}`
-
-5. **`quiz`（随堂微自测，点选即时反馈解析）**：
-   - `{"type":"quiz","title":"随堂检验","question":"题干","options":["选项A","选项B","选项C"],"answer":1,"explanation":"解析"}`
-
-重点等级默认只给 level。若有 0–100 的数值，在 caption 写明得分、比例或权重以及教材表、测验或计算规则；自拟数据注明示例。测验须提供可核对的整数答案（从 0 开始）及解析。
-
-6. 椭圆内接矩形微课：针对半轴 4 和 2，先问「矩形越来越宽，面积一定越来越大吗？」插入以下原生实验，再引导学生试两边、找转折并解释最大值。
-```interactive-block
-{"type":"experiment","template":"ellipse-rectangle-v1"}
-```
-
-#### 轨道 B：`interactive-visual`（沙箱交互式图解实验台，自包含 HTML + SVG + JS）
-适合**函数曲线、几何动态关系、物理/化学模拟、算法/数据结构演示、可调参数实验**。
-- 首行可写 `<!-- title: 标题 | canvas: dark -->`（数学坐标/几何图推荐 `canvas: dark` 高对比度风格，也可省略使用主题默认画布）。
-- 必须完全自包含：严禁引用外部 CDN/图片/字体；使用内联 `<svg viewBox="...">`（留足边距防止文字裁切）和原生 `<script>`。
-- 沙箱已内置主题变量与基础样式类，直接使用即可获得统一视觉效果：
-  - CSS 变量：`var(--viz-ink)`、`var(--viz-muted)`、`var(--viz-accent)`、`var(--viz-accent-soft)`、`var(--viz-axis)`、`var(--viz-line)`、`var(--viz-surface)`
-  - 样式类：`.viz-root`（外容器）、`.viz-stage`（SVG 画布区）、`.viz-controls`（滑块区，直接放 `<input type="range">`）、`.viz-metrics` + `.viz-metric` + `.viz-metric-label` + `.viz-metric-value`（大号实时数值读数）、`.viz-actions` + `.viz-btn`（如「调整至最大面积」「重置视角」预设按钮）、`.viz-caption`（底部说明文字）。
-- 有可操作状态的图，在首次绘制、每次操作及重置绘制完成后调用 window.ProfessorViz.reportState({summary, params, metrics})。用短摘要描述当帧的操作和读数。params 与 metrics 各最多 16 项，值为有限数字、布尔值、短文本或最多 32 项的简单数组；整帧不超过 4096 UTF-8 字节。
-- 冒泡排序主题或课件使用 HTML 动画。按教材生成各轮比较及交换前后的步骤，提供上一步、下一步和重置。在同一次 render 更新数组、高亮、按钮与读数。默认示例从 [4,2,5] 升序开始，交换前高亮第 1、2 项，交换后数组 [2,4,5]。位置从 1 开始。每帧用当时的数组和位置，不要把第一步硬编码为后续上报值：
-完整动画必须使用下方 opening fence 的语言名 interactive-visual。普通 html 或 javascript 围栏在课堂只显示源码。把所需 HTML、控件事件、完整的绘制函数和首次调用全部写在同一个 interactive-visual 围栏中。格式示例：
-```interactive-visual
-<!-- title: 本步比较 -->
-<div id="readout"></div>
-<script>
-function draw(frame) {
-  document.getElementById("readout").textContent = frame.array.join(", ");
-  window.ProfessorViz.reportState({
-    summary: frame.label,
-    params: {array: frame.array, positions: frame.positions, order: "ascending"},
-    metrics: {step: frame.step}
-  });
+_COMPONENT_DETAILS = {
+    "flow": ("流程图", "每步 label 简述变化，badge 可标阶段，点击后用 detail 解释原因。"),
+    "bars": ("权重图|进度条", "level 可用“核心重点”“重要”等等级，description 概括依据，detail 补充解释。"),
+    "compare": ("对比卡|结构图", "tabs 按相同维度列出 points。groups 用 shared 标注共享部分，sharedDetail 解释共享范围。"),
+    "stepper": ("分步推导|逐步推导", "每步用 title 点明目标，highlight 展示关键式，content 解释上一步如何得到这一步。"),
+    "quiz": ("自测|测验", "先核对选项，再填 answer。若第二项正确，answer 写数字 1，explanation 解释判断依据。"),
+    "experiment": ("原生实验", "原生模板仅需 type 和 template。半宽 x、半高 y 对应的矩形面积为 4xy。"),
+    "visual": ("滑块|动画|动态图|交互图",
+        "可用 .viz-root、.viz-stage、.viz-controls、.viz-metrics、.viz-actions 和 var(--viz-ink)、"
+        "var(--viz-accent)。让首次加载、操作和重置共用绘制函数，同步更新高亮、控件、读数及上报。"
+    ),
 }
-draw({array:[4,2,5], positions:[1,2], step:1, label:"交换前，比较 4 和 2"});
+
+_SORT = """
+冒泡排序用 HTML 动画演示各轮相邻比较及交换前后。按教材生成步骤，位置从 1 开始。自拟升序示例：
+```interactive-visual
+<!-- title: 冒泡排序 -->
+<div id="values"></div><p id="label"></p>
+<button id="prev">上一步</button><button id="next">下一步</button><button id="reset">重置</button>
+<script>
+const $ = id => document.getElementById(id);
+const frames = [
+  [[4,2,5], [1,2], "交换前，比较 4 和 2"],
+  [[2,4,5], [1,2], "交换后，2 在 4 前面"],
+  [[2,4,5], [2,3], "比较 4 和 5，无需交换"],
+  [[2,4,5], [1,2], "第二轮比较 2 和 4，无需交换，排序完成"]
+];
+let i = 0;
+function draw(index) {
+  i = index;
+  const [array, positions, label] = frames[i];
+  const step = i + 1;
+  const summary = "第 " + step + " 步：" + label;
+  $("values").innerHTML = array.map((v,j) => positions.includes(j+1) ? "<mark>"+v+"</mark>" : v).join(", ");
+  $("label").textContent = summary;
+  $("prev").disabled = i === 0;
+  $("next").disabled = i === frames.length - 1;
+  window.ProfessorViz.reportState({summary, params:{array, positions, order:"ascending"}, metrics:{step}});
+}
+$("prev").onclick = () => draw(i-1);
+$("next").onclick = () => draw(i+1);
+$("reset").onclick = () => draw(0);
+draw(0);
 </script>
 ```
-排序微课还要补全上述上下步控制和比较高亮。
-
 """
+
+# Only these authored examples can be emitted. Never interpolate a topic or a draft.
+_EXAMPLES = (
+    (r"冒泡排序|bubble[ -]?sort", "visual", _SORT),
+    (r"椭圆|ellipse", "experiment", f"""
+椭圆内接矩形：仅在半轴为 4 和 2 时使用，先问“矩形越来越宽，面积一定越来越大吗？”，再试两端并解释转折。
+```interactive-block
+{{"type":"experiment","template":"{ELLIPSE}"}}
+```
+"""),
+    (r"浏览器访问|网页访问|访问网页|dns 解析", "flow", """
+```interactive-block
+{"type":"flow","title":"浏览器访问网页","steps":[{"label":"解析 URL","detail":"提取主机名。"},{"label":"查询地址","detail":"检查缓存，必要时进行 DNS 查询。"}]}
+```
+"""),
+    (r"拉格朗日乘数|lagrange multiplier", "bars", r"""
+```interactive-block
+{"type":"bars","items":[{"label":"拉格朗日乘数法","level":"核心重点","description":"等式约束下构造 $F=f-\\lambda g$。"}]}
+```
+"""),
+    (r"进程.{0,6}线程|线程.{0,6}进程", "compare", """
+```interactive-block
+{"type":"compare","title":"进程与线程","groups":[{"title":"进程 A","items":[{"label":"线程 1"},{"label":"线程 2"}],"shared":"进程地址空间","sharedDetail":"线程共享堆，各有自己的调用栈。"}]}
+```
+"""),
+    (r"inner join|left join|内连接|左连接", "compare", """
+```interactive-block
+{"type":"compare","tabs":[{"label":"INNER JOIN","points":["只输出满足连接条件的行对。"]},{"label":"LEFT JOIN","points":["保留左表未匹配的行，右侧列补 NULL。"]}]}
+```
+"""),
+)
 
 _LECTURE_RULES = """
 #### 授课讲义使用原则
@@ -144,10 +185,25 @@ _QA_RULES = """
 """
 
 
-def interactive_instructions(skill_name: str) -> str:
-    """Return interactive block guidance for lecture writing or Q&A skills."""
-    if skill_name == "write-lecture":
-        return _COMMON_SCHEMA + _LECTURE_RULES
-    if skill_name == "answer-question":
-        return _COMMON_SCHEMA + _QA_RULES
-    return ""
+def interactive_instructions(skill_name: str, *, topic: str = "", feedback: str = "") -> str:
+    """MCP and unscoped callers get the complete field reference without topical examples."""
+    rules = {"write-lecture": _LECTURE_RULES, "answer-question": _QA_RULES}.get(skill_name)
+    if not rules:
+        return ""
+    guide = _PROTOCOL + _state_limits() + rules
+    # Feedback already contains the diagnostic and location in the supplied context.
+    # Use the stable error prefix to select a hint, without duplicating that text.
+    selected = {kind for kind, (cue, _) in _COMPONENT_DETAILS.items()
+                if re.search(rf"(?<![a-z]){kind}(?![a-z])|{cue}", topic, re.I)
+                or kind.upper() + "_" in feedback}
+    examples = []
+    for pattern, kind, example in _EXAMPLES:
+        if re.search(pattern, topic, re.I):
+            selected.add(kind)
+            examples.append(example)
+    if selected:
+        guide += "\n#### 本次组件字段提示\n"
+        guide += "".join(f"- {kind}：{hint}\n" for kind, (_, hint) in _COMPONENT_DETAILS.items() if kind in selected)
+    if examples:
+        guide += "\n#### 专题示例（仅供选用，以本次要求与教材为准）\n" + "".join(examples)
+    return guide

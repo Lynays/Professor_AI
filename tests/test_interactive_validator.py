@@ -1,5 +1,11 @@
 """Unit tests for dual-track interactive content static validation."""
+import json
+
+import pytest
+
+from backend.models.visual_context import LIMITS
 from backend.services.interactive_validator import validate_markdown_content
+from backend.services.visual_blocks import markdown_tokens
 
 
 def test_valid_track_a_and_track_b_pass_cleanly():
@@ -142,3 +148,137 @@ def test_unclosed_fence_and_empty_markdown():
     unclosed_report = validate_markdown_content(unclosed)
     assert unclosed_report.ok is False
     assert any(e.code == "UNCLOSED_FENCE" and e.line == 3 for e in unclosed_report.errors)
+
+
+def _visual_report(body):
+    return validate_markdown_content(f"# 课程\n\n~~~interactive-visual\n<!-- title: 图解 -->\n{body}\n~~~")
+
+
+@pytest.mark.parametrize("body", [
+    '<script src=//cdn.example/app.js></script>',
+    '<img src="graph.png">',
+    '<a href="https://example.com">链接</a>',
+    '<svg><image xlink:href="https://example.com/image.png"/></svg>',
+    '<style>@font-face { src: url(https://cdn.example/file.woff) }</style>',
+    '<style>@import url("//cdn.example/style.css");</style>',
+    """<script>fetch('https://example.com')</script>""",
+    """<script>const img = new Image(); img.src = 'https://example.com';</script>""",
+    """<script type="module">import x from '/x.js';</script>""",
+])
+def test_external_dependencies_are_blocking_and_located_at_the_fence(body):
+    report = _visual_report(body)
+    assert not report.ok
+    issue, = report.errors
+    assert (issue.severity, issue.code, issue.line, issue.block_kind) == ("error", "VISUAL_EXTERNAL_URL", 3, "visual")
+
+
+@pytest.mark.parametrize("body", [
+    "<svg><g></svg></g>",
+    "<div><span>读数</div>",
+    "<script>render()",
+    "<style>div{color:red}",
+])
+def test_required_tags_must_close_in_order(body):
+    report = _visual_report(body)
+    assert not report.ok
+    assert [(e.code, e.line) for e in report.errors] == [("VISUAL_UNBALANCED_TAGS", 3)]
+
+
+def test_static_examples_local_fragments_and_dynamic_readings_are_not_external_calls():
+    report = _visual_report("""
+<!-- <script src="https://example.com"></script> -->
+<style>/* @import "theme.css"; */ .node {fill: url(#shade)}</style>
+<div><p>进度<br><input type="range"><img src="data:image/png;base64,abc"></div>
+<svg xmlns="http://www.w3.org/2000/svg"><use href="#bar"/></svg>
+<script>
+// fetch("https://example.com")
+const hint = "fetch('demo')", svg = "<svg>";
+function draw(frame) { window.ProfessorViz?.reportState({summary: frame.label, params: {}, metrics: frame.metrics}); }
+</script>""")
+    assert report.ok and not report.warnings
+
+
+def test_control_without_real_call_suggests_reporting_all_three_stages():
+    report = _visual_report("""
+<svg></svg><script>
+// window.ProfessorViz.reportState({})
+const hint = "window.ProfessorViz.reportState({})";
+document.addEventListener ("click", draw);
+</script>""")
+    assert report.ok
+    issue, = report.warnings
+    assert (issue.severity, issue.code, issue.line) == ("warning", "VISUAL_MISSING_REPORT_STATE", 3)
+    assert all(stage in issue.message for stage in ("首次", "操作", "重置"))
+
+
+@pytest.mark.parametrize("field, changes", [
+    ("summary", {"summary": "长" * (LIMITS["summary"] + 1)}),
+    ("fields", {"metrics": {str(i): i for i in range(LIMITS["fields"] + 1)}}),
+    ("key", {"params": {"k" * (LIMITS["key"] + 1): 1}}),
+    ("text", {"params": {"name": ["x" * (LIMITS["text"] + 1)]}}),
+    ("array", {"metrics": {"items": [0] * (LIMITS["array"] + 1)}}),
+    ("bytes", {"params": {"rows": ["汉" * LIMITS["text"]] * LIMITS["array"]}}),
+])
+def test_literal_limits_match_citation_contract(field, changes):
+    state = {"summary": "初始", "params": {}, "metrics": {}, **changes}
+    report = _visual_report(f"<script>ProfessorViz.reportState({json.dumps(state)});</script>")
+    assert report.ok
+    issue, = report.warnings
+    assert (issue.severity, issue.code, issue.line) == ("warning", "VISUAL_STATE_LIMIT", 3)
+    assert str(LIMITS[field]) in issue.message
+
+
+def test_literal_js_object_and_bad_state_shape_are_checked_without_running_js():
+    report = _visual_report(f"""<script>
+ProfessorViz.reportState({{summary:'{'x' * (LIMITS["summary"] + 1)}', params:{{}}, metrics:{{}},}});
+ProfessorViz.reportState({{summary:'值', params:{{x:{{nested:1}}}}, metrics:{{}}}});
+</script>""")
+    assert report.ok
+    assert [w.code for w in report.warnings] == ["VISUAL_STATE_LIMIT", "VISUAL_INVALID_STATE"]
+
+
+def test_shared_markdown_parse_and_legacy_fences_in_containers():
+    markdown = """# 文本
+
+> ~~~interactive
+> {"type":"quiz","question":"题","options":["甲","乙"],"answer":2}
+> ~~~
+
+- ~~~interactive
+  <!-- title: 图 -->
+  <svg/>
+  ~~~
+
+> ~~~interactive
+> {"type":"flow","steps":["甲"]}
+
+后文""".replace("\n", "\r\n")
+    report = validate_markdown_content(markdown)
+    assert report == validate_markdown_content(markdown, tokens=markdown_tokens(markdown))
+    assert {(e.code, e.line, e.block_kind) for e in report.errors} == {
+        ("QUIZ_INVALID_ANSWER", 3, "block"), ("UNCLOSED_FENCE", 12, "block"),
+    }
+    assert (report.stats["block_count"], report.stats["visual_count"], report.stats["char_count"]) == (2, 1, 4)
+
+
+def test_ordinary_code_html_comments_and_unreferenced_note_do_not_become_widgets():
+    markdown = """# 文本
+
+~~~~html
+~~~interactive-visual
+<script src="https://example.com"></script>
+~~~
+~~~~
+
+<!--
+~~~interactive-block
+-->
+
+[^unused]:
+    ~~~interactive-block
+    {bad}
+    ~~~"""
+    report = validate_markdown_content(markdown)
+    assert report.ok and not report.warnings
+    assert report.stats["block_count"] == report.stats["visual_count"] == 0
+    assert report.stats["char_count"] > len("文本")

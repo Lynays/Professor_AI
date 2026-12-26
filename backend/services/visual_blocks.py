@@ -38,12 +38,41 @@ def visual_tokens(tokens):
             and t.info.split()[0].lower() in INTERACTIVE_FENCES]
 
 
+def fence_kind(token):
+    """Classify an interactive fence, including the original dual-purpose language."""
+    lang = token.info.split()[0].lower()
+    native = lang == "interactive-block" or (lang == "interactive" and token.content.lstrip().startswith("{"))
+    return "block" if native else "visual"
+
+
+def markdown_tokens(markdown):
+    parser = MarkdownIt().enable("table").use(dollarmath_plugin)
+    if "[^" in markdown:
+        parser.use(gfm_footnote_labels)
+    # A final LF lets the validator distinguish implicit from explicit fence closes.
+    return parser.parse(markdown if markdown.endswith(("\r", "\n")) else markdown + "\n")
+
+
+def count_characters(markdown, tokens):
+    """Keep ordinary code and headings, excluding only widgets and comments."""
+    lines = markdown.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    for fence in visual_tokens(tokens):
+        start, end = fence.map
+        lines[start:end] = [""] * (end - start)
+    text = re.sub(r"<!--.*?-->", "", "\n".join(lines), flags=re.S)
+    return len(re.findall(r"[\u3400-\u9fffA-Za-z0-9]", text))
+
+
 def document_tokens(parser, source):
     """Keep source maps while following the same named definitions as remark-gfm."""
     parser.use(gfm_footnote_labels)
+    return visible_tokens(parser.parse(source))
+
+
+def visible_tokens(tokens):
     body, definitions, note_fences = [], {}, []
     stack = [body]
-    for token in parser.parse(source):
+    for token in tokens:
         if token.type == "footnote_reference_open":
             note = []
             definitions.setdefault(token.meta["label"].casefold(), note)
@@ -122,15 +151,14 @@ class TeachingMarkdown:
         self.fences = []
         for i, token in enumerate(sorted(fences, key=lambda t: t.map[0])):
             code = token.content.removesuffix("\n")
-            lang = token.info.split()[0].lower()
-            native = lang == "interactive-block" or (lang == "interactive" and code.lstrip().startswith("{"))
-            if native:
+            kind = fence_kind(token)
+            if kind == "block":
                 title, template = native_metadata(code)
             else:
                 match = re.match(r"\s*<!--\s*title:\s*([^|\n]*?)(?:\||-->)", code, re.I)
                 title, template = match[1].strip()[:80] if match else "交互图解", None
             ordinal = previous_ordinals.get(token.map[0], f"footnote-{token.map[0]+1}") if self.previous_tokens is not None else i
-            self.fences.append(Fence(token.map[0]+1, token.map[1], "block" if native else "visual",
+            self.fences.append(Fence(token.map[0]+1, token.map[1], kind,
                                      code, ordinal, title, template))
 
     def _section_rows(self, headings):

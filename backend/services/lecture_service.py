@@ -15,6 +15,7 @@ from backend.core.progress_store import ProgressStore
 from backend.database.db import SessionLocal
 from backend.database.models import Lecture, GenerationTask, Practice
 from backend.services.markdown_service import MarkdownService
+from backend.services.interactive_validator import validate_markdown_content
 from backend.services.content_service import pdf_url, read_markdown
 from backend.services.profile_service import ProfileService
 from backend.services.lecture_access import get_accessible_lecture, lecture_write_transaction
@@ -146,13 +147,19 @@ class LectureService:
             raise HTTPException(422, "PDF 无法解析、需要密码或没有可提取内容") from exc
 
     @staticmethod
-    def _result(lecture, markdown, pdf_name):
+    def _result(lecture, markdown, pdf_name, validation=None):
+        # Recovery after the business commit must report the same saved text.
+        if validation is None:
+            validation = validate_markdown_content(markdown)
         data = {
             "success": True, "id": lecture.id, "title": lecture.title,
             "markdown": markdown, "markdown_path": lecture.markdown_path,
             "pdf_path": pdf_url(lecture), "pdf_name": pdf_name,
             "created_at": str(lecture.created_at),
         }
+        if (validation.errors or validation.warnings
+                or validation.stats["block_count"] or validation.stats["visual_count"]):
+            data["interactive_validation"] = validation.model_dump()
         if lecture.review_warning:
             data["review_warning"] = lecture.review_warning
         return {"type": "result", "data": data}
@@ -222,6 +229,9 @@ class LectureService:
             markdown = str(result).strip()
             if not markdown:
                 raise ValueError("Empty lecture")
+            # Use whole-document lines for the reader. This also covers custom
+            # courses, restored drafts and references spanning multiple units.
+            validation = validate_markdown_content(markdown)
             workflow_state = getattr(workflow, "state", None)
             if workflow_state and workflow_state.teaching_spec:
                 spec = workflow_state.teaching_spec
@@ -246,13 +256,22 @@ class LectureService:
                     review = getattr(workflow_state, "lecture_review", None)
                     if review is None or workflow_state.review_incomplete:
                         lecture.review_warning = REVIEW_INCOMPLETE_WARNING
-                    elif not review.passed:
+                    elif not review.passed or not validation.ok:
                         lecture.review_warning = "讲义已生成，有待修订"
                     else:
                         lecture.review_warning = None
+                else:
+                    # No semantic audit or unit retries for custom writing. A
+                    # heading is optional here, so don't promote that suggestion.
+                    issue = next(iter(validation.errors), None) or next(
+                        (w for w in validation.warnings if w.block_kind != "markdown"), None
+                    )
+                    if issue:
+                        label = "格式有待修订" if issue.severity == "error" else "互动建议"
+                        lecture.review_warning = f"{label}（第 {issue.line} 行）：{issue.message}"
                 lecture.status, job.status = "completed", "completed"
             completed = True
-            ProgressStore.push(task_id, cls._result(lecture, markdown, payload["pdf_name"]))
+            ProgressStore.push(task_id, cls._result(lecture, markdown, payload["pdf_name"], validation))
             terminal_recorded = True
             # Generating a lecture remains insufficient evidence of mastery.
         except Exception as exc:

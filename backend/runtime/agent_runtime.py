@@ -90,6 +90,20 @@ def _writing_skill(skill, context):
                    resources=(section["background"], skill.resources[-1]))
 
 
+def _interactive_guide(skill_name, inputs, context):
+    """Select from the current task only, never the full course, PDF, history or prior drafts."""
+    if skill_name == "answer-question":
+        return interactive_instructions(skill_name, topic=inputs["question"])
+    if skill_name != "write-lecture":
+        return ""
+    if "unit_index" in context:
+        unit = context.get("unit", {})
+        topic = "\n".join([unit.get("title", ""), *unit.get("topics", [])])
+    else:
+        topic = context.get("request", {}).get("topic") or context.get("original_request", "")
+    return interactive_instructions(skill_name, topic=topic, feedback="\n".join(context.get("repair_feedback", [])))
+
+
 class AgentRuntime:
     def __init__(self, prompt_version=CURRENT_VERSION, *, overrides=None):
         overrides = dict(overrides or {})
@@ -140,7 +154,7 @@ class AgentRuntime:
         if schema:
             instructions += "\n\nReturn JSON matching this schema:\n" + json.dumps(schema.model_json_schema(), ensure_ascii=False)
         else:
-            extra = interactive_instructions(skill_name)
+            extra = _interactive_guide(skill_name, inputs, serializable)
             if extra:
                 instructions += "\n\n" + extra
         agent = AgentFactory.create(

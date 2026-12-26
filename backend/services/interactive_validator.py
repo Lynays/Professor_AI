@@ -4,18 +4,16 @@ from __future__ import annotations
 import json
 import math
 import re
-from pathlib import Path
+from html.parser import HTMLParser
 from typing import Any, Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
-from backend.core.interactive_guide import INTERACTIVE_FENCES, _is_fence_close, _parse_fence_open
-from backend.models.visual_context import ELLIPSE
-from backend.services.visual_blocks import TeachingMarkdown, _TRAILING_COMMA, invalid_json_constant
-from backend.teaching_templates.writer import character_count
-
-_LIMITS_PATH = Path(__file__).resolve().parents[2] / "shared" / "visual-state-limits.json"
-VISUAL_STATE_LIMITS: dict[str, int] = json.loads(_LIMITS_PATH.read_text(encoding="utf-8"))
+from backend.core.interactive_guide import INTERACTIVE_FENCES
+from backend.models.visual_context import ELLIPSE, LIMITS as VISUAL_STATE_LIMITS, SandboxState
+from backend.services.visual_blocks import (
+    _TRAILING_COMMA, count_characters, fence_kind, invalid_json_constant, markdown_tokens, visible_tokens,
+)
 
 _CANONICAL_BLOCK_TYPES = frozenset({"flow", "bars", "compare", "stepper", "quiz", "experiment"})
 _TYPE_ALIASES: dict[str, str] = {
@@ -41,17 +39,7 @@ _TYPE_ALIASES: dict[str, str] = {
     "mcq": "quiz",
 }
 
-_EXTERNAL_RESOURCE_PATTERNS: list[tuple[re.Pattern[str], str]] = [
-    (re.compile(r"""<script\b[^>]*\bsrc\s*=\s*["']\s*https?:""", re.I), "禁止在 interactive-visual 中引用外部 <script src>"),
-    (re.compile(r"""<link\b[^>]*\bhref\s*=\s*["']\s*https?:""", re.I), "禁止在 interactive-visual 中引用外部 <link href>"),
-    (re.compile(r"""@import\s+(?:url\(\s*)?["']?\s*https?:""", re.I), "禁止在 interactive-visual 中使用外部 @import 样式"),
-    (re.compile(r"""<img\b[^>]*\bsrc\s*=\s*["']\s*https?:""", re.I), "禁止在 interactive-visual 中引用外部 <img src>"),
-    (re.compile(r"""\bfetch\s*\(\s*["']\s*https?:""", re.I), "禁止在 interactive-visual 中调用外部 fetch()"),
-]
-_INTERACTIVE_CONTROL_RE = re.compile(r"<(?:input|button|select)\b|\baddEventListener\s*\(", re.I)
-_REPORT_STATE_CALL_RE = re.compile(r"ProfessorViz\s*(?:\?\.)?\.\s*reportState\s*\(")
-_HTML_COMMENT_RE = re.compile(r"<!--[\s\S]*?-->")
-_SCRIPT_BODY_RE = re.compile(r"<script\b[^>]*>[\s\S]*?</script\s*>", re.I)
+_REPORT_STATE_CALL_RE = re.compile(r"\bProfessorViz\s*\??\.\s*reportState\s*(?:\?\.)?\s*\(")
 
 
 class BlockIssue(BaseModel):
@@ -79,35 +67,20 @@ def _as_str(value: Any) -> str:
     return ""
 
 
-def _find_unclosed_fences(lines: list[str]) -> list[tuple[int, str]]:
-    active: tuple[str, int, str, int] | None = None
-    for idx, line in enumerate(lines, start=1):
-        if active is not None:
-            char, count, _lang, _start = active
-            if _is_fence_close(line, char, count):
-                active = None
-            continue
-        opened = _parse_fence_open(line)
-        if opened is not None:
-            char, count, lang = opened
-            active = (char, count, lang, idx)
-    if active is None:
-        return []
-    _, _, lang, start = active
-    return [(start, lang)]
-
-
 def _parse_quiz_answer(value: Any) -> int | None:
     if isinstance(value, bool) or value is None:
         return None
     if isinstance(value, int):
         return value
     if isinstance(value, float):
-        return None
+        return int(value) if value.is_integer() else None
     if isinstance(value, str):
         cleaned = value.strip().upper()
-        if re.fullmatch(r"\d+", cleaned):
-            return int(cleaned)
+        if re.fullmatch(r"[0-9]+", cleaned):
+            try:
+                return int(cleaned)
+            except ValueError:
+                return None
         if re.fullmatch(r"[A-Z]", cleaned):
             return ord(cleaned) - 65
     return None
@@ -116,13 +89,10 @@ def _parse_quiz_answer(value: Any) -> int | None:
 def _parse_numeric(value: Any) -> float | None:
     if isinstance(value, bool) or value is None:
         return None
-    if isinstance(value, (int, float)):
-        num = float(value)
-        return num if math.isfinite(num) else None
-    if isinstance(value, str) and value.strip():
+    if isinstance(value, (int, float, str)):
         try:
-            num = float(value.strip())
-        except ValueError:
+            num = float(value)
+        except (ValueError, OverflowError):
             return None
         return num if math.isfinite(num) else None
     return None
@@ -443,13 +413,8 @@ def _validate_track_a(
                 message="quiz 块至少需要 2 个非空选项（options）。",
             ))
         else:
-            raw_answer = (
-                parsed.get("answer")
-                if "answer" in parsed
-                else parsed.get("correctIndex")
-                if "correctIndex" in parsed
-                else parsed.get("correct")
-            )
+            raw_answer = next((parsed[k] for k in ("answer", "correctIndex", "correct")
+                               if parsed.get(k) is not None), None)
             answer_index = _parse_quiz_answer(raw_answer)
             if (
                 answer_index is None
@@ -464,7 +429,8 @@ def _validate_track_a(
                     block_kind="block",
                     message=(
                         f"quiz 块的 answer={raw_answer!r} 无效；"
-                        f"必须为 0 到 {len(non_empty_options) - 1} 的整数（或单字母 A-{chr(64 + len(non_empty_options))}）。"
+                        f"请按原 options 的位置从 0 开始计数，填写 0 到 {len(normalized_options) - 1} "
+                        "之间且对应非空选项的整数。"
                     ),
                 ))
         if not _as_str(parsed.get("explanation") or parsed.get("analysis")):
@@ -502,11 +468,71 @@ def _extract_balanced_object(text: str, start_brace: int) -> str | None:
     return None
 
 
-def _check_literal_report_state_limits(code: str, line: int, warnings: list[BlockIssue]) -> None:
-    max_summary = VISUAL_STATE_LIMITS["summary"]
-    max_fields = VISUAL_STATE_LIMITS["fields"]
-    max_bytes = VISUAL_STATE_LIMITS["bytes"]
-    for match in _REPORT_STATE_CALL_RE.finditer(code):
+# Keep ordinary HTML (including optional end tags), SVG fragments and inline data
+# usable. HTMLParser skips comments and treats script/style contents as raw text.
+_OPTIONAL_OR_VOID = frozenset(
+    "html head body p li dt dd rt rp optgroup option colgroup thead tbody tfoot tr td th "
+    "area base br col embed hr img input link meta param source track wbr".split()
+)
+_CSS_URL = re.compile(r"""(?:@import\s+(?:url\(\s*)?|url\(\s*)["']?([^\s"')]+)""", re.I)
+_JS_RESOURCE = re.compile(
+    r"""(?:\b(?:fetch|import)\s*\(\s*|\b(?:from|import)\s*|\.(?:src|href)\s*=\s*)["'`]( *)["'`]"""
+)
+_JS_STRINGS_COMMENTS = re.compile(
+    r"""("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|`(?:[^`\\]|\\.)*`)|//[^\n]*|/\*[\s\S]*?\*/"""
+)
+_JS_LITERAL = re.compile(r"""("(?:[^"\\]|\\.)*")|'([^'\\]*)'|([a-zA-Z_$][\w$]*)(?=\s*:)""")
+
+
+def _external(url: str) -> bool:
+    return bool(url.strip()) and not url.strip().lower().startswith(("#", "data:", "blob:"))
+
+
+class _VisualMarkup(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.stack = []
+        self.mismatch = None
+        self.external = None
+        self.controls = False
+        self.scripts = []
+
+    def _css(self, text):
+        for url in _CSS_URL.findall(re.sub(r"/\*[\s\S]*?\*/", "", text)):
+            if _external(url):
+                self.external = "CSS url() 或 @import"
+
+    def handle_starttag(self, tag, attrs):
+        if tag not in _OPTIONAL_OR_VOID:
+            self.stack.append(tag)
+        if tag in ("input", "button", "select", "textarea"):
+            self.controls = True
+        for key, value in attrs:
+            if not value:
+                continue
+            if key in ("src", "href", "xlink:href", "srcset", "poster") and _external(value):
+                self.external = f"<{tag} {key}>"
+            elif key in ("style", "fill", "stroke", "filter"):
+                self._css(value)
+            elif key.startswith("on"):
+                self.controls = True
+                self.scripts.append(value)
+
+    def handle_data(self, data):
+        if self.stack and self.stack[-1] == "style":
+            self._css(data)
+        elif self.stack and self.stack[-1] == "script":
+            self.scripts.append(data)
+
+    def handle_endtag(self, tag):
+        if tag not in _OPTIONAL_OR_VOID:
+            expected = self.stack.pop() if self.stack else None
+            if tag != expected and not self.mismatch:
+                self.mismatch = f"</{tag}> 与 <{expected}> 不匹配" if expected else f"多余的 </{tag}>"
+
+
+def _check_literal_report_state_limits(code: str, calls, line: int, warnings: list[BlockIssue]) -> None:
+    for match in calls:
         cursor = match.end()
         while cursor < len(code) and code[cursor].isspace():
             cursor += 1
@@ -515,41 +541,37 @@ def _check_literal_report_state_limits(code: str, line: int, warnings: list[Bloc
         snippet = _extract_balanced_object(code, cursor)
         if not snippet:
             continue
-        # Only try parsing pure JSON literal payloads; dynamic JS expressions are skipped cleanly.
+        # Accept literal objects with bare keys and simple single-quoted strings.
+        # Never evaluate JS. State assembled by render(frame) needs a browser check.
+        literal = _JS_LITERAL.sub(lambda m: m[1] or json.dumps(m[2] if m[2] is not None else m[3]), snippet)
         try:
-            payload = json.loads(snippet, parse_constant=invalid_json_constant)
-        except ValueError:
+            payload = json.loads(_TRAILING_COMMA.sub(lambda m: m[1] or "", literal))
+        except (ValueError, RecursionError):
             continue
-        if not isinstance(payload, dict):
-            continue
-        encoded_len = len(json.dumps(payload, ensure_ascii=False).encode("utf-8"))
-        if encoded_len > max_bytes:
+        try:
+            SandboxState.model_validate(payload)
+        except ValidationError as exc:
+            issues = exc.errors(include_input=False, include_url=False)
+            limit = next((e for e in issues if e["type"] in ("string_too_long", "too_long")), None)
+            if limit:
+                field = limit["loc"][0]
+                maximum = limit["ctx"]["max_length"]
+                unit = "字符" if limit["type"] == "string_too_long" else "项"
+                detail = f"{field} 中的字段或读数超过 {maximum} {unit}上限"
+            elif any(not e["loc"] for e in issues) and payload["summary"].strip():
+                # SandboxState's frame-level check rejects blank summaries or excess UTF-8 bytes.
+                detail = f"整帧超过 {VISUAL_STATE_LIMITS['bytes']} UTF-8 字节"
+            else:
+                detail = ""
             warnings.append(BlockIssue(
                 severity="warning",
-                code="VISUAL_STATE_LIMIT",
+                code="VISUAL_STATE_LIMIT" if detail else "VISUAL_INVALID_STATE",
                 line=line,
                 block_kind="visual",
-                message=f"ProfessorViz.reportState 字面量字节数 {encoded_len} 超过上限 {max_bytes} 字节。",
+                message="ProfessorViz.reportState 的" + (
+                    detail or "载荷应为非空 summary、params 和 metrics，读数请用有限数字、布尔、短文本或其一维数组"
+                ) + "。",
             ))
-        summary = payload.get("summary")
-        if isinstance(summary, str) and len(summary) > max_summary:
-            warnings.append(BlockIssue(
-                severity="warning",
-                code="VISUAL_STATE_LIMIT",
-                line=line,
-                block_kind="visual",
-                message=f"ProfessorViz.reportState 的 summary 长度 {len(summary)} 超过上限 {max_summary} 字符。",
-            ))
-        for field_name in ("params", "metrics"):
-            bucket = payload.get(field_name)
-            if isinstance(bucket, dict) and len(bucket) > max_fields:
-                warnings.append(BlockIssue(
-                    severity="warning",
-                    code="VISUAL_STATE_LIMIT",
-                    line=line,
-                    block_kind="visual",
-                    message=f"ProfessorViz.reportState 的 {field_name} 含 {len(bucket)} 项，超过上限 {max_fields} 项。",
-                ))
 
 
 def _validate_track_b(
@@ -612,53 +634,75 @@ def _validate_track_b(
                 message="建议在 interactive-visual 首行补充元信息注释，例如 <!-- title: 图解标题 | canvas: dark -->。",
             ))
 
-    for pattern, message in _EXTERNAL_RESOURCE_PATTERNS:
-        if pattern.search(cleaned):
-            errors.append(BlockIssue(
-                severity="error",
-                code="VISUAL_EXTERNAL_URL",
-                line=line,
-                block_kind="visual",
-                message=f"{message}；interactive-visual 必须完全自包含（内联 SVG/CSS/JS）。",
-            ))
+    markup = _VisualMarkup()
+    try:
+        markup.feed(cleaned)
+        markup.close()
+    except AssertionError:  # HTMLParser rejects malformed declarations.
+        markup.mismatch = "HTML 声明无效"
 
-    without_comments = _HTML_COMMENT_RE.sub("", cleaned)
-    script_opens = len(re.findall(r"<script\b[^>]*>", without_comments, re.I))
-    script_closes = len(re.findall(r"</script\s*>", without_comments, re.I))
-    if script_opens != script_closes:
+    script = "\n".join(markup.scripts)
+    # Match calls outside comments and string examples. Preserve offsets to read
+    # literal arguments from the original script without executing it.
+    masked = _JS_STRINGS_COMMENTS.sub(
+        lambda m: m[0][0] + " " * (len(m[0]) - 2) + m[0][-1] if m[1] else " " * len(m[0]), script,
+    )
+    for resource in _JS_RESOURCE.finditer(masked):
+        if _external(script[resource.start(1):resource.end(1)]):
+            markup.external = "脚本"
+            break
+    if markup.external:
+        errors.append(BlockIssue(
+            severity="error",
+            code="VISUAL_EXTERNAL_URL",
+            line=line,
+            block_kind="visual",
+            message=f"{markup.external} 引用了外部资源，interactive-visual 必须自包含，请内联 SVG/CSS/JS。",
+        ))
+
+    if markup.mismatch or markup.stack:
+        reason = markup.mismatch or f"<{markup.stack[-1]}> 未闭合"
         errors.append(BlockIssue(
             severity="error",
             code="VISUAL_UNBALANCED_TAGS",
             line=line,
             block_kind="visual",
-            message=f"<script> 与 </script> 标签不成对（开始 {script_opens} 个，闭合 {script_closes} 个）。",
+            message=f"interactive-visual 标签不成对，{reason}。",
         ))
 
-    html_without_scripts = _SCRIPT_BODY_RE.sub("", without_comments)
-    svg_opens = len(re.findall(r"<svg\b(?![^>]*/>)[^>]*>", html_without_scripts, re.I))
-    svg_closes = len(re.findall(r"</svg\s*>", html_without_scripts, re.I))
-    if svg_opens != svg_closes:
-        errors.append(BlockIssue(
-            severity="error",
-            code="VISUAL_UNBALANCED_TAGS",
-            line=line,
-            block_kind="visual",
-            message=f"<svg> 与 </svg> 标签不成对（开始 {svg_opens} 个，闭合 {svg_closes} 个）。",
-        ))
-
-    if _INTERACTIVE_CONTROL_RE.search(without_comments) and not _REPORT_STATE_CALL_RE.search(without_comments):
+    calls = list(_REPORT_STATE_CALL_RE.finditer(masked))
+    if (markup.controls or re.search(r"\baddEventListener\s*\(", masked)) and not calls:
         warnings.append(BlockIssue(
             severity="warning",
             code="VISUAL_MISSING_REPORT_STATE",
             line=line,
             block_kind="visual",
-            message="检测到交互控件，建议在绘制与操作后调用 window.ProfessorViz.reportState({summary, params, metrics}) 以支持课堂引用追问。",
+            message="检测到交互控件，请在首次绘制、每次操作和重置后调用 window.ProfessorViz.reportState({summary, params, metrics}) 以支持课堂引用追问。",
         ))
 
-    _check_literal_report_state_limits(without_comments, line, warnings)
+    _check_literal_report_state_limits(script, calls, line, warnings)
 
 
-def validate_markdown_content(markdown: str) -> MarkdownValidationReport:
+def fence_errors(tokens):
+    for token in tokens:
+        if token.type != "fence":
+            continue
+        # Source maps include both delimiters, content neither. A fence ending
+        # implicitly at EOF or a container boundary has only one delimiter.
+        start, end = token.map
+        if end - start != token.content.count("\n") + 1:
+            continue
+        lang = token.info.split()[0].lower() if token.info.strip() else ""
+        yield BlockIssue(
+            severity="error",
+            code="UNCLOSED_FENCE",
+            line=start + 1,
+            block_kind=fence_kind(token) if lang in INTERACTIVE_FENCES else "markdown",
+            message=f"代码围栏 {token.markup}（{lang or '无语言标识'}）未闭合，请补上结束围栏。",
+        )
+
+
+def validate_markdown_content(markdown: str, *, tokens=None) -> MarkdownValidationReport:
     """Validate lecture Markdown and all embedded dual-track interactive blocks."""
     normalized = (markdown or "").replace("\r\n", "\n").replace("\r", "\n")
     errors: list[BlockIssue] = []
@@ -687,23 +731,11 @@ def validate_markdown_content(markdown: str) -> MarkdownValidationReport:
             },
         )
 
-    lines = normalized.split("\n")
-    for start_line, lang in _find_unclosed_fences(lines):
-        block_kind: Literal["block", "visual", "markdown"] = (
-            "block" if lang == "interactive-block"
-            else "visual" if lang in INTERACTIVE_FENCES
-            else "markdown"
-        )
-        errors.append(BlockIssue(
-            severity="error",
-            code="UNCLOSED_FENCE",
-            line=start_line,
-            block_kind=block_kind,
-            message=f"第 {start_line} 行打开的代码围栏（{lang or '无语言标识'}）未闭合。",
-        ))
-
-    document = TeachingMarkdown(normalized)
-    if not document.headings:
+    if tokens is None:
+        tokens = markdown_tokens(normalized)
+    errors.extend(fence_errors(tokens))
+    headings, fences, _ = visible_tokens(tokens)
+    if not headings:
         warnings.append(BlockIssue(
             severity="warning",
             code="MARKDOWN_NO_HEADING",
@@ -714,22 +746,23 @@ def validate_markdown_content(markdown: str) -> MarkdownValidationReport:
 
     block_count = 0
     visual_count = 0
-    for fence in document.fences:
-        if fence.kind == "block":
+    for fence in sorted(fences, key=lambda t: t.map[0]):
+        line = fence.map[0] + 1
+        if fence_kind(fence) == "block":
             block_count += 1
-            _validate_track_a(fence.code, fence.start, errors, warnings, block_types)
+            _validate_track_a(fence.content, line, errors, warnings, block_types)
         else:
             visual_count += 1
-            _validate_track_b(fence.code, fence.start, errors, warnings)
+            _validate_track_b(fence.content, line, errors, warnings)
 
     return MarkdownValidationReport(
         ok=len(errors) == 0,
         errors=errors,
         warnings=warnings,
         stats={
-            "char_count": character_count(normalized),
-            "heading_count": len(document.headings),
-            "section_count": len(document.sections()),
+            "char_count": count_characters(normalized, tokens),
+            "heading_count": len(headings),
+            "section_count": len(headings),
             "block_count": block_count,
             "visual_count": visual_count,
             "block_types": block_types,

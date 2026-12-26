@@ -11,14 +11,12 @@ from crewai.utilities.converter import ConverterError
 from crewai.utilities.exceptions.context_window_exceeding_exception import LLMContextLengthExceededError
 from fastapi import HTTPException
 from httpx import TransportError
-from markdown_it import MarkdownIt
-from mdit_py_plugins.dollarmath import dollarmath_plugin
 from openai import APIError, ContentFilterFinishReasonError, LengthFinishReasonError
 from pydantic import ValidationError
 from backend.core.model_manager import ModelProviderError
 from backend.core.structured_output import StructuredOutputError, parse_output
-from backend.services.footnote_labels import gfm_footnote_labels
-from backend.services.visual_blocks import TeachingMarkdown, headings_in, visual_tokens
+from backend.services.interactive_validator import fence_errors, validate_markdown_content
+from backend.services.visual_blocks import TeachingMarkdown, count_characters, headings_in, markdown_tokens
 from backend.teaching_templates.models import LectureReview, UNIT_PASS_SCORE
 from backend.workflows.material_evidence import _source_pages
 from backend.workflows.models import REVIEW_FAILURE_PREFIX, RepairCheckpoint
@@ -45,29 +43,11 @@ class UnitEvaluation:
     blocking_issues: list[str] = field(default_factory=list)
     unclosed_fence: bool = False
     fragment: bool = False
+    invalid_widget: bool = False
 
     @property
     def passed(self) -> bool:
         return not self.blocking_issues and self.score >= UNIT_PASS_THRESHOLD
-
-
-def _tokens(markdown):
-    # Match TeachingMarkdown, including setext, tables, math and GFM footnotes.
-    parser = MarkdownIt().enable("table").use(dollarmath_plugin)
-    if "[^" in markdown:
-        parser.use(gfm_footnote_labels)
-    # Terminate the last source line so every line inside a fence has one LF.
-    return parser.parse(markdown if markdown.endswith(("\r", "\n")) else markdown + "\n")
-
-
-def _fence_issues(tokens, index):
-    for token in tokens:
-        if token.type == "fence":
-            # markdown-it includes both delimiters in map, neither in content.
-            # Only an implicit close (EOF or container end) spans one extra line.
-            start, end = token.map
-            if end - start == token.content.count("\n") + 1:
-                yield f"第 {index + 1} 单元第 {start + 1} 行代码围栏 {token.markup} 未闭合，请在本单元内闭合"
 
 
 def _body(tokens):
@@ -82,18 +62,9 @@ def _body(tokens):
             yield token
 
 
-def _character_count(markdown, tokens):
-    lines = markdown.replace("\r\n", "\n").replace("\r", "\n").split("\n")
-    for fence in visual_tokens(tokens):
-        start, end = fence.map
-        lines[start:end] = [""] * (end - start)
-    text = re.sub(r"<!--.*?-->", "", "\n".join(lines), flags=re.S)
-    return len(re.findall(r"[\u3400-\u9fffA-Za-z0-9]", text))
-
-
 def character_count(markdown):
     # Keep counting ordinary code and headings, excluding only widgets and comments.
-    return _character_count(markdown, _tokens(markdown) if "interactive" in markdown.lower() else [])
+    return count_characters(markdown, markdown_tokens(markdown) if "interactive" in markdown.lower() else [])
 
 
 def _is_metadata(token):
@@ -177,7 +148,7 @@ def _term_usage(body, spec, *, exempt_title):
 
 
 def terminology_report(markdown, spec) -> tuple[set[str], dict[str, str]]:
-    usage = _term_usage(list(_body(_tokens(markdown))), spec, exempt_title=True)
+    usage = _term_usage(list(_body(markdown_tokens(markdown))), spec, exempt_title=True)
     return usage.seen, usage.failed
 
 
@@ -185,10 +156,17 @@ def terminology_issues(markdown, spec):
     return list(terminology_report(markdown, spec)[1].values())
 
 
-def evaluate_unit(text, unit, index, previous, spec) -> UnitEvaluation:
+def evaluate_unit(text, unit, index, previous, spec, *, check_interactive=False) -> UnitEvaluation:
     """Compute weighted deterministic compliance score (0..1) and issues for one unit."""
-    tokens = _tokens(text)
-    count = _character_count(text, tokens)
+    tokens = markdown_tokens(text)
+    if check_interactive:
+        validation = validate_markdown_content(text, tokens=tokens)
+        errors = validation.errors
+        count = validation.stats["char_count"]
+    else:
+        # MCP publishes the template score separately from its interactive report.
+        errors = list(fence_errors(tokens))
+        count = count_characters(text, tokens)
     issues = []
     if unit.min_chars <= count <= unit.max_chars:
         chars_score = 1.0
@@ -201,14 +179,18 @@ def evaluate_unit(text, unit, index, previous, spec) -> UnitEvaluation:
 
     body = list(_body(tokens))
     structure_score, blocking = _structure(body, index, spec.title)
-    fence_issues = list(_fence_issues(tokens, index))
-    blocking.extend(fence_issues)
+    # Only errors spend the existing rule retry. Advice is returned separately
+    # with the final document, never as a blocking semantic review issue.
+    blocking.extend(
+        f"第 {index + 1} 单元第 {error.line} 行 [{error.code}] {error.message}"
+        for error in errors
+    )
     issues.extend(blocking)
 
     current = _term_usage(body, spec, exempt_title=index == 0)
     prior = _TermUsage()
     if previous and spec.terms:
-        prior_body = list(_body(_tokens("\n\n".join(previous))))
+        prior_body = list(_body(markdown_tokens("\n\n".join(previous))))
         prior = _term_usage(prior_body, spec, exempt_title=True)
 
     # Charge first-use formatting only once. A mere mention does not discharge
@@ -262,7 +244,10 @@ def evaluate_unit(text, unit, index, previous, spec) -> UnitEvaluation:
     # A draft missing more than half its minimum is a fragment for selection
     # only. The existing length score also penalizes excess, so cannot tell us this.
     return UnitEvaluation(score=score, issues=issues, breakdown=breakdown, blocking_issues=blocking,
-                          unclosed_fence=bool(fence_issues), fragment=count * 2 < unit.min_chars)
+                          unclosed_fence=any(e.code == "UNCLOSED_FENCE" for e in errors),
+                          fragment=count * 2 < unit.min_chars,
+                          invalid_widget=any(e.block_kind != "markdown" and e.code != "UNCLOSED_FENCE"
+                                             for e in errors))
 
 
 def unit_issues(text, unit, index, previous, spec):
@@ -282,7 +267,7 @@ def deterministic_issues(parts, spec):
     for index, text in enumerate(parts):
         if index >= len(spec.units):
             break
-        ev = evaluate_unit(text, spec.units[index], index, parts[:index], spec)
+        ev = evaluate_unit(text, spec.units[index], index, parts[:index], spec, check_interactive=True)
         if not ev.passed:
             issues.extend(ev.issues)
     if len(parts) > 1:
@@ -486,6 +471,8 @@ def _prefer_revision_by_rules(original, revision) -> bool | None:
         return False
     if original.fragment != revision.fragment or original.unclosed_fence != revision.unclosed_fence:
         return True
+    if original.invalid_widget != revision.invalid_widget:
+        return not revision.invalid_widget
     if bool(original.blocking_issues) != bool(revision.blocking_issues):
         return not revision.blocking_issues
     return None
@@ -493,8 +480,8 @@ def _prefer_revision_by_rules(original, revision) -> bool | None:
 
 def _prefer_original(index, spec, before, after, original_text, revision_text, previous):
     unit = spec.units[index]
-    original = evaluate_unit(original_text, unit, index, previous, spec)
-    revision = evaluate_unit(revision_text, unit, index, previous, spec)
+    original = evaluate_unit(original_text, unit, index, previous, spec, check_interactive=True)
+    revision = evaluate_unit(revision_text, unit, index, previous, spec, check_interactive=True)
     # A failed or interrupted rule retry can leave a fragment as the best
     # *revision*. It still has to compete with the complete first-review draft.
     prefer_revision = _prefer_revision_by_rules(original, revision)
@@ -555,7 +542,7 @@ def _continuity(parts, spec):
     units = []
     questions = {}
     for index, text in enumerate(parts):
-        body = list(_body(_tokens(text)))
+        body = list(_body(markdown_tokens(text)))
         usage = _term_usage(body, spec, exempt_title=index == 0)
         entry = dict(unit_index=index + 1, goal_ids=list(spec.units[index].goal_ids),
                      seen_terms=sorted(usage.seen), defined_terms=sorted(usage.defined),
@@ -600,7 +587,7 @@ def _continuity_check(parts, originals, spec):
         old = originals[n - 1]
         notation = set(re.findall(r"\$[^$\n]+\$|`[^`\n]+`", old))
         removed = {symbol for symbol in notation if symbol not in parts[n - 1]}
-        prior = _term_usage(list(_body(_tokens(old))), spec, exempt_title=n == 1)
+        prior = _term_usage(list(_body(markdown_tokens(old))), spec, exempt_title=n == 1)
         dropped = prior.defined.difference(units[n - 1]["defined_terms"])
         for later in units[n:]:
             symbols = {s for s in removed if s in parts[later["unit_index"] - 1]}
@@ -699,7 +686,7 @@ async def write_course(flow):
             # Legacy initial retries have no draft at all. Generate one replacement
             # but keep the spent rule budget below.
             v1 = await generate(index, previous)
-        ev1 = evaluate_unit(v1, spec.units[index], index, previous, spec)
+        ev1 = evaluate_unit(v1, spec.units[index], index, previous, spec, check_interactive=True)
         if ev1.passed:
             if ev1.issues:
                 logger.info(
@@ -728,7 +715,7 @@ async def write_course(flow):
                            index + 1, ev1.score * 100, exc)
             state.pending_unit_repair = None
             return v1
-        ev2 = evaluate_unit(v2, spec.units[index], index, previous, spec)
+        ev2 = evaluate_unit(v2, spec.units[index], index, previous, spec, check_interactive=True)
         prefer_revision = _prefer_revision_by_rules(ev1, ev2)
         if prefer_revision is True or (prefer_revision is None and ev2.score >= ev1.score):
             chosen_text, chosen_ev = v2, ev2
