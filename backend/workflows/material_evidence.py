@@ -35,20 +35,24 @@ def _at(items, index):
 def _expression_continues(text, edge, step):
     """Check the characters just outside either end of a literal occurrence."""
     pos = edge + step
-    while 0 <= pos < len(text) and text[pos] in " \t\u00a0\u202f":
+    while 0 <= pos < len(text) and text[pos] in " \t\u00a0\u2009\u202f\u3000":
         pos += step
     if not 0 <= pos < len(text):
         return False
     char = text[pos]
     # A sign or operator can be separated from its operand by horizontal space.
-    if char in "+-＋－−±*/×÷·^=<>≤≥≠≈%％‰":
+    if char in "+-＋－−±⁺⁻*/×÷·^=<>≤≥≠≈%％‰":
         return True
     if char in ".．," and text[edge].isdigit():
         # Do not split .5, 1.25 or 1,200. Sentence punctuation is a boundary.
         other = pos + step
         return (step < 0 and char in ".．") or (0 <= other < len(text) and text[other].isdigit())
     if pos != edge + step:
-        return char.isdigit() and text[edge].isdigit()
+        # A horizontal gap can separate a coefficient and its variable (2 x).
+        # Keep ordinary prose after a value, e.g. "y=10 when ...", separate.
+        left, right = (pos, edge) if step < 0 else (edge, pos)
+        variable = re.match(r"[A-Za-zΑ-Ωα-ω](?![A-Za-zΑ-Ωα-ω])", text[right:right + 2])
+        return text[left].isdigit() and (text[right].isdigit() or bool(variable))
     return char.isdigit() or char in "_万亿" or bool(re.fullmatch(r"[A-Za-zΑ-Ωα-ω]", char))
 
 

@@ -178,6 +178,10 @@ def test_extraction_gap_survives_retry_even_if_analysis_omits_it(monkeypatch):
     ("xy=10", "y=10"), ("y=10x", "y=10"), ("y=10π", "y=10"), ("y=1．25", "y=1"),
     ("y=1 − 2", "y=1"), ("－2x=6", "2x=6"), ("＋2x=6", "2x=6"),
     ("y=1 200", "y=1"), ("y=1,200.05", "y=1,200"), ("y=0.01", "y=0.0"),
+    ("y=10⁻³", "y=10"), ("x>10⁻³", "x>10"), ("y=10⁺³", "y=10"),
+    ("2 x=6", "x=6"), ("−2.5  x=6", "x=6"), ("2\u00a0α=6", "α=6"),
+    ("2\u202fx=6", "x=6"), ("2\tx=6", "x=6"),
+    ("2\u2009x=6", "x=6"), ("2\u3000x=6", "x=6"), ("y=2 x", "y=2"),
 ])
 def test_formula_and_condition_require_whole_expressions(original, fragment):
     source = f"[Page 1]\n公式：{original}。\n[Page 2]\n条件为{original}，见上页。"
@@ -196,6 +200,12 @@ def test_formula_and_condition_require_whole_expressions(original, fragment):
 def test_independent_occurrence_after_partial_match():
     source = "[Page 1]\ny=10, then (y=1).\n[Page 2]\nx>100; x>10."
     material = MaterialAnalysis(analysis_status="related", evidence=[dict(FORMULA, quote="y=1", conditions="x>10")])
+    assert check_material(material, source) == material
+
+
+def test_expression_between_prose_and_separate_lines():
+    source = "[Page 1]\n2\nx=6 when the condition holds.\n[Page 2]\nx>10⁻³ for this case."
+    material = MaterialAnalysis(analysis_status="related", evidence=[dict(FORMULA, quote="x=6", conditions="x>10⁻³")])
     assert check_material(material, source) == material
 
 
@@ -319,7 +329,14 @@ def test_web_upload_through_sdk_and_retry(system, monkeypatch, scenario):
     custom = scenario in ("custom", "numeric_custom")
     numeric = scenario in ("numeric", "numeric_custom")
     exact = dict(FORMULA, quote="y=10", conditions="x>100")
-    candidates = [dict(exact, quote="y=1"), dict(exact, conditions="x>10"), exact]
+    # Keep y=10 on a different page from y=10⁻³ so it cannot justify the shorter quote.
+    power = dict(FORMULA, page=2, quote="y=10⁻³", condition_page=1, conditions="x>10⁻³")
+    coefficient = dict(FORMULA, quote="2 x=6", conditions="z>10⁺³")
+    candidates = [
+        dict(exact, quote="y=1"), dict(exact, conditions="x>10"), exact,
+        dict(power, quote="y=10"), dict(power, conditions="x>10"), power,
+        dict(coefficient, quote="x=6"), dict(coefficient, conditions="z>10"), coefficient,
+    ]
     prompt = topic if custom else selection(topic).replace("\n", "\r\n")
     spec = None if custom else fill_style(resolve_request(prompt), CoursePlan.model_validate(plan()))
     header = "distance (m)" if scenario == "goal_retry" else "speed (m/s)"
@@ -329,6 +346,8 @@ def test_web_upload_through_sdk_and_retry(system, monkeypatch, scenario):
             page.insert_text((50, 40), "Experiment " + ("F=ma" if value == "11" else "constant mass"))
             if numeric:
                 page.insert_text((50, 160), "y=10" if value == "11" else "x>100")
+                # The default PDF font lacks the superscript signs.
+                page.insert_htmlbox((50, 190, 300, 260), "x>10⁻³<br>2 x=6" if value == "11" else "y=10⁻³<br>z>10⁺³")
             for x in (50, 150, 250):
                 page.draw_line((x, 60), (x, 120))
             for y in (60, 90, 120):
@@ -460,9 +479,12 @@ def _check_numeric_recovery(sessions, saved, calls, candidates):
             if "pdf_source" in ctx:
                 assert ctx["pdf_source"] == initial["pdf_content"]
     assert material["analysis_status"] == "insufficient"
-    formula, condition, good = material["evidence"]
-    assert good.items() >= candidates[2].items()
-    assert all(e["source"] == "unverified" and not e["quote"] and not e["conditions"] for e in (formula, condition))
+    assert len(material["evidence"]) == len(candidates)
+    for i in range(0, len(candidates), 3):
+        formula, condition, good = material["evidence"][i:i + 3]
+        assert good.items() >= candidates[i + 2].items()
+        assert all(e["source"] == "unverified" and not e["quote"] and not e["conditions"]
+                   for e in (formula, condition))
 
 
 @pytest.mark.parametrize("provider,model,host", [
