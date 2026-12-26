@@ -17,7 +17,7 @@ from pydantic import ValidationError
 from backend.core.model_manager import ModelProviderError
 from backend.core.structured_output import StructuredOutputError, parse_output
 from backend.services.footnote_labels import gfm_footnote_labels
-from backend.services.visual_blocks import headings_in, visual_tokens
+from backend.services.visual_blocks import TeachingMarkdown, headings_in, visual_tokens
 from backend.teaching_templates.models import LectureReview, UNIT_PASS_SCORE
 from backend.workflows.models import REVIEW_FAILURE_PREFIX, RepairCheckpoint
 
@@ -52,7 +52,18 @@ def _tokens(markdown):
     parser = MarkdownIt().enable("table").use(dollarmath_plugin)
     if "[^" in markdown:
         parser.use(gfm_footnote_labels)
-    return parser.parse(markdown)
+    # Terminate the last source line so every line inside a fence has one LF.
+    return parser.parse(markdown if markdown.endswith(("\r", "\n")) else markdown + "\n")
+
+
+def _fence_issues(tokens, index):
+    for token in tokens:
+        if token.type == "fence":
+            # markdown-it includes both delimiters in map, neither in content.
+            # Only an implicit close (EOF or container end) spans one extra line.
+            start, end = token.map
+            if end - start == token.content.count("\n") + 1:
+                yield f"第 {index + 1} 单元第 {start + 1} 行代码围栏 {token.markup} 未闭合，请在本单元内闭合"
 
 
 def _body(tokens):
@@ -143,19 +154,18 @@ def _term_usage(body, spec, *, exempt_title):
             if term is None:
                 continue
             name = term.english
-            if name in usage.defined:
-                continue
             expected = (re.escape(name) + r"\s*[（(]\s*" + re.escape(term.chinese)
                         + r"\s*[，,]\s*" + re.escape(term.japanese) + r"\s*[）)]\s*[：:]")
             prefix = re.compile(expected, re.I).match(text, match.start())
             # A soft break can introduce the explanation. A later sentence or
             # paragraph must not supply the missing text for a placeholder.
-            if prefix and _EXPLANATION.match(text, prefix.end()):
-                usage.defined.add(name)
-            elif name not in usage.seen:
-                usage.failed[name] = f"{name} 首次出现必须使用：{name}（{term.chinese}，{term.japanese}）：简短解释"
-                if prefix:
+            if prefix:
+                if _EXPLANATION.match(text, prefix.end()):
+                    usage.defined.add(name)
+                else:
                     usage.placeholders.add(name)
+            if name not in usage.seen and name not in usage.defined:
+                usage.failed[name] = f"{name} 首次出现必须使用：{name}（{term.chinese}，{term.japanese}）：简短解释"
             usage.seen.add(name)
     return usage
 
@@ -185,6 +195,7 @@ def evaluate_unit(text, unit, index, previous, spec) -> UnitEvaluation:
 
     body = list(_body(tokens))
     structure_score, blocking = _structure(body, index, spec.title)
+    blocking.extend(_fence_issues(tokens, index))
     issues.extend(blocking)
 
     current = _term_usage(body, spec, exempt_title=index == 0)
@@ -197,11 +208,11 @@ def evaluate_unit(text, unit, index, previous, spec) -> UnitEvaluation:
     # the assigned unit's responsibility to explain the term.
     new_terms = current.seen - prior.seen
     new_failed = {t: msg for t, msg in current.failed.items() if t in new_terms}
-    for name, message in new_failed.items():
-        issue = f"第 {index + 1} 单元 {message}"
-        if name in current.placeholders:
-            issue += "，解释不可为空或仅有标点"
-            blocking.append(issue)
+    issues.extend(f"第 {index + 1} 单元 {message}" for message in new_failed.values())
+    # An explicit definition can be empty even after a mention in a heading.
+    for name in sorted(current.placeholders):
+        issue = f"第 {index + 1} 单元 {name} 的三语解释不可为空或仅有标点"
+        blocking.append(issue)
         issues.append(issue)
     term_format_score = 1 - len(new_failed) / len(new_terms) if new_terms else 1.0
 
@@ -228,10 +239,7 @@ def evaluate_unit(text, unit, index, previous, spec) -> UnitEvaluation:
         else:
             continue
         missing_count += 1
-        issue = f"第 {index + 1} 单元{reason}"
-        if name in current.placeholders:
-            blocking.append(issue)
-        issues.append(issue)
+        issues.append(f"第 {index + 1} 单元{reason}")
     term_coverage_score = (
         (len(unit.introduce_terms) - missing_count) / len(unit.introduce_terms)
         if unit.introduce_terms else 1.0
@@ -267,6 +275,19 @@ def deterministic_issues(parts, spec):
         ev = evaluate_unit(text, spec.units[index], index, parts[:index], spec)
         if not ev.passed:
             issues.extend(ev.issues)
+    if len(parts) > 1:
+        # Compare with exactly the document used to save lecture sections. An
+        # open block in one unit can silently absorb the next unit's headings.
+        expected = []
+        offset = 0
+        for part in parts:
+            document = TeachingMarkdown(part)
+            expected.extend((offset + h.start, h.level) for h in document.headings)
+            offset += document.text.count("\n") + 2
+        assembled = TeachingMarkdown("\n\n".join(parts))
+        actual = [(h.start, h.level) for h in assembled.headings]
+        if actual != expected:
+            issues.append(f"整课拼接后章节位置或层级不一致（分单元 {len(expected)} 个标题，整课 {len(actual)} 个），请检查跨单元的未闭合内容")
     return issues
 
 
@@ -444,13 +465,23 @@ def _blockers(review, spec, index):
     return problems
 
 
+def _regresses_rules(original, revision):
+    if revision.passed:
+        return False
+    if original.passed or (not original.blocking_issues and revision.blocking_issues):
+        return True
+    # Removing a blocker is insufficient if the result is still rejected
+    # and scores worse, e.g. a bare heading replacing a full unit.
+    return bool(original.blocking_issues) and revision.score < original.score
+
+
 def _prefer_original(index, spec, before, after, originals, revisions):
     unit = spec.units[index]
     original = evaluate_unit(originals[index], unit, index, originals[:index], spec)
     revision = evaluate_unit(revisions[index], unit, index, revisions[:index], spec)
     # A failed or interrupted rule retry can leave a fragment as the best
     # *revision*. It still has to compete with the complete first-review draft.
-    if (original.passed and not revision.passed) or (not original.blocking_issues and revision.blocking_issues):
+    if _regresses_rules(original, revision):
         return True
     if after.passed:
         return False
@@ -571,7 +602,7 @@ async def write_course(flow):
             state.pending_unit_repair = None
             return v1
         ev2 = evaluate_unit(v2, spec.units[index], index, state.lecture_parts[:index], spec)
-        if (not ev2.blocking_issues, ev2.score) >= (not ev1.blocking_issues, ev1.score):
+        if ev2.passed or (not _regresses_rules(ev1, ev2) and ev2.score >= ev1.score):
             chosen_text, chosen_ev = v2, ev2
         else:
             logger.warning(

@@ -8,11 +8,13 @@ from backend.runtime.agent_manager import AgentManager
 from backend.runtime.task_store import TaskStore
 from backend.services.visual_blocks import TeachingMarkdown
 from backend.teaching_templates.registry import resolve_request
-from backend.teaching_templates.writer import character_count, evaluate_unit, terminology_report
+from backend.teaching_templates.writer import character_count, deterministic_issues, evaluate_unit, terminology_report
 from backend.workflows.lecture_flow import LectureFlow
 from backend.workflows.models import LectureState, STEPS
+from fixtures.prompt_workflow.probe import CONTEXT
 from test_adaptive_teaching import AdaptiveRunner, selection
 from test_final_review import ReviewRunner, finding, report
+from test_gemini_integration import GEMINI_HOST, GEMINI_MODEL, completion, mock_transport
 from test_mcp_server import _parse_tool_result, mcp_env
 from test_phase1 import system
 from test_teaching_templates import kickoff, sample_unit, selection as fixed_selection, sized_unit, template_flow
@@ -255,3 +257,170 @@ def test_mcp_tool_keeps_weighted_fields_and_agrees_with_template_evaluation(mcp_
         assert result["ok"] and result["unit_evaluation"] is None
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("case", ["362", "4", "interactive", "python", "closed"])
+def test_retry_through_http_sdk_and_journal(system, monkeypatch, case):
+    """Use the real application and CrewAI. Only the provider HTTP response is synthetic."""
+    client, sessions, directory = system
+    runner = AdaptiveRunner("微积分入门")
+    spec = runner.spec
+    parts = [sample_unit(spec, i) for i in range(6)]
+    fragment = case in ("362", "4")
+    index = 1 if fragment else 0
+    if fragment:
+        draft = "# 多余标题\n\n" + sized_unit(spec, 1, 1724)
+        retry = "## 四字残稿" if case == "4" else sized_unit(spec, 1, 362)
+        assert character_count(draft) == 1728 and character_count(retry) == int(case)
+        original = evaluate_unit(draft, spec.units[1], 1, parts[:1], spec)
+        replacement = evaluate_unit(retry, spec.units[1], 1, parts[:1], spec)
+        assert original.score == .925 and not original.passed
+        assert replacement.score == (.601 if case == "4" else .6905) and not replacement.passed
+    else:
+        fence = "```python" if case == "python" else "~~~interactive-visual"
+        draft = parts[0] + "\n\n" + fence + "\n# 演示"
+        retry = draft + "\n~~~~" if case == "closed" else draft
+    parts[index] = draft
+    expected = parts.copy()
+    if case == "closed":
+        expected[index] = retry
+
+    replies = [asyncio.run(runner.arun(skill, {})) for skill in
+               ("understand-request", "plan-teaching-course", "analyze-dependencies", "build-outline", "check-outline")]
+    sent = []
+    pending = []
+    checkpoint = TaskStore.checkpoint
+
+    def capture(store, task_id, snapshot, *args, **kwargs):
+        result = checkpoint(store, task_id, snapshot, *args, **kwargs)
+        if snapshot.get("pending_unit_repair") == index:
+            pending.append(store.get(task_id)["state"])
+        return result
+
+    def respond(request):
+        assert request.url.host == GEMINI_HOST
+        body = json.loads(request.content)
+        messages = "\n".join(m["content"] for m in body["messages"])
+        context, _ = json.JSONDecoder().raw_decode(messages.split(CONTEXT, 1)[1])
+        if "unit_index" in context:
+            reply = retry if context["repair_feedback"] else parts[context["unit_index"] - 1]
+        elif "lecture" in context:
+            reply = report(unit_scores=[100] * 6)
+        else:
+            reply = replies[len(sent)]
+        sent.append(context)
+        return completion(GEMINI_MODEL, "Final Answer: " + reply if isinstance(reply, str) else json.dumps(reply))
+
+    monkeypatch.setattr(TaskStore, "checkpoint", capture)
+    mock_transport(monkeypatch, respond)
+    task_id = client.post("/api/lecture", data=dict(
+        prompt=selection(runner.topic), provider="gemini", model=GEMINI_MODEL, api_key="synthetic-test-key",
+    )).json()["task_id"]
+    stream = client.get(f"/api/lecture/stream/{task_id}").text
+    events = [json.loads(line[6:]) for line in stream.splitlines() if line.startswith("data: ")]
+    assert [e["index"] for e in events if e["type"] == "step"] == list(range(7))
+    assert events[-1]["type"] == "result"
+    result = events[-1]["data"]
+    saved = LectureState.model_validate(TaskStore.for_sessions(sessions).get(task_id)["state"])
+    assert saved.lecture_parts == expected
+    assert saved.lecture_review.passed == (case == "closed") and not saved.review_incomplete
+    warning = None if case == "closed" else "讲义已生成，有待修订"
+    task = client.get(f"/api/lecture/tasks/{task_id}").json()
+    detail = client.get(f"/api/lecture/{result['id']}").json()
+    assert result.get("review_warning") == detail.get("review_warning") == task.get("review_warning") == warning
+    path = directory / "markdown" / f"{result['id']}.md"
+    assert path.read_text(encoding="utf-8") == result["markdown"] == detail["markdown"] == "\n\n".join(expected)
+    headings = TeachingMarkdown(saved.markdown).headings
+    assert len(headings) == (2 if case in ("interactive", "python") else 12)
+    assert [(s["start_line"], s["level"], s["title"]) for s in detail["sections"]] == [
+        (h.start, h.level, h.title) for h in headings
+    ]
+    assert len(sent) == 13 and saved.lecture_audits == 1 and saved.repair_checkpoint is None
+    context = sent[6 + index]
+    assert context["unit_index"] == index + 1 and context["current_draft"] == draft
+    assert ("一级标题" if fragment else "未闭合") in context["repair_feedback"][0]
+    if case in ("interactive", "python"):
+        assert any("拼接" in issue for issue in saved.lecture_review.issues)
+    if fragment:
+        assert any("一级标题" in issue for issue in saved.lecture_review.issues)
+        snapshot, = pending
+        resumed = AdaptiveRunner(runner.topic)
+        flow = LectureFlow.build(runner=resumed).restore(snapshot)
+        assert flow.kickoff() == saved.markdown and not flow.state.lecture_review.passed
+        assert [i for i, _ in resumed.written] == [2, 3, 4, 5] and resumed.reviews == 1
+
+
+def test_fragment_cannot_replace_blocked_original_after_semantic_repair_or_restart():
+    class Runner(ReviewRunner):
+        async def arun(self, name, inputs, context=None, schema=None):
+            if name == "write-lecture" and context["unit_index"] == 2:
+                self.written.append((1, context))
+                return "## 残稿" if self.reviews else "# 多余标题\n\n" + sample_unit(self.spec, 1)
+            return await super().arun(name, inputs, context, schema)
+
+    second = report(unit_scores=[100] * 6)
+    runner = Runner(report(findings=[finding(2, "source")]), second)
+    snapshots = []
+    flow = template_flow(runner, snapshots)
+    markdown = kickoff(flow, runner.spec)
+    assert [i for i, _ in runner.written] == [0, 1, 1, 2, 3, 4, 5, 1, 1] and runner.reviews == 2
+    edited = next(s for s in snapshots if s["repaired_units"] == [1])
+    assert edited["lecture_parts"][1] == "## 残稿"
+    resumed = Runner(second)
+    restored = LectureFlow.build(runner=resumed).restore(edited)
+    assert restored.kickoff() == markdown and not resumed.written and resumed.reviews == 1
+    for state in (flow.state, restored.state):
+        assert state.lecture_parts[1] == "# 多余标题\n\n" + sample_unit(runner.spec, 1)
+        assert not state.lecture_review.passed and state.lecture_review.findings[0].category == "source"
+        assert not state.review_incomplete and state.lecture_audits == 2
+
+
+@pytest.mark.parametrize("block,closed", [
+    ("~~~~python\n~~~\n~~~~~", True), ("~~~~python\n~~~", False),
+    ("~~~interactive-visual\n```\n~~~", True), ("```python\n~~~", False),
+    ("```\n``` trailing", False), ("~~~", False), ("~~~\n    ~~~", False),
+    ("> ~~~interactive\n> # 演示\n> ~~~~", True),
+    ("- ````python\n  ```\n  ````", True),
+    ("    ~~~python\n    # 缩进代码", True),
+    ("<!--\n~~~interactive\n-->", True),
+])
+def test_fence_closure_uses_parser_boundaries(spec, block, closed):
+    text = sample_unit(spec, 0) + "\n\n" + block
+    ev = evaluate_unit(text.replace("\n", "\r\n"), spec.units[0], 0, [], spec)
+    assert ev.passed is closed
+    assert any("未闭合" in issue and "第 1 单元" in issue for issue in ev.blocking_issues) != closed
+
+
+def test_assembled_sections_must_survive_even_without_a_fence(spec):
+    parts = [sample_unit(spec, i) for i in range(6)]
+    parts[0] += "\n\n<!-- 元数据"
+    assert all(evaluate_unit(text, spec.units[i], i, parts[:i], spec).passed for i, text in enumerate(parts))
+    assert len(TeachingMarkdown("\n\n".join(parts)).headings) == 2
+    assert any("拼接" in issue for issue in deterministic_issues(parts, spec))
+
+
+def test_placeholder_after_heading_is_independent_of_first_mention():
+    spec = resolve_request(fixed_selection())
+    term = spec.terms[0]
+    text = sample_unit(spec, 0).replace("以下为自拟示例。", "## Relational Algebra")
+    valid = evaluate_unit(text, spec.units[0], 0, [], spec)
+    assert valid.passed and valid.score == .9 and len(valid.issues) == 1
+    bad = text.replace(term.explanation, "？")
+    ev = evaluate_unit(bad, spec.units[0], 0, [], spec)
+    assert ev.score == valid.score and not ev.passed
+    assert len(ev.blocking_issues) == 1 and "仅有标点" in ev.blocking_issues[0]
+    assert sum("首次出现" in issue for issue in ev.issues) == 1
+
+    class Runner(ReviewRunner):
+        async def arun(self, name, inputs, context=None, schema=None):
+            if name == "write-lecture" and context["unit_index"] == 1:
+                self.written.append((0, context))
+                return text if context["repair_feedback"] else bad
+            return await super().arun(name, inputs, context, schema)
+
+    runner = Runner(report())
+    flow = template_flow(runner)
+    kickoff(flow, runner.spec)
+    assert [i for i, _ in runner.written] == [0, 0, 1, 2, 3, 4, 5] and runner.reviews == 1
+    assert runner.written[1][1]["repair_feedback"] == ev.issues
+    assert flow.state.lecture_parts[0] == text and flow.state.lecture_review.passed
