@@ -44,6 +44,7 @@ class UnitEvaluation:
     unclosed_fence: bool = False
     fragment: bool = False
     invalid_widget: bool = False
+    invalid_structure: bool = False
 
     @property
     def passed(self) -> bool:
@@ -179,6 +180,7 @@ def evaluate_unit(text, unit, index, previous, spec, *, check_interactive=False)
 
     body = list(_body(tokens))
     structure_score, blocking = _structure(body, index, spec.title)
+    invalid_structure = bool(blocking)
     # Only errors spend the existing rule retry. Advice is returned separately
     # with the final document, never as a blocking semantic review issue.
     blocking.extend(
@@ -246,6 +248,7 @@ def evaluate_unit(text, unit, index, previous, spec, *, check_interactive=False)
     return UnitEvaluation(score=score, issues=issues, breakdown=breakdown, blocking_issues=blocking,
                           unclosed_fence=any(e.code == "UNCLOSED_FENCE" for e in errors),
                           fragment=count * 2 < unit.min_chars,
+                          invalid_structure=invalid_structure,
                           invalid_widget=any(e.block_kind != "markdown" and e.code != "UNCLOSED_FENCE"
                                              for e in errors))
 
@@ -472,6 +475,10 @@ def _prefer_revision_by_rules(original, revision) -> bool | None:
     if original.fragment != revision.fragment or original.unclosed_fence != revision.unclosed_fence:
         return True
     if original.invalid_widget != revision.invalid_widget:
+        # Losing the chapter heading can bind its figures and follow-up
+        # questions to the preceding section. Preserve the valid structure.
+        if original.invalid_structure != revision.invalid_structure:
+            return not revision.invalid_structure
         return not revision.invalid_widget
     if bool(original.blocking_issues) != bool(revision.blocking_issues):
         return not revision.blocking_issues
