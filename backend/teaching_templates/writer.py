@@ -1,5 +1,5 @@
 """Bounded unit generation, deterministic checks, and semantic lecture acceptance."""
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from json import JSONDecodeError
 import logging
 import math
@@ -10,11 +10,14 @@ from crewai.utilities.converter import ConverterError
 from crewai.utilities.exceptions.context_window_exceeding_exception import LLMContextLengthExceededError
 from fastapi import HTTPException
 from httpx import TransportError
+from markdown_it import MarkdownIt
+from mdit_py_plugins.dollarmath import dollarmath_plugin
 from openai import APIError, ContentFilterFinishReasonError, LengthFinishReasonError
 from pydantic import ValidationError
-from backend.core.interactive_guide import strip_interactive_blocks
 from backend.core.model_manager import ModelProviderError
 from backend.core.structured_output import StructuredOutputError, parse_output
+from backend.services.footnote_labels import gfm_footnote_labels
+from backend.services.visual_blocks import headings_in, visual_tokens
 from backend.teaching_templates.models import LectureReview, UNIT_PASS_SCORE
 from backend.workflows.models import REVIEW_FAILURE_PREFIX, RepairCheckpoint
 
@@ -27,55 +30,139 @@ UNIT_WEIGHTS = {
     "term_format": 0.20,
     "structure": 0.15,
 }
+_EXPLANATION = re.compile(r"[^\w。！？!?]*[^\W_]")
 
 
 @dataclass(frozen=True)
 class UnitEvaluation:
-    """Weighted deterministic quality evaluation for a single teaching unit."""
+    """Keep weighted diagnostics independent of non-negotiable template rules."""
 
     score: float
     issues: list[str]
     breakdown: dict[str, float]
+    blocking_issues: list[str] = field(default_factory=list)
 
     @property
     def passed(self) -> bool:
-        return self.score >= UNIT_PASS_THRESHOLD
+        return not self.blocking_issues and self.score >= UNIT_PASS_THRESHOLD
 
 
-def character_count(markdown):
-    # Count Chinese characters, Latin letters and digits in prose (excluding interactive widgets).
-    text = strip_interactive_blocks(markdown)
-    text = re.sub(r"<!--.*?-->", "", text, flags=re.S)
+def _tokens(markdown):
+    # Match TeachingMarkdown, including setext, tables, math and GFM footnotes.
+    parser = MarkdownIt().enable("table").use(dollarmath_plugin)
+    if "[^" in markdown:
+        parser.use(gfm_footnote_labels)
+    return parser.parse(markdown)
+
+
+def _body(tokens):
+    # Footnote headings never become lecture sections (visual_blocks.document_tokens).
+    note_depth = 0
+    for token in tokens:
+        if token.type == "footnote_reference_open":
+            note_depth += 1
+        elif token.type == "footnote_reference_close":
+            note_depth -= 1
+        elif not note_depth:
+            yield token
+
+
+def _character_count(markdown, tokens):
+    lines = markdown.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    for fence in visual_tokens(tokens):
+        start, end = fence.map
+        lines[start:end] = [""] * (end - start)
+    text = re.sub(r"<!--.*?-->", "", "\n".join(lines), flags=re.S)
     return len(re.findall(r"[\u3400-\u9fffA-Za-z0-9]", text))
 
 
-def terminology_report(markdown, spec) -> tuple[set[str], dict[str, str]]:
-    """返回 (正文中出现过的课程术语集合, {首次出现格式不合规术语: 提示信息})。"""
-    # The fixed course title is a label; first-use rules apply to the teaching body.
-    text = strip_interactive_blocks(markdown)
-    text = re.sub(r"^# .*$", "", text, flags=re.M)
-    text = re.sub(r"[*_`#]", "", text)
-    aliases = {t.english: t for t in spec.terms}
-    for term in spec.terms:
-        if " / " in term.english:
-            for alias in term.english.split(" / "):
-                aliases[alias] = term
-    if not aliases:
-        return set(), {}
-    names = sorted(aliases, key=len, reverse=True)
-    pattern = r"(?<![A-Za-z])(?:" + "|".join(re.escape(n) for n in names) + r")(?![A-Za-z])"
-    seen: set[str] = set()
-    failed: dict[str, str] = {}
-    for match in re.finditer(pattern, text, flags=re.I):
-        term = next(t for alias, t in aliases.items() if alias.lower() == match.group().lower())
-        if term.english in seen:
+def character_count(markdown):
+    # Keep counting ordinary code and headings, excluding only widgets and comments.
+    return _character_count(markdown, _tokens(markdown) if "interactive" in markdown.lower() else [])
+
+
+def _is_metadata(token):
+    return token.type == "html_block" and not re.sub(r"<!--.*?-->", "", token.content, flags=re.S).strip()
+
+
+def _structure(body, index, title):
+    headings = headings_in(body)
+    h1 = [h for h in headings if h.level == 1]
+    first = next((i for i, token in enumerate(body) if not _is_metadata(token)), None)
+    # A literal expected title may itself contain Markdown, such as inline math.
+    title_ok = (len(h1) == 1 and first is not None and body[first].type == "heading_open"
+                and body[first].tag == "h1"
+                and title.strip() in (h1[0].title.strip(), body[first + 1].content.strip()))
+    h1_ok = title_ok if index == 0 else not h1
+    issues = []
+    if not h1_ok:
+        location = "、".join(str(h.start) for h in h1) or "缺失"
+        rule = (f"必须以唯一的课程一级标题 # {title} 开始" if index == 0
+                else "使用二级及以下标题，不重复一级标题")
+        issues.append(f"第 {index + 1} 单元{rule}（一级标题行号：{location}）")
+    has_heading = any(re.sub(r"<!--.*?-->", "", h.title, flags=re.S).strip() for h in headings)
+    if not has_heading:
+        issues.append(f"第 {index + 1} 单元缺少 Markdown 教学标题")
+    return (int(h1_ok) + int(has_heading)) / 2, issues
+
+
+@dataclass
+class _TermUsage:
+    seen: set[str] = field(default_factory=set)
+    defined: set[str] = field(default_factory=set)
+    failed: dict[str, str] = field(default_factory=dict)
+    placeholders: set[str] = field(default_factory=set)
+
+
+def _prose(body, course_title):
+    """Read inline text, never fence contents, link targets or HTML comments."""
+    for i, token in enumerate(body):
+        if token.type != "inline":
             continue
-        seen.add(term.english)
-        expected = (re.escape(term.english) + r"\s*[（(]\s*" + re.escape(term.chinese)
-                    + r"\s*[，,]\s*" + re.escape(term.japanese) + r"\s*[）)]\s*[：:]\s*\S")
-        if not re.match(expected, text[match.start():], flags=re.I):
-            failed[term.english] = f"{term.english} 首次出现必须使用：{term.english}（{term.chinese}，{term.japanese}）：简短解释"
-    return seen, failed
+        text = "".join(t.content if t.type in ("text", "code_inline", "math_inline") else
+                       "\n" if t.type in ("softbreak", "hardbreak") else "" for t in token.children or [])
+        if course_title and body[i - 1].tag == "h1" and course_title in (text.strip(), token.content.strip()):
+            course_title = None
+            continue
+        yield text
+
+
+def _term_usage(body, spec, *, exempt_title):
+    usage = _TermUsage()
+    aliases = {t.english.casefold(): t for t in spec.terms}
+    for term in spec.terms:
+        for alias in term.english.split(" / "):
+            aliases.setdefault(alias.casefold(), term)
+    if not aliases:
+        return usage
+    names = sorted(aliases, key=len, reverse=True)
+    pattern = re.compile(r"(?<![A-Za-z])(?:" + "|".join(map(re.escape, names)) + r")(?![A-Za-z])", re.I)
+    for text in _prose(body, spec.title.strip() if exempt_title else None):
+        for match in pattern.finditer(text):
+            term = aliases.get(match[0].casefold())
+            if term is None:
+                continue
+            name = term.english
+            if name in usage.defined:
+                continue
+            expected = (re.escape(name) + r"\s*[（(]\s*" + re.escape(term.chinese)
+                        + r"\s*[，,]\s*" + re.escape(term.japanese) + r"\s*[）)]\s*[：:]")
+            prefix = re.compile(expected, re.I).match(text, match.start())
+            # A soft break can introduce the explanation. A later sentence or
+            # paragraph must not supply the missing text for a placeholder.
+            if prefix and _EXPLANATION.match(text, prefix.end()):
+                usage.defined.add(name)
+            elif name not in usage.seen:
+                usage.failed[name] = f"{name} 首次出现必须使用：{name}（{term.chinese}，{term.japanese}）：简短解释"
+                if prefix:
+                    usage.placeholders.add(name)
+            usage.seen.add(name)
+    return usage
+
+
+def terminology_report(markdown, spec) -> tuple[set[str], dict[str, str]]:
+    usage = _term_usage(list(_body(_tokens(markdown))), spec, exempt_title=True)
+    return usage.seen, usage.failed
 
 
 def terminology_issues(markdown, spec):
@@ -84,7 +171,8 @@ def terminology_issues(markdown, spec):
 
 def evaluate_unit(text, unit, index, previous, spec) -> UnitEvaluation:
     """Compute weighted deterministic compliance score (0..1) and issues for one unit."""
-    count = character_count(text)
+    tokens = _tokens(text)
+    count = _character_count(text, tokens)
     issues = []
     if unit.min_chars <= count <= unit.max_chars:
         chars_score = 1.0
@@ -95,34 +183,55 @@ def evaluate_unit(text, unit, index, previous, spec) -> UnitEvaluation:
         else:
             chars_score = max(0.0, unit.max_chars / count) if count > 0 else 0.0
 
-    clean_text = strip_interactive_blocks(text)
-    h1 = [title.strip() for title in re.findall(r"^#\s+(.+)$", clean_text, re.M)]
-    expected_title = spec.title.strip()
-    h1_ok = (index == 0 and h1 == [expected_title]) or (index > 0 and not h1)
-    if index == 0 and h1 != [expected_title]:
-        issues.append(f"第一单元必须且只能以课程一级标题 # {spec.title} 开始")
-    if index > 0 and h1:
-        issues.append("后续单元使用二级及以下标题，不重复课程一级标题")
-    has_heading = bool(re.search(r"^#{1,3}\s+", clean_text, re.M))
-    if not has_heading:
-        issues.append("缺少 Markdown 教学标题")
-    structure_score = (int(h1_ok) + int(has_heading)) / 2
+    body = list(_body(tokens))
+    structure_score, blocking = _structure(body, index, spec.title)
+    issues.extend(blocking)
 
-    prev_seen, _ = terminology_report("\n\n".join(previous), spec) if previous else (set(), {})
-    combined = "\n\n".join([*previous, text])
-    comb_seen, comb_failed = terminology_report(combined, spec)
-    new_terms = comb_seen - prev_seen
-    new_failed = {t: msg for t, msg in comb_failed.items() if t in new_terms}
-    issues.extend(new_failed.values())
-    term_format_score = (len(new_terms) - len(new_failed)) / len(new_terms) if new_terms else 1.0
+    current = _term_usage(body, spec, exempt_title=index == 0)
+    prior = _TermUsage()
+    if previous and spec.terms:
+        prior_body = list(_body(_tokens("\n\n".join(previous))))
+        prior = _term_usage(prior_body, spec, exempt_title=True)
+
+    # Charge first-use formatting only once. A mere mention does not discharge
+    # the assigned unit's responsibility to explain the term.
+    new_terms = current.seen - prior.seen
+    new_failed = {t: msg for t, msg in current.failed.items() if t in new_terms}
+    for name, message in new_failed.items():
+        issue = f"第 {index + 1} 单元 {message}"
+        if name in current.placeholders:
+            issue += "，解释不可为空或仅有标点"
+            blocking.append(issue)
+        issues.append(issue)
+    term_format_score = 1 - len(new_failed) / len(new_terms) if new_terms else 1.0
+
+    # Older units can list English names without a trilingual glossary entry.
+    legacy_names = set(unit.introduce_terms) - {t.english for t in spec.terms}
+    if legacy_names:
+        prose = "\n".join(_prose(body, spec.title.strip() if index == 0 else None))
+        current.seen.update(name for name in legacy_names if re.search(
+            rf"(?<![A-Za-z]){re.escape(name)}(?![A-Za-z])", prose, re.I
+        ))
 
     missing_count = 0
-    for english in unit.introduce_terms:
-        term = next((t for t in spec.terms if t.english == english), None)
-        covered = english in comb_seen if term is not None else english in combined
-        if not covered:
-            missing_count += 1
-            issues.append(f"本单元缺少术语 {term.english if term else english}")
+    for name in unit.introduce_terms:
+        if name in prior.defined:
+            if name in current.seen:
+                continue
+            reason = f"前文已定义 {name}，本单元应结合目标使用，不重复定义"
+        elif name in prior.seen:
+            if name in current.defined:
+                continue
+            reason = f"前文提前使用了 {name} 但未定义，本单元须补充三语定义和解释"
+        elif name not in current.seen:
+            reason = f"本单元缺少术语 {name}"
+        else:
+            continue
+        missing_count += 1
+        issue = f"第 {index + 1} 单元{reason}"
+        if name in current.placeholders:
+            blocking.append(issue)
+        issues.append(issue)
     term_coverage_score = (
         (len(unit.introduce_terms) - missing_count) / len(unit.introduce_terms)
         if unit.introduce_terms else 1.0
@@ -135,7 +244,7 @@ def evaluate_unit(text, unit, index, previous, spec) -> UnitEvaluation:
         "structure": structure_score,
     }
     score = round(sum(UNIT_WEIGHTS[name] * breakdown[name] for name in UNIT_WEIGHTS), 6)
-    return UnitEvaluation(score=score, issues=issues, breakdown=breakdown)
+    return UnitEvaluation(score=score, issues=issues, breakdown=breakdown, blocking_issues=blocking)
 
 
 def unit_issues(text, unit, index, previous, spec):
@@ -143,7 +252,7 @@ def unit_issues(text, unit, index, previous, spec):
 
 
 def deterministic_issues(parts, spec):
-    """Collect deterministic issues only from units scoring below the 88% threshold."""
+    """Report blocking rules even when the weighted score meets the threshold."""
     if isinstance(parts, str):
         issues = []
         count = character_count(parts)
@@ -341,7 +450,7 @@ def _prefer_original(index, spec, before, after, originals, revisions):
     revision = evaluate_unit(revisions[index], unit, index, revisions[:index], spec)
     # A failed or interrupted rule retry can leave a fragment as the best
     # *revision*. It still has to compete with the complete first-review draft.
-    if original.passed and not revision.passed:
+    if (original.passed and not revision.passed) or (not original.blocking_issues and revision.blocking_issues):
         return True
     if after.passed:
         return False
@@ -443,8 +552,8 @@ async def write_course(flow):
             return v1
         if state.pending_unit_repair == index:
             logger.warning(
-                "第 %d 单元规则得分 %.1f%% 未达 %.0f%%，已用完修复额度，保留当前生成内容：%s",
-                index + 1, ev1.score * 100, UNIT_PASS_SCORE, "；".join(ev1.issues[:3]),
+                "第 %d 单元规则未通过（得分 %.1f%%），已用完修复额度，保留当前生成内容：%s",
+                index + 1, ev1.score * 100, "；".join(ev1.issues[:3]),
             )
             state.pending_unit_repair = None
             return v1
@@ -462,18 +571,18 @@ async def write_course(flow):
             state.pending_unit_repair = None
             return v1
         ev2 = evaluate_unit(v2, spec.units[index], index, state.lecture_parts[:index], spec)
-        if ev2.score >= ev1.score:
+        if (not ev2.blocking_issues, ev2.score) >= (not ev1.blocking_issues, ev1.score):
             chosen_text, chosen_ev = v2, ev2
         else:
             logger.warning(
-                "第 %d 单元修复后得分下降（%.1f%% -> %.1f%%），保留修复前更高分版本",
+                "第 %d 单元修复后规则验收未改善（%.1f%% -> %.1f%%），保留原稿",
                 index + 1, ev1.score * 100, ev2.score * 100,
             )
             chosen_text, chosen_ev = v1, ev1
         if not chosen_ev.passed:
             logger.warning(
-                "第 %d 单元最终规则得分 %.1f%% 未达 %.0f%%，保留最高分版本：%s",
-                index + 1, chosen_ev.score * 100, UNIT_PASS_SCORE, "；".join(chosen_ev.issues[:3]),
+                "第 %d 单元最终规则未通过（得分 %.1f%%），保留较优版本：%s",
+                index + 1, chosen_ev.score * 100, "；".join(chosen_ev.issues[:3]),
             )
         state.pending_unit_repair = None
         return chosen_text

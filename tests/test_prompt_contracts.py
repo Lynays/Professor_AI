@@ -279,10 +279,6 @@ def test_real_executor_receives_prepared_task(monkeypatch, retry):
         assert part in prompt
 
 
-class KnownGap(Exception):
-    """Only an exact match to the recorded defect may be an expected failure."""
-
-
 @pytest.fixture
 def spec():
     return fill_style(universal_spec("微积分入门"), CoursePlan.model_validate(plan()))
@@ -311,16 +307,7 @@ def test_custom_pdf_evidence(monkeypatch):
     assert all(value in writer.body for value in evidence)
 
 
-structure_gap = pytest.mark.xfail(strict=True, raises=KnownGap, reason="Part 04: structure or terminology gap")
-
-
-@pytest.mark.parametrize("case", [
-    pytest.param("h2-only", marks=structure_gap),
-    pytest.param("leading-prose", marks=structure_gap),
-    "short",
-    pytest.param("early-term", marks=structure_gap),
-    pytest.param("placeholder", marks=structure_gap),
-])
+@pytest.mark.parametrize("case", ["h2-only", "leading-prose", "short", "early-term", "placeholder"])
 def test_unit_boundaries(spec, case):
     index, previous = 0, []
     text = sized_unit(spec, 0, 1100)
@@ -346,15 +333,12 @@ def test_unit_boundaries(spec, case):
         assert any("700" in issue and "1000" in issue for issue in ev.issues)
         return
 
-    if case == "h2-only":
-        if ev.score == 0.925 and ev.passed and len(ev.issues) == 1 and "一级标题" in ev.issues[0]:
-            raise KnownGap("Missing H1 is reported but accepted")
-        assert not ev.passed and ev.issues
+    assert ev.issues
+    if case in ("h2-only", "leading-prose"):
+        assert ev.score == 0.925 and not ev.passed
+        assert any("一级标题" in issue for issue in ev.blocking_issues)
+    elif case == "early-term":
+        assert ev.breakdown["term_coverage"] == 0
+        assert any("前文已定义" in issue and "不重复" in issue for issue in ev.issues)
     else:
-        if ev.score == 1 and ev.passed and not ev.issues:
-            raise KnownGap(f"{case} received full credit without a diagnostic")
-        assert ev.issues
-        if case == "leading-prose":
-            assert not ev.passed
-        if case == "placeholder":
-            assert ev.breakdown["term_format"] < 1
+        assert ev.breakdown["term_format"] < 1 and not ev.passed

@@ -230,11 +230,12 @@ def test_evaluate_unit_weighted_scores_and_88_threshold():
     ev_850=evaluate_unit(u0_850,spec.units[0],0,[],spec)
     assert ev_850.score==pytest.approx(0.94) and ev_850.passed
 
-    # 4) Minor H1 deviation in unit 1 -> 92.5% (>= 88%, pass)
+    # 4) Preserve the weighted 92.5% diagnostic. An extra H1 now blocks acceptance.
     u1_extra_h1='# 副单元标题\n\n'+sample_unit(spec,1)
     ev_h1=evaluate_unit(u1_extra_h1,spec.units[1],1,[sample_unit(spec,0)],spec)
     assert ev_h1.breakdown['structure']==0.5
-    assert ev_h1.score==pytest.approx(0.925) and ev_h1.passed
+    assert ev_h1.score==pytest.approx(0.925) and not ev_h1.passed
+    assert any('第 2 单元' in issue and '一级标题' in issue for issue in ev_h1.blocking_issues)
 
     # 5) 4 terms missing 2 -> 87.5% (< 88%, fail)
     u1_missing2=sample_unit(spec,1)
