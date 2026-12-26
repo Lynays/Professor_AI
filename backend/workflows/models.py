@@ -6,11 +6,27 @@ from backend.teaching_templates.models import TeachingSpec, LectureReview
 
 
 class TeachingRequest(BaseModel):
-    topic: str = Field(min_length=1)
-    target_audience: str
-    teaching_style: str
-    depth: str
-    special_requirements: list[str]
+    topic: str = Field(min_length=1, pattern=r"\S")
+    target_audience: str = ""
+    teaching_style: str = ""
+    depth: str = ""
+    special_requirements: list[str] = Field(default_factory=list)
+
+
+class MaterialEvidence(BaseModel):
+    """Candidate locations in the extracted snapshot, never a verification claim."""
+
+    source: Literal["unknown", "text", "table", "formula", "supplement", "unverified"] = "unknown"
+    page: int | None = Field(default=None, ge=1, strict=True)
+    quote: str = ""
+    table: int | None = Field(default=None, ge=1, strict=True)
+    row: int | None = Field(default=None, ge=1, strict=True)
+    column: int | None = Field(default=None, ge=1, strict=True)
+    header: str = ""
+    unit: str = ""
+    conditions: str = ""
+    condition_page: int | None = Field(default=None, ge=1, strict=True)
+    reason: str = ""
 
 
 class MaterialAnalysis(BaseModel):
@@ -20,6 +36,24 @@ class MaterialAnalysis(BaseModel):
     examples: list[str] = Field(default_factory=list)
     practices: list[str] = Field(default_factory=list)
     supplementary_materials: list[str] = Field(default_factory=list)
+    evidence: list[MaterialEvidence] = Field(default_factory=list)
+    analysis_status: Literal["unknown", "related", "unrelated", "insufficient"] = "unknown"
+    reason: str = ""
+
+    @model_validator(mode="after")
+    def check_summary(self):
+        has_content = any(item.strip() for group in (
+            self.core_concepts, self.definitions, self.formulas, self.examples,
+            self.practices, self.supplementary_materials,
+        ) for item in group) or any(
+            e.source in ("text", "table", "formula") and e.page and e.quote.strip() for e in self.evidence
+        )
+        if self.analysis_status == "unrelated" and not has_content and self.reason.strip():
+            return self
+        if not has_content or self.analysis_status == "unrelated":
+            self.analysis_status = "insufficient"
+            self.reason = self.reason or "没有可核对的教材分析结果。"
+        return self
 
 
 class Dependencies(BaseModel):
