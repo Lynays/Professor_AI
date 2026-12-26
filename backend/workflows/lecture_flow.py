@@ -107,6 +107,7 @@ class LectureFlow(Flow[LectureState]):
         if self.state.teaching_spec.units:
             from backend.teaching_templates.writer import write_course
             return self._complete("markdown", await write_course(self))
+        from backend.workflows.custom_evidence import custom_pdf_source
         return await self._execute("markdown", "write-lecture", None, {
             "request": self.state.request, "outline": self.state.repaired_outline,
-            "material": self.state.material})
+            "material": self.state.material, "pdf_source": custom_pdf_source(self.state)})
