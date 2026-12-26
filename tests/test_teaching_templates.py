@@ -64,6 +64,7 @@ class TemplateRunner(TeachingRunner):
             self.reviews += 1
             failed = self.reviews <= self.fail_reviews
             return {'coverage_ok':not failed,'scope_ok':True,'examples_ok':True,'coherence_ok':True,
+                    'unit_scores':[95]*6,
                     'missing_goal_ids':['UNKNOWN'] if self.bad_review_id else (['G01'] if failed else []),
                     'affected_units':[1] if failed else [],'issues':['第一单元缺少解释'] if failed else []}
         return await super().arun(name, inputs, context, schema)
@@ -343,8 +344,10 @@ def test_semantic_review_88_threshold_and_best_score_rollback():
                 self.reviews+=1
                 self.review_contexts.append(context)
                 return {
-                    'coverage_ok':False,'scope_ok':True,'examples_ok':True,'coherence_ok':True,
-                    'missing_goal_ids':['G01'],'affected_units':[],'issues':['个别措辞可再精炼'],
+                    'coverage_ok':True,'scope_ok':True,'examples_ok':True,'coherence_ok':True,
+                    'missing_goal_ids':[],'affected_units':[],'issues':[],
+                    'findings':[dict(unit=1,severity='minor',category='wording',location='开头',
+                                     evidence='重复用词',repair='个别措辞可再精炼')],
                     'unit_scores':[88,92,95,90,89,94],
                 }
             return await super().arun(name,inputs,context,schema)
@@ -412,12 +415,13 @@ def test_semantic_review_compat_fallback_and_sanitization():
     spec=resolve_request(selection())
     # 1) Legacy LectureReview checkpoint without unit_scores validates cleanly
     legacy_review=LectureReview.model_validate({
+        'review_version':1,
         'coverage_ok':True,'scope_ok':True,'examples_ok':True,'coherence_ok':True,
         'missing_goal_ids':[],'affected_units':[],'issues':[],
     })
     assert legacy_review.unit_scores==[] and legacy_review.passed
 
-    # 2) Missing goal IDs with empty affected_units and no unit_scores repairs ONLY affected unit (< 0.88 coverage)
+    # 2) A missing goal overrides high scores even without affected_units.
     class GoalOnlyRunner(TemplateRunner):
         async def arun(self,name,inputs,context=None,schema=None):
             if name=='review-lecture':
@@ -425,11 +429,11 @@ def test_semantic_review_compat_fallback_and_sanitization():
                 if self.reviews==1:
                     return {
                         'coverage_ok':False,'scope_ok':True,'examples_ok':True,'coherence_ok':True,
-                        'missing_goal_ids':['G01'],'affected_units':[],'issues':[],
+                        'missing_goal_ids':['G01'],'affected_units':[],'issues':[], 'unit_scores':[95]*6,
                     }
                 return {
                     'coverage_ok':True,'scope_ok':True,'examples_ok':True,'coherence_ok':True,
-                    'missing_goal_ids':[],'affected_units':[],'issues':[],
+                    'missing_goal_ids':[],'affected_units':[],'issues':[], 'unit_scores':[95]*6,
                 }
             return await super().arun(name,inputs,context,schema)
     goal_runner=GoalOnlyRunner(spec)
@@ -438,7 +442,7 @@ def test_semantic_review_compat_fallback_and_sanitization():
     assert [i for i,_ in goal_runner.written]==[0,1,2,3,4,5,0]
     assert goal_flow.state.lecture_review.passed
 
-    # 3) Invalid unit_scores (wrong length or NaN) degrades to compat mode; Priority 2 rolls back deterministic drop
+    # 3) A malformed re-audit still rolls back a deterministic drop without certifying the result.
     class InvalidScoresAndDetDropRunner(TemplateRunner):
         def __init__(self):
             super().__init__(spec)
@@ -458,7 +462,7 @@ def test_semantic_review_compat_fallback_and_sanitization():
                 return {
                     'coverage_ok':False,'scope_ok':True,'examples_ok':True,'coherence_ok':True,
                     'missing_goal_ids':['G01'],'affected_units':[1],'issues':['仍缺说明'],
-                    'unit_scores':[90.0, 90.0] if self.reviews==1 else [float('nan')]*6,
+                    'unit_scores':[90.0]*6 if self.reviews==1 else [float('nan')]*6,
                 }
             return await super().arun(name,inputs,context,schema)
     compat_runner=InvalidScoresAndDetDropRunner()
@@ -466,10 +470,11 @@ def test_semantic_review_compat_fallback_and_sanitization():
     compat_md=kickoff(compat_flow,spec)
     assert compat_runner.reviews==2
     assert compat_flow.state.lecture_review.unit_scores==[]
+    assert compat_flow.state.review_incomplete
     assert '<!--GOOD_V1-->' in compat_md
     assert '<!--LOWER_DET_V2-->' not in compat_md
 
-    # 4) Out-of-range finite unit_scores are clamped into [0.0, 100.0]
+    # 4) A fresh out-of-range score cannot be clamped into a pass.
     class ClampScoresRunner(TemplateRunner):
         async def arun(self,name,inputs,context=None,schema=None):
             if name=='review-lecture':
@@ -482,8 +487,8 @@ def test_semantic_review_compat_fallback_and_sanitization():
             return await super().arun(name,inputs,context,schema)
     clamp_flow=template_flow(ClampScoresRunner(spec))
     kickoff(clamp_flow,spec)
-    assert clamp_flow.state.lecture_review.unit_scores==[100.0,92.0,95.0,90.0,89.0,100.0]
-    assert clamp_flow.state.lecture_review.passed
+    assert clamp_flow.state.lecture_review.unit_scores==[]
+    assert clamp_flow.state.review_incomplete and not clamp_flow.state.lecture_review.passed
 
 
 @pytest.mark.parametrize('failed_reviews',[1,2])

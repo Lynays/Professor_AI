@@ -42,7 +42,7 @@ CONTRACTS = {
     "build-outline": ("outline", "TeachingOutline", COMMON + " request material dependencies"),
     "check-outline": ("checker", "OutlineReview", COMMON + " outline material"),
     "repair-outline": ("repair", "TeachingOutline", COMMON + " outline review"),
-    "write-lecture": ("lecturer", None, WRITE),
+    "write-lecture": ("lecturer", None, WRITE + " pdf_source"),
     "review-teaching-course": (None, "LectureReview", AUDIT),
     "review-lecture": (None, "LectureReview", AUDIT),
     "answer-question": ("qa", None, ""),
@@ -120,8 +120,8 @@ def test_delivery(monkeypatch, mode, pdf, count):
         assert "synthetic/course.pdf" not in call.body
         name = call.name
         unit = call.context.get("unit_index", 0)
-        has_source = pdf and (name in ("analyze-material", "plan-teaching-course",
-                                      "review-teaching-course", "review-lecture") or unit > 0)
+        has_source = pdf and name in ("analyze-material", "plan-teaching-course", "write-lecture",
+                                      "review-teaching-course", "review-lecture")
         request = (3 if mode == "custom" else 5) + (name == "understand-request") - name.startswith("review-")
         profile = name in ("understand-request", "plan-teaching-course", "build-outline", "write-lecture")
         previous = unit > 1 or name.startswith("review-")
@@ -262,7 +262,6 @@ def spec():
     return fill_style(universal_spec("微积分入门"), CoursePlan.model_validate(plan()))
 
 
-@pytest.mark.xfail(strict=True, raises=KnownGap, reason="Part 01: high scores mask missing goals and source errors")
 def test_review_conflict(spec):
     assert spec.units[0].goal_ids == ["G0"]
     parts = [sample_unit(spec, i) for i in range(6)]
@@ -272,12 +271,9 @@ def test_review_conflict(spec):
         missing_goal_ids=["G0"], issues=["第 1 单元来源有误"], affected_units=[1], unit_scores=[88] * 6,
     )
     selected = _semantic_failing_indexes(review, parts, spec)
-    if review.passed and selected == []:
-        raise KnownGap("passed=True, selected=[]")
     assert not review.passed and selected == [0]
 
 
-@pytest.mark.xfail(strict=True, raises=KnownGap, reason="Part 02: custom writer loses source pages and cells")
 def test_custom_pdf_evidence(monkeypatch):
     probe = Probe(monkeypatch)
     probe.run("custom")
@@ -286,8 +282,6 @@ def test_custom_pdf_evidence(monkeypatch):
     assert writer.name == "write-lecture" and CELL not in json.dumps(writer.context["material"])
     assert "synthetic/course.pdf" not in writer.body
     evidence = (PAGE, "[Page 2]", "时间 (s)", "距离 (m)", CELL)
-    if not any(value in writer.body for value in evidence):
-        raise KnownGap("No source page, headers or cell in writing task")
     assert all(value in writer.body for value in evidence)
 
 
