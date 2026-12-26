@@ -6,17 +6,20 @@ from types import SimpleNamespace
 import pymupdf
 import pytest
 from fastapi import HTTPException
+from fastapi.testclient import TestClient
 
+from backend.app import app
 from backend.config import settings
 from backend.core.model_manager import ModelManager
 from backend.core.structured_output import StructuredOutputError, parse_output
+from backend.database.models import GenerationTask
 from backend.runtime.agent_runtime import AgentRuntime
 from backend.runtime.task_store import TaskStore
 from backend.teaching_templates.models import CoursePlan
 from backend.teaching_templates.planner import BUDGETS, fill_style, plan_course
 from backend.teaching_templates.registry import course_prompt, course_spec, resolve_request, universal_spec
 from backend.workflows.material_evidence import check_material
-from backend.workflows.models import LectureState, MaterialAnalysis, TeachingRequest
+from backend.workflows.models import STEP_LABELS, LectureState, MaterialAnalysis, TeachingRequest
 from fixtures.prompt_workflow.probe import CONTEXT, Probe, inputs, plan
 from test_adaptive_teaching import selection
 from test_agent_skills import TeachingRunner
@@ -165,8 +168,41 @@ def test_extraction_gap_survives_retry_even_if_analysis_omits_it(monkeypatch):
     assert restored.material == state.material and restored.material.analysis_status == "insufficient"
 
 
+@pytest.mark.parametrize("original,fragment", [
+    ("y=10", "y=1"), ("x>100", "x>10"), ("12x=6", "2x=6"), ("2y=1", "y=1"),
+    ("y=-10", "y=-1"), ("y=+10", "y=+1"), ("−2x=6", "2x=6"), ("- 2x=6", "2x=6"),
+    ("+2x=6", "2x=6"), ("y=1.25", "y=1"), ("y=1.25", "y=1.2"), ("0.5x=1", "5x=1"),
+    (".5x=1", "5x=1"), ("y=1,200", "y=1"), ("1,200x=1", "200x=1"),
+    ("y=1e-3", "y=1"), ("y=-1.2E+10", "y=-1.2E+1"), ("y=10%", "y=10"),
+    ("y=10²", "y=10"), ("y=10 + 2", "y=10"), ("y=10/2", "y=10"),
+    ("xy=10", "y=10"), ("y=10x", "y=10"), ("y=10π", "y=10"), ("y=1．25", "y=1"),
+    ("y=1 − 2", "y=1"), ("－2x=6", "2x=6"), ("＋2x=6", "2x=6"),
+    ("y=1 200", "y=1"), ("y=1,200.05", "y=1,200"), ("y=0.01", "y=0.0"),
+])
+def test_formula_and_condition_require_whole_expressions(original, fragment):
+    source = f"[Page 1]\n公式：{original}。\n[Page 2]\n条件为{original}，见上页。"
+    exact = dict(FORMULA, quote=original, conditions=original)
+    material = MaterialAnalysis(analysis_status="related", evidence=[
+        exact, dict(exact, quote=fragment), dict(exact, conditions=fragment),
+    ])
+    checked = check_material(material, source)
+    good, bad_formula, bad_condition = checked.evidence
+    assert good == material.evidence[0]
+    assert checked.analysis_status == "insufficient"
+    for missing in (bad_formula, bad_condition):
+        assert missing.source == "unverified" and missing.reason and not missing.quote and not missing.conditions
+
+
+def test_independent_occurrence_after_partial_match():
+    source = "[Page 1]\ny=10, then (y=1).\n[Page 2]\nx>100; x>10."
+    material = MaterialAnalysis(analysis_status="related", evidence=[dict(FORMULA, quote="y=1", conditions="x>10")])
+    assert check_material(material, source) == material
+
+
 @pytest.mark.parametrize("header,cell,complete,partial", [
     ("金额（万元）", "29", "万元", "元"),
+    ("金额（万元）", "1,200", "万元", "元"),
+    ("销售额", "1,200.50万元", "万元", "元"),
     ("销售额", "29亿元", "亿元", "元"),
     ("面积 (m²)", "29", "m²", "m"),
     ("体积 [m³]", "29", "m³", "m"),
@@ -193,6 +229,7 @@ def test_units_require_a_complete_source_label(header, cell, complete, partial):
 
 @pytest.mark.parametrize("header,cell,unit", [
     ("金额（万元）", "29元", "元"), ("金额（万元）", "29元", "万元"),
+    ("万元", "29元", "万元"), ("万元", "29元", "元"),
     ("速度 (m)/(s)", "29", "s"), ("速度 (m)/s", "29", "m"), ("面积", "29", "m²"),
 ])
 def test_ambiguous_or_conflicting_units_are_not_confirmed(header, cell, unit):
@@ -274,12 +311,15 @@ def test_generic_parser_keeps_public_error():
         parse_output({"topic": "   "}, TeachingRequest)
 
 
-@pytest.mark.parametrize("scenario", ["goal_retry", "wrong_unit", "custom"])
+@pytest.mark.parametrize("scenario", ["goal_retry", "wrong_unit", "custom", "numeric", "numeric_custom"])
 def test_web_upload_through_sdk_and_retry(system, monkeypatch, scenario):
     """Real admission, PDF extraction, CrewAI, SDK serialization and SSE. No provider network."""
     client, sessions, _ = system
     topic = "讲变化率，研究生程度"
-    custom = scenario == "custom"
+    custom = scenario in ("custom", "numeric_custom")
+    numeric = scenario in ("numeric", "numeric_custom")
+    exact = dict(FORMULA, quote="y=10", conditions="x>100")
+    candidates = [dict(exact, quote="y=1"), dict(exact, conditions="x>10"), exact]
     prompt = topic if custom else selection(topic).replace("\n", "\r\n")
     spec = None if custom else fill_style(resolve_request(prompt), CoursePlan.model_validate(plan()))
     header = "distance (m)" if scenario == "goal_retry" else "speed (m/s)"
@@ -287,6 +327,8 @@ def test_web_upload_through_sdk_and_retry(system, monkeypatch, scenario):
         for value in ("11", "29"):
             page = doc.new_page()
             page.insert_text((50, 40), "Experiment " + ("F=ma" if value == "11" else "constant mass"))
+            if numeric:
+                page.insert_text((50, 160), "y=10" if value == "11" else "x>100")
             for x in (50, 150, 250):
                 page.draw_line((x, 60), (x, 120))
             for y in (60, 90, 120):
@@ -309,7 +351,9 @@ def test_web_upload_through_sdk_and_retry(system, monkeypatch, scenario):
                          special_requirements=[])
         elif name == "MaterialAnalysis":
             evidence = [dict(CELL, header=header)]
-            if custom:
+            if numeric:
+                evidence = candidates
+            elif custom:
                 valid = dict(CELL, header=header, unit="m/s")
                 evidence.extend([dict(valid, page=77, quote="9999"), dict(valid, table=2),
                                  dict(valid, quote="9999"), dict(FORMULA, condition_page=1, conditions="constant mass"),
@@ -340,7 +384,7 @@ def test_web_upload_through_sdk_and_retry(system, monkeypatch, scenario):
     events = [json.loads(line[6:]) for line in stream.splitlines() if line.startswith("data: ")]
     assert [e["index"] for e in events if e["type"] == "step"] == list(range(7))
     assert events[-1]["type"] == "result" and "G09" not in stream
-    plan_count = {"goal_retry": 2, "wrong_unit": 1, "custom": 0}[scenario]
+    plan_count = {"goal_retry": 2, "wrong_unit": 1, "custom": 0, "numeric": 1, "numeric_custom": 0}[scenario]
     writing = [None] if custom else [None]*6 + ["LectureReview"]
     assert [c[0] for c in calls] == ["TeachingRequest", "MaterialAnalysis", *(["CoursePlan"] * plan_count),
                                      "Dependencies", "TeachingOutline", "OutlineReview", *writing]
@@ -352,6 +396,9 @@ def test_web_upload_through_sdk_and_retry(system, monkeypatch, scenario):
     saved = TaskStore.for_sessions(sessions).get(task)
     state = saved["state"]
     assert state["planning_attempts"] == plan_count
+    if numeric:
+        _check_numeric_recovery(sessions, saved, calls, candidates)
+        return
     if scenario != "goal_retry":
         material = state["material"]
         assert material["analysis_status"] == "insufficient"
@@ -377,6 +424,45 @@ def test_web_upload_through_sdk_and_retry(system, monkeypatch, scenario):
     item, = retry["material"]["evidence"]
     assert item["source"] == "table" and item["page"] == 2 and item["quote"] == "29"
     assert retry["pdf_source"] == saved["state"]["pdf_content"]
+
+
+def _check_numeric_recovery(sessions, saved, calls, candidates):
+    """Replay pre-fix and already checked material checkpoints through API startup and the SDK."""
+    store = TaskStore.for_sessions(sessions)
+    initial = saved["state"]
+    payload = saved["payload"]
+    material = initial["material"]
+    assert "y=10" in initial["pdf_content"] and "x>100" in initial["pdf_content"]
+    expected = [name for name, _, _ in calls[2:]]
+    unchecked = dict(analysis_status="related", evidence=candidates)
+    for case, analysis in (("fresh", None), ("legacy", unchecked), ("checked", material)):
+        if analysis is not None:
+            calls.clear()
+            checkpoint = LectureState(user_request=initial["user_request"], student_profile=initial["student_profile"],
+                                      pdf_path=initial["pdf_path"], pdf_content=initial["pdf_content"],
+                                      teaching_spec=payload["teaching_spec"], request=initial["request"],
+                                      material=analysis, completed=["request", "material"])
+            store.create(case, payload, "synthetic-key")
+            store.checkpoint(case, dict(checkpoint.model_dump(), version=1 if case == "legacy" else 2), STEP_LABELS)
+            with sessions() as db:
+                db.add(GenerationTask(id=case, status="running"))
+                db.commit()
+            with TestClient(app) as restarted:
+                stream = restarted.get(f"/api/lecture/stream/{case}").text
+                assert stream.count('"type": "step"') == 7 and '"type": "result"' in stream
+            state = store.get(case)["state"]
+            assert state["pdf_content"] == initial["pdf_content"] and state["material"] == material
+            assert state["planning_attempts"] == initial["planning_attempts"]
+            assert [name for name, _, _ in calls] == expected
+        for name, _, ctx in calls:
+            if name not in ("TeachingRequest", "MaterialAnalysis", "LectureReview"):
+                assert ctx["material"] == material
+            if "pdf_source" in ctx:
+                assert ctx["pdf_source"] == initial["pdf_content"]
+    assert material["analysis_status"] == "insufficient"
+    formula, condition, good = material["evidence"]
+    assert good.items() >= candidates[2].items()
+    assert all(e["source"] == "unverified" and not e["quote"] and not e["conditions"] for e in (formula, condition))
 
 
 @pytest.mark.parametrize("provider,model,host", [

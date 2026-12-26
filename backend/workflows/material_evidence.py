@@ -32,6 +32,39 @@ def _at(items, index):
         return items[index - 1]
 
 
+def _expression_continues(text, edge, step):
+    """Check the characters just outside either end of a literal occurrence."""
+    pos = edge + step
+    while 0 <= pos < len(text) and text[pos] in " \t\u00a0\u202f":
+        pos += step
+    if not 0 <= pos < len(text):
+        return False
+    char = text[pos]
+    # A sign or operator can be separated from its operand by horizontal space.
+    if char in "+-＋－−±*/×÷·^=<>≤≥≠≈%％‰":
+        return True
+    if char in ".．," and text[edge].isdigit():
+        # Do not split .5, 1.25 or 1,200. Sentence punctuation is a boundary.
+        other = pos + step
+        return (step < 0 and char in ".．") or (0 <= other < len(text) and text[other].isdigit())
+    if pos != edge + step:
+        return char.isdigit() and text[edge].isdigit()
+    return char.isdigit() or char in "_万亿" or bool(re.fullmatch(r"[A-Za-zΑ-Ωα-ω]", char))
+
+
+def _has_expression(text, excerpt):
+    excerpt = excerpt.strip()
+    if not excerpt:
+        return False
+    start = text.find(excerpt)
+    while start >= 0:
+        end = start + len(excerpt) - 1
+        if not _expression_continues(text, start, -1) and not _expression_continues(text, end, 1):
+            return True
+        start = text.find(excerpt, start + 1)
+    return False
+
+
 def _unit_matches(unit, header, cell):
     """Compare complete source labels without conversions, token splitting or case folding."""
     unit = unit.strip()
@@ -50,10 +83,13 @@ def _unit_matches(unit, header, cell):
     elif header != unit and re.search(r"[()（）\[\]【】/·×^*²³]", header):
         return False  # Ambiguous or conflicting notation cannot confirm a cell suffix.
     cell = cell.strip()
-    number = re.match(r"[-+]?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)(?:[eE][-+]?[0-9]+)?", cell)
+    number = re.match(r"[-+]?(?:(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.[0-9]+)?|\.[0-9]+)"
+                      r"(?:[eE][-+]?[0-9]+)?", cell)
     if number:
         suffix = cell[number.end():].strip()
         if suffix:
+            if header != unit and re.fullmatch(r"[十百千万亿]*元", header):
+                return False  # A bare currency header still carries its scale.
             return suffix == unit
     return bool(label) or header == unit
 
@@ -80,13 +116,15 @@ def _locate(item, pages):
             return missing("无法从表头或单元格核对完整单位。")
         return MaterialEvidence(source="table", page=item.page, table=item.table, row=item.row,
                                 column=item.column, header=header, unit=item.unit, quote=cell)
-    if item.quote not in text:
-        return missing("原页找不到对应文字。")
     if item.source == "formula":
-        if not item.conditions.strip() or item.conditions not in pages.get(item.condition_page, ("", []))[0]:
+        if not _has_expression(text, item.quote):
+            return missing("无法在原页核对完整公式。")
+        if not _has_expression(pages.get(item.condition_page, ("", []))[0], item.conditions):
             return missing("公式适用条件无法在指定页核对。")
         return MaterialEvidence(source="formula", page=item.page, quote=item.quote,
                                 condition_page=item.condition_page, conditions=item.conditions)
+    if item.quote not in text:
+        return missing("原页找不到对应文字。")
     return MaterialEvidence(source="text", page=item.page, quote=item.quote)
 
 
