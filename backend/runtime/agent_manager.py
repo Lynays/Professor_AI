@@ -1,11 +1,31 @@
 """Capability facade; framework construction stays behind this boundary."""
 
 
+class _LectureRuntime:
+    """Select resources before state migration. CrewAI registers steps on LectureFlow itself."""
+
+    def __init__(self, task_callback):
+        from backend.workflows.lecture_flow import LectureFlow
+        self._flow = LectureFlow.build(task_callback=task_callback)
+
+    def restore(self, state=None, checkpoint=None):
+        from backend.runtime.agent_runtime import AgentRuntime
+        if state is not None:
+            # A journal read carries job metadata separately from checkpoint fields.
+            # Never infer a prompt version from a template or workflow version.
+            version = getattr(state, "prompt_version", state.get("prompt_version", "v1"))
+            self._flow._runner = AgentRuntime(version)
+        self._flow.restore(state, checkpoint)
+        return self
+
+    def __getattr__(self, name):
+        return getattr(self._flow, name)
+
+
 class AgentManager:
     @staticmethod
     def lecture(task_callback=None):
-        from backend.workflows.lecture_flow import LectureFlow
-        return LectureFlow.build(task_callback=task_callback)
+        return _LectureRuntime(task_callback)
 
     @staticmethod
     def qa():

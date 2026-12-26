@@ -152,6 +152,12 @@ def test_invalid_unit_gets_one_repair_then_outputs_last_version():
     assert not flow.state.lecture_review.passed
     # A restart from an in-flight repair still respects the persisted repair budget.
     pending_snapshot=next(s for s in snapshots if s['pending_unit_repair']==0 and len(s['lecture_parts'])==0)
+    saved_runner=TemplateRunner(spec)
+    saved=LectureFlow.build(runner=saved_runner).restore(pending_snapshot)
+    assert saved.kickoff()==markdown
+    assert [i for i,_ in saved_runner.written]==[1,2,3,4,5]
+    # Before Part 03 the admitted call had no saved draft. Reproduce that checkpoint.
+    pending_snapshot.pop('repair_checkpoint')
     resumed_runner=TemplateRunner(spec,bad_unit=0)
     resumed=LectureFlow.build(runner=resumed_runner).restore(pending_snapshot)
     resumed_markdown=resumed.kickoff()

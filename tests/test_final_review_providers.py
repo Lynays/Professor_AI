@@ -111,8 +111,15 @@ def test_interrupted_multi_unit_revision_only_reuses_a_matching_report():
     assert not flow.state.review_incomplete and not flow.state.lecture_review.passed
     assert runner.reviews == 1 and flow.state.lecture_review.unit_scores == [99] * 6
 
-    # Resume after one edit but before the failure. Only the mixed draft is available.
+    # New checkpoints can restore the same originals even across a restart.
     partial = next(s for s in snapshots if s["repaired_units"] == [0])
+    restored = LectureFlow.build(runner=FailingRevision()).restore(partial)
+    assert restored.kickoff() == markdown
+    assert restored.state.lecture_review == flow.state.lecture_review
+    assert not restored.state.review_incomplete and restored.state.repair_checkpoint is None
+
+    # In pre-Part 03 checkpoints only the mixed draft is available.
+    partial.pop("repair_checkpoint")
     resumed_snapshots = []
     resumed = LectureFlow.build(runner=FailingRevision()).restore(partial, checkpoint=resumed_snapshots.append)
     mixed = resumed.kickoff()

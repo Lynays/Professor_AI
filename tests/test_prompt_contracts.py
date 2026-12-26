@@ -7,6 +7,7 @@ import pytest
 from backend.core.interactive_guide import interactive_instructions
 from backend.core.model_manager import ModelManager
 from backend.runtime.agent_manager import AgentManager
+from backend.runtime.agent_runtime import AgentRuntime
 from backend.skills.registry import NAMES, PROMPTS, SkillRegistry
 from backend.teaching_templates.models import CoursePlan, LectureReview
 from backend.teaching_templates.planner import fill_style
@@ -52,14 +53,31 @@ CONTRACTS = {
 }
 
 
-def check_message(call, course_role=""):
-    skill = SkillRegistry.load(call.name)
+def check_message(call, course_role="", version="v2"):
+    skill = SkillRegistry.load(call.name, version)
     folder, schema_name, keys = CONTRACTS[call.name]
     paths = [PROMPTS / folder / file for file in ("goal.md", "backstory.md")] if folder else []
     if call.name == "write-lecture":
         paths.append(PROMPTS / "lecture.md")
-        if course_role:
+        if "unit_index" in call.context:
             keys = UNIT
+            if call.context["repair_feedback"]:
+                keys += " current_draft"
+    if version == "v2":
+        paths = ([PROMPTS / folder / "backstory.md"] if folder in
+                 ("request", "outline", "checker", "repair", "lecturer", "stu") else [])
+        paths.append(PROMPTS / "v2/boundaries.md")
+        if call.name == "plan-teaching-course":
+            keys = keys.replace("teaching_style", "teaching_spec")
+        if call.name.startswith("review-"):
+            keys = "lecture " + COMMON + " pdf_source review_instruction"
+        if call.name in ("answer-question", "generate-practice", "evaluate-answers"):
+            keys = COMMON
+        if call.context.get("teaching_spec", {}).get("adaptive"):
+            course_role = ""
+        assert "## Read-only teaching resources" not in call.body
+        assert ("For QA, practice and grading" in call.body) == (call.name in (
+            "answer-question", "generate-practice", "evaluate-answers"))
     resources = tuple(path.read_text(encoding="utf-8") for path in paths)
     assert skill.resources == resources
     assert call.backstory == ("\n\n".join(resources) or "你是严谨的教学助手，只根据提供的材料工作。")
@@ -68,10 +86,11 @@ def check_message(call, course_role=""):
     assert call.role == (course_role if override else skill.role)
     assert set(call.context) == set(keys.split())
     body = call.body
-    assert body.count(SPEC) == (call.name != "update-learning-profile")
+    assert body.count(SPEC) == (version == "v1" and call.name != "update-learning-profile")
     assert body.count(CONTEXT) == bool(keys)
     if keys:
-        assert body.index(SPEC) < body.index(CONTEXT)
+        label = SPEC if version == "v1" else "Follow the frozen teaching_spec"
+        assert body.index(label) < body.index(CONTEXT)
     if schema_name:
         assert call.response_format.__name__ == schema_name
         assert body.count(SCHEMA) == 1
@@ -99,13 +118,14 @@ def sequence(mode, pdf, repair=False):
     return names + [f"write-lecture/{i}" for i in range(1, 7)] + [review]
 
 
+@pytest.mark.parametrize("version", ["v1", "v2"])
 @pytest.mark.parametrize("mode,pdf,count", [
     ("custom", False, 5), ("custom", True, 6),
-    ("adaptive", False, 12), ("adaptive", True, 13), ("fixed", True, 12),
+    ("adaptive", False, 12), ("adaptive", True, 13), ("fixed", True, 12), ("fixed", False, 11),
 ])
-def test_delivery(monkeypatch, mode, pdf, count):
+def test_delivery(monkeypatch, mode, pdf, count, version):
     probe = Probe(monkeypatch)
-    state = probe.run(mode, PDF if pdf else "")
+    state = probe.run(mode, PDF if pdf else "", runner=AgentRuntime(version))
     assert len(probe.messages) == count
     assert [m.label for m in probe.messages] == sequence(mode, pdf)
     assert state.completed == list(STEPS)
@@ -116,13 +136,19 @@ def test_delivery(monkeypatch, mode, pdf, count):
         assert state.lecture_audits == 1 and not state.review_incomplete
 
     for call in probe.messages:
-        check_message(call, state.teaching_spec.role)
+        check_message(call, state.teaching_spec.role, version)
         assert "synthetic/course.pdf" not in call.body
         name = call.name
         unit = call.context.get("unit_index", 0)
         has_source = pdf and name in ("analyze-material", "plan-teaching-course", "write-lecture",
                                       "review-teaching-course", "review-lecture")
         request = (3 if mode == "custom" else 5) + (name == "understand-request") - name.startswith("review-")
+        if version == "v2":
+            request = 1
+            assert REQUEST in call.context["original_request"]
+            assert all(REQUEST not in layer for layer in (call.role, call.goal, call.backstory))
+            assert call.body.count('"raw_request":') == 0
+            assert call.body.count('"teaching_spec":') == 1
         profile = name in ("understand-request", "plan-teaching-course", "build-outline", "write-lecture")
         previous = unit > 1 or name.startswith("review-")
         assert call.counts() == (request, int(has_source), int(has_source), int(profile), int(previous), 0), call.label
@@ -140,7 +166,7 @@ def test_outline_repair_and_post_course_skills(monkeypatch):
     assert len(probe.progress) == 7 and state.outline != state.repaired_outline
     repair = next(m for m in probe.messages if m.name == "repair-outline")
     assert repair.context["review"]["repair_needed"]
-    assert repair.counts() == (5, 0, 0, 0, 0, 0)
+    assert repair.counts() == (1, 0, 0, 0, 0, 0)
     assert one_page in probe.messages[1].body
     for call in probe.messages:
         if "pdf_source" in call.context:
@@ -177,8 +203,8 @@ def test_unit_retry(monkeypatch, scenario):
     first, retry = [m for m in probe.messages if m.label == "write-lecture/2"]
     assert not first.context["repair_feedback"] and retry.context["repair_feedback"]
     assert PREVIOUS in retry.context["previous_lecture"]
-    # Part 03 will deliver the current draft separately from completed units.
-    assert DRAFT not in retry.body
+    assert DRAFT in retry.context["current_draft"] and retry.body.count(DRAFT) == 1
+    assert DRAFT not in retry.context["previous_lecture"]
     for call in probe.messages:
         check_message(call, state.teaching_spec.role)
 
@@ -212,7 +238,6 @@ def test_real_executor_receives_prepared_task(monkeypatch, retry):
     """One application invocation can involve multiple framework LLM calls."""
     import asyncio
     from crewai.llms.base_llm import BaseLLM
-    from backend.runtime.agent_runtime import AgentRuntime
     from backend.workflows.models import TeachingRequest
     from fixtures.prompt_workflow.probe import inputs
 
@@ -249,6 +274,7 @@ def test_real_executor_receives_prepared_task(monkeypatch, retry):
         assert "incomplete response" in delivered[1] and REQUEST not in delivered[1]
     prompt = delivered[0]
     assert task.body in prompt
+    assert prompt.count(REQUEST) == 1
     for part in (task.role, task.goal, task.backstory):
         assert part in prompt
 

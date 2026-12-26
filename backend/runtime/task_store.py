@@ -15,9 +15,18 @@ from pathlib import Path
 from cryptography.fernet import Fernet
 
 from backend.config import settings
+from backend.skills.registry import CURRENT_VERSION
 
 _key_lock = threading.Lock()
 _MIGRATIONS_DIR = Path(__file__).with_name("migrations")
+
+
+class RuntimeInputs(dict):
+    """Carry the job's prompt selection to restore without adding a checkpoint field."""
+
+    def __init__(self, state, prompt_version):
+        super().__init__(state)
+        self.prompt_version = prompt_version
 
 
 def _apply_migrations(conn):
@@ -107,6 +116,8 @@ class TaskStore:
             return Fernet(path.read_bytes())
 
     def create(self, task_id, payload, api_key):
+        if "teaching_spec" in payload:
+            payload = {"prompt_version": CURRENT_VERSION, **payload}
         credential = self._cipher().encrypt(api_key.encode()) if api_key else None
         with self._connection(write=True) as conn:
             conn.execute("INSERT INTO tasks(id,payload,credential,updated) VALUES(?,?,?,?)",
@@ -120,6 +131,14 @@ class TaskStore:
         data = dict(row)
         for key in ("payload", "state", "events"):
             data[key] = json.loads(data[key]) if data[key] is not None else None
+        payload, state = data["payload"], data["state"]
+        queued_legacy = (state is None and "model" in payload and "prompt" in payload
+                         and payload.get("prompt_version") != CURRENT_VERSION)
+        if isinstance(state, dict) or queued_legacy:
+            # Even before the first checkpoint an admitted job may predate this release.
+            # An empty mapping still tells LectureFlow to start from the supplied inputs.
+            version = payload.get("prompt_version", (state or {}).get("prompt_version", "v1"))
+            data["state"] = RuntimeInputs(state or {}, version)
         return data
 
     def credential(self, task_id):
