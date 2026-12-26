@@ -43,10 +43,10 @@ MANIFEST = {
     "write-lecture": Resources((*_pair("lecturer"), "lecture.md"), ("lecturer/backstory.md",)),
     "review-lecture": Resources(),
     "review-teaching-course": Resources(),
-    "answer-question": Resources(_pair("qa")),
-    "generate-practice": Resources(),
-    "evaluate-answers": Resources(),
-    "update-learning-profile": Resources(_pair("stu"), ("stu/backstory.md",)),
+    "answer-question": Resources(_pair("qa"), task="v2.md"),
+    "generate-practice": Resources(task="v2.md"),
+    "evaluate-answers": Resources(task="v2.md"),
+    "update-learning-profile": Resources(_pair("stu"), ("stu/backstory.md",), task="v2.md"),
 }
 NAMES = frozenset(MANIFEST)
 VERSIONS = ("v1", "v2")
@@ -74,7 +74,7 @@ class Skill:
 
     def render(self, inputs: dict) -> str:
         if self.name == "answer-question":
-            inputs = {"visual_context": "null", **inputs}
+            inputs = {"visual_context": "null", "visual_rules": "", **inputs}
 
         def substitute(match):
             key = match.group(1)
