@@ -2,7 +2,7 @@ from contextlib import nullcontext
 import json
 from fastapi import HTTPException
 from backend.database.models import LectureSection, ChatHistory
-from backend.models.visual_context import normalized_context
+from backend.models.visual_context import ELLIPSE, normalized_context
 from backend.runtime.agent_manager import AgentManager
 from backend.core.model_manager import ModelManager
 from backend.services.content_service import read_markdown
@@ -10,6 +10,32 @@ from backend.services.chat_requests import ChatAttempt
 from backend.services.visual_blocks import TeachingMarkdown, chat_detail
 from backend.teaching_templates.registry import course_spec
 from backend.services.lecture_access import get_accessible_lecture, lecture_write_transaction
+
+
+def visual_rules(snapshot):
+    """Choose guidance only after checking the cited block and computing its readings."""
+    if not snapshot:
+        return ""
+    if snapshot["kind"] == "sandbox_state":
+        return (
+            "注明读数为“图界面上报”。只依据当前帧的 state.summary、params 和 metrics，"
+            "结合讲义与算法核对，矛盾或缺失时说明局限。排序回放要核对当帧数组、位置、"
+            "方向及交换前后状态，不能从历史、示例或其他帧推断本步已经交换。"
+        )
+    if snapshot["kind"] != "template" or snapshot["template"] != ELLIPSE:
+        return ""
+    operation = (
+        "点击定位最大值，所选点恰为 x=2√2、y=√2，解释为什么此处取等。"
+        if snapshot["at_exact_maximum"] else
+        "手动滑块未达到精确最大值。先引用 metrics.area 的未按界面舍入值，"
+        "说明它严格小于 16，即便三位小数显示 16.000 也只是近似，纠正相反前提。"
+    )
+    return (
+        "先说明本次操作和“模板已复算”的读数。" + operation +
+        "椭圆内接矩形的 x、y 为半宽、半高，x²/16+y²/4=1，A=4xy。"
+        "解释上界时令 u=x/4、v=y/2，则 u²+v²=1，xy=8uv，A=32uv。"
+        "由 (u−v)²≥0 得 2uv≤1，所以 A≤16，当且仅当 u=v 时取等。"
+    )
 
 
 def resolve_reference(db, lecture_id, section_id, context, document, section_ids):
@@ -65,10 +91,14 @@ def prepare(db, lecture, section_id, question, visual_context):
                     break
                 selected.append(f"{'#' * item.level} {item.title}\n{item.content}")
             content, title = "\n".join(selected), section.title
-    history = db.query(ChatHistory).filter_by(lecture_id=lecture.id).order_by(ChatHistory.id.desc()).limit(10).all()
+    history = db.query(ChatHistory).filter_by(lecture_id=lecture.id)
+    if section_id is not None:
+        history = history.filter_by(section_id=section_id)
+    history = history.order_by(ChatHistory.id.desc()).limit(10).all()
     inputs = {"lecture_content": content, "section_title": title, "question": question,
               "chat_history": json.dumps([recent_turn(h) for h in reversed(history)], ensure_ascii=False),
               "visual_context": json.dumps(snapshot, ensure_ascii=False),
+              "visual_rules": visual_rules(snapshot),
               "teaching_spec": course_spec(lecture.prompt).model_dump()}
     return snapshot, inputs
 

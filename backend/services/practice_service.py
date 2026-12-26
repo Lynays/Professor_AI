@@ -1,4 +1,5 @@
 import json
+import re
 from fastapi import HTTPException
 from backend.core.model_manager import ModelManager
 from backend.core.structured_output import parse_output
@@ -8,6 +9,25 @@ from backend.models.ai_models import GeneratedPractice, Evaluation
 from backend.services.content_service import read_markdown
 from backend.teaching_templates.registry import course_spec
 from backend.services.lecture_access import get_accessible_lecture, lecture_write_transaction
+
+
+def question_feedback(grade):
+    explanation = grade.explanation.strip()
+    suggestion = re.sub(r"^改进建议\s*[:：]\s*", "", grade.improvement.strip())
+    if not suggestion or suggestion in explanation:
+        return explanation
+    return f"{explanation}\n\n改进建议：{suggestion}"
+
+
+def record_grades(practice, questions, grades, explanation):
+    for question in questions:
+        grade = grades[question.id]
+        question.score = grade.score if (question.student_answer or "").strip() else 0.0
+        question.explanation = question_feedback(grade)
+    practice.total_score = round(sum(q.score for q in questions) / len(questions), 2)
+    practice.passed = practice.total_score >= 80
+    practice.explanation = explanation
+    practice.status = "submitted"
 
 
 class PracticeService:
@@ -80,12 +100,7 @@ class PracticeService:
                 questions = db.query(PracticeQuestion).populate_existing().filter_by(practice_id=practice.id).order_by(PracticeQuestion.id).all()
                 for q in questions:
                     q.student_answer = answers[q.id]
-                    q.score = grades[q.id].score if answers[q.id].strip() else 0
-                    q.explanation = grades[q.id].explanation
-                practice.total_score = round(sum(q.score for q in questions) / len(questions), 2)
-                practice.passed = practice.total_score >= 80
-                practice.explanation = output.explanation
-                practice.status = "submitted"
+                record_grades(practice, questions, grades, output.explanation)
                 result = PracticeService.result(practice, questions)
         except Exception:
             db.rollback()
@@ -274,18 +289,7 @@ class PracticeService:
             expected_ids = {q.id for q in questions}
             if set(grades) != expected_ids:
                 raise HTTPException(422, "评分题目编号与本次练习不一致")
-            for q in questions:
-                answer_text = (q.student_answer or "").strip()
-                grade = grades[q.id]
-                q.score = grade.score if answer_text else 0.0
-                explanation = grade.explanation.strip()
-                if grade.improvement and grade.improvement.strip():
-                    explanation = f"{explanation}\n\n改进建议：{grade.improvement.strip()}"
-                q.explanation = explanation
-            practice.total_score = round(sum(q.score for q in questions) / len(questions), 2)
-            practice.passed = practice.total_score >= 80
-            practice.explanation = output.explanation
-            practice.status = "submitted"
+            record_grades(practice, questions, grades, output.explanation)
             result = PracticeService.result(practice, questions)
             result["lecture_id"] = practice.lecture_id
             return result
