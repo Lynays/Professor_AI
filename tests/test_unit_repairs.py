@@ -14,7 +14,7 @@ from backend.workflows.models import LectureState, REVIEW_INCOMPLETE_WARNING, ST
 from fixtures.prompt_workflow.probe import CELL, PDF, Probe
 from test_final_review import ReviewRunner, finding, report
 from test_phase1 import system
-from test_teaching_templates import kickoff, selection, template_flow
+from test_teaching_templates import kickoff, sample_unit, selection, sized_unit, template_flow
 
 
 @pytest.mark.parametrize("reverse", [False, True])
@@ -87,19 +87,109 @@ def test_score_only_review_then_rule_repair_uses_latest_candidate(monkeypatch, f
     assert "G02" in note and "复核" in note and "不虚构" in note
     assert rule["current_draft"] == "## SHORT" and "SHORT" not in semantic["current_draft"]
     assert rule["repair_feedback"][0] == note and "字符数" in rule["repair_feedback"][1]
-    assert ("SHORT" in state.markdown) == bool(failure)
+    assert "SHORT" not in state.markdown
+    if failure:
+        assert state.lecture_parts[1] == semantic["current_draft"]
+        assert state.lecture_review.unit_scores[1] == 87 and not state.lecture_review.passed
     assert state.lecture_audits == 2 and state.repair_checkpoint is None
     pending = next(s for s in probe.snapshots if s["pending_unit_repair"] == 1)
     resumed = Probe(monkeypatch)
     restored = resumed.run(checkpoint=pending)
     assert [m.name for m in resumed.messages] == ["review-teaching-course"]
-    assert restored.lecture_parts[1] == "## SHORT" and restored.repair_checkpoint is None
+    assert restored.lecture_parts == pending["lecture_parts"] and restored.repair_checkpoint is None
+    assert restored.lecture_review.model_dump() == pending["lecture_review"]
+    if failure:
+        generated = next(s for s in probe.snapshots if s["repaired_units"] == [1])
+        before_review = Probe(monkeypatch)
+        restored = before_review.run(checkpoint=generated)
+        assert [m.name for m in before_review.messages] == ["review-teaching-course"]
+        assert restored.markdown == state.markdown and restored.lecture_review == state.lecture_review
     # A legacy nested retry has no intermediate text. Preserve the audited course.
     pending.pop("repair_checkpoint")
     legacy = Probe(monkeypatch)
     restored = legacy.run(checkpoint=pending)
     assert not legacy.messages and restored.lecture_parts == pending["lecture_parts"]
     assert not restored.lecture_review.passed and restored.lecture_audits == 2
+
+
+@pytest.mark.parametrize("failure", ["timeout", "502", "still_short"])
+def test_incomplete_revision_cannot_replace_passing_original_via_http(system, monkeypatch, failure):
+    client, sessions, directory = system
+
+    class ShortRevision(ReviewRunner):
+        async def arun(self, name, inputs, context=None, schema=None):
+            if name == "write-lecture" and context["repair_feedback"]:
+                self.written.append((context["unit_index"] - 1, context))
+                if inputs["pending_unit_repair"] is None:
+                    return sized_unit(self.spec, 1, 367) if failure == "timeout" else "## SHORT"
+                if failure == "still_short":
+                    return sized_unit(self.spec, 1, 367)
+                raise TimeoutError() if failure == "timeout" else HTTPException(502)
+            return await super().arun(name, inputs, context, schema)
+
+    first = report(unit_scores=[95, 87, 95, 95, 95, 95])
+    if failure == "still_short":
+        first["findings"] = [finding(2, "source")]
+    runner = ShortRevision(first, report(unit_scores=[96] * 6))
+    monkeypatch.setattr(AgentManager, "lecture", lambda task_callback=None:
+                        LectureFlow.build(runner=runner, task_callback=task_callback))
+    task_id = client.post("/api/lecture", data=dict(prompt=selection(), local="true", model="test")).json()["task_id"]
+    stream = client.get(f"/api/lecture/stream/{task_id}").text
+    result, = [json.loads(line[6:])["data"] for line in stream.splitlines()
+               if line.startswith('data: {"type": "result"')]
+    assert [i for i, _ in runner.written] == [0, 1, 2, 3, 4, 5, 1, 1] and runner.reviews == 2
+    saved = LectureState.model_validate(TaskStore.for_sessions(sessions).get(task_id)["state"])
+    assert saved.lecture_parts == [sample_unit(runner.spec, i) for i in range(6)]
+    assert saved.repair_checkpoint is saved.pending_unit_repair is None
+    assert not saved.review_incomplete and not saved.lecture_review.passed
+    assert saved.lecture_review.unit_scores[1] == 87
+    detail = client.get(f"/api/lecture/{result['id']}").json()
+    path = directory / "markdown" / f"{result['id']}.md"
+    assert path.read_text(encoding="utf-8") == saved.markdown == result["markdown"] == detail["markdown"]
+    assert result["review_warning"] == detail["review_warning"] == "讲义已生成，有待修订"
+
+
+@pytest.mark.parametrize("case", ["finding", "finding_and_summary", "unlocated", "independent_low_score"])
+def test_shared_goal_uses_located_unit_for_targets_feedback_and_rollback(monkeypatch, case):
+    class SharedGoalProbe(Probe):
+        async def answer(self, call):
+            if call.name == "review-teaching-course":
+                if not any(m.context.get("repair_feedback") for m in self.messages):
+                    return report(
+                        findings=[] if case == "unlocated" else [finding(2, "missing_goal", goal_id="G02")],
+                        missing_goal_ids=[] if case == "finding" else ["G02"],
+                        issues=["G02 NOTE2"],
+                        unit_scores=[95, 95, 95, 95, 87 if case == "independent_low_score" else 95, 95],
+                    )
+                return report(unit_scores=[95, 95, 95, 95, 80 if case == "independent_low_score" else 95, 95])
+            result = await super().answer(call)
+            if call.name == "plan-teaching-course":
+                result["units"][4]["goal_ids"].append("G02")
+            if call.context.get("repair_feedback"):
+                result += f"\n<!-- revised {call.context['unit_index']} -->"
+            return result
+
+    probe = SharedGoalProbe(monkeypatch)
+    state = probe.run()
+    original = next(s for s in probe.snapshots if len(s["lecture_parts"]) == 6)["lecture_parts"]
+    repaired = [m.context for m in probe.messages if m.context.get("repair_feedback")]
+    if case == "unlocated":
+        assert not repaired and state.lecture_parts == original
+        assert state.review_incomplete and not state.lecture_review.passed
+        return
+    independent = case == "independent_low_score"
+    assert [ctx["unit_index"] for ctx in repaired] == ([2, 5] if independent else [2])
+    notes = "\n".join(repaired[0]["repair_feedback"])
+    assert "补齐目标 G02" in notes and "NOTE2" in notes
+    if independent:
+        other = "\n".join(repaired[1]["repair_feedback"])
+        assert "补齐目标" not in other and "NOTE2" not in other
+        assert state.review_incomplete
+    else:
+        assert state.lecture_review.passed
+    expected = list(original)
+    expected[1] += "\n<!-- revised 2 -->"
+    assert state.lecture_parts == expected
 
 
 def test_rule_recovery_checks_identity_version_and_unit(monkeypatch):

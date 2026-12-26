@@ -169,17 +169,27 @@ def _has_valid_unit_scores(review, unit_count):
     )
 
 
+def _missing_goal_owners(review, spec):
+    """Located findings take precedence over the course-wide missing ID list."""
+    owners = {}
+    for item in review.findings:
+        if item.category == "missing_goal":
+            owners.setdefault(item.goal_id, set()).add(item.unit - 1)
+    for gid in review.missing_goal_ids:
+        if gid not in owners:
+            matches = {i for i, unit in enumerate(spec.units) if gid in unit.goal_ids}
+            # A shared goal alone cannot identify which unit needs revision.
+            owners[gid] = matches if len(matches) == 1 else set()
+    return owners
+
+
 def _review_targets(review, spec):
     # affected_units is a summary. Require a low score, missing goal or
     # located blocker before spending a unit's repair budget.
     targets = {i for i, score in enumerate(review.unit_scores) if score < UNIT_PASS_SCORE}
-    missing = set(review.missing_goal_ids)
-    for item in review.findings:
-        if item.blocking:
-            targets.add(item.unit - 1)
-        if item.category == "missing_goal":
-            missing.add(item.goal_id)
-    targets.update(i for i, unit in enumerate(spec.units) if missing.intersection(unit.goal_ids))
+    targets.update(item.unit - 1 for item in review.findings if item.blocking)
+    for owners in _missing_goal_owners(review, spec).values():
+        targets.update(owners)
     return sorted(targets)
 
 
@@ -285,11 +295,10 @@ def _repair_feedback(review, spec):
         local[item.unit - 1].append(
             f"{item.category}{goal}，位置 {item.location}，依据 {item.evidence}，修订要求 {item.repair}"
         )
+    missing = _missing_goal_owners(review, spec)
     for goal in spec.goals:
-        if goal.id in review.missing_goal_ids:
-            for i, unit in enumerate(spec.units):
-                if goal.id in unit.goal_ids:
-                    local[i].append(f"补齐目标 {goal.id}，{goal.text}")
+        for i in missing.get(goal.id, ()):
+            local[i].append(f"补齐目标 {goal.id}，{goal.text}")
 
     # Old reports may have only prose. Keep ambiguous notes in the report,
     # never broadcast them to all units or pair them by array position.
@@ -304,7 +313,8 @@ def _repair_feedback(review, spec):
             owners = {unit_numbers.get(n, -1) for n in numbers}
         else:
             owners = {i for i, unit in enumerate(spec.units) for gid in unit.goal_ids
-                      if re.search(rf"(?<![A-Za-z0-9_]){re.escape(gid)}(?![A-Za-z0-9_])", issue)}
+                      if (not missing.get(gid) or i in missing[gid])
+                      and re.search(rf"(?<![A-Za-z0-9_]){re.escape(gid)}(?![A-Za-z0-9_])", issue)}
         if len(owners) == 1 and owners.issubset(range(len(local))):
             local[owners.pop()].append(issue)
         else:
@@ -317,23 +327,27 @@ def _repair_feedback(review, spec):
     return local, unlocated
 
 
-def _blockers(review, unit, index):
-    missing = set(review.missing_goal_ids)
-    problems = set()
-    for item in review.findings:
-        if item.category == "missing_goal":
-            missing.add(item.goal_id)
-        elif item.unit == index + 1 and item.blocking:
-            problems.add((item.category, item.goal_id, item.location))
-    problems.update(("missing_goal", gid, None) for gid in unit.goal_ids if gid in missing)
+def _blockers(review, spec, index):
+    problems = {(item.category, item.goal_id, item.location) for item in review.findings
+                if item.unit == index + 1 and item.blocking and item.category != "missing_goal"}
+    problems.update(("missing_goal", gid, None) for gid, owners in _missing_goal_owners(review, spec).items()
+                    if index in owners)
     return problems
 
 
 def _prefer_original(index, spec, before, after, originals, revisions):
     unit = spec.units[index]
+    original = evaluate_unit(originals[index], unit, index, originals[:index], spec)
+    revision = evaluate_unit(revisions[index], unit, index, revisions[:index], spec)
+    # A failed or interrupted rule retry can leave a fragment as the best
+    # *revision*. It still has to compete with the complete first-review draft.
+    if original.passed and not revision.passed:
+        return True
+    if after.passed:
+        return False
     if _has_valid_unit_scores(after, len(spec.units)):
-        old = _blockers(before, unit, index)
-        new = _blockers(after, unit, index)
+        old = _blockers(before, spec, index)
+        new = _blockers(after, spec, index)
         # Accept a strict reduction, never trade one blocker for another
         # or keep the same blockers just because the score went up.
         if old or new:
@@ -341,9 +355,7 @@ def _prefer_original(index, spec, before, after, originals, revisions):
         if _has_valid_unit_scores(before, len(spec.units)):
             return after.unit_scores[index] < before.unit_scores[index]
     # An invalid audit is not evidence that blockers were fixed.
-    def score(parts):
-        return evaluate_unit(parts[index], unit, index, parts[:index], spec).score
-    return score(revisions) < score(originals)
+    return revision.score < original.score
 
 
 async def write_course(flow):
@@ -550,13 +562,12 @@ async def write_course(flow):
 
         new_review = await audit()
         revisions = list(state.lecture_parts)
-        if not new_review.passed:
-            for index in repair.originals:
-                if revisions[index] != previous_parts[index] and _prefer_original(
-                    index, spec, review, new_review, previous_parts, revisions
-                ):
-                    logger.warning("第 %d 单元复审后保留原稿", index + 1)
-                    state.lecture_parts[index] = previous_parts[index]
+        for index in repair.originals:
+            if revisions[index] != previous_parts[index] and _prefer_original(
+                index, spec, review, new_review, previous_parts, revisions
+            ):
+                logger.warning("第 %d 单元复审后保留原稿", index + 1)
+                state.lecture_parts[index] = previous_parts[index]
         if state.lecture_parts != revisions:
             if not legacy_edits and state.lecture_parts == previous_parts and not state.review_incomplete:
                 new_review = review
