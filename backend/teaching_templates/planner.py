@@ -3,6 +3,7 @@ from fastapi import HTTPException
 from pydantic import ValidationError
 from backend.core.structured_output import StructuredOutputError, parse_output
 from backend.teaching_templates.models import CoursePlan, TeachingSpec
+from backend.teaching_templates.plan_feedback import plan_feedback
 
 BUDGETS = [(1000, 1400), (1600, 2200), (1800, 2500), (2300, 3200), (1400, 1900), (1900, 2800)]
 
@@ -23,6 +24,7 @@ async def plan_course(flow):
     while state.planning_attempts < 2:
         state.planning_attempts += 1
         flow.save_partial()  # Persist call admission; recovery cannot reset the retry budget.
+        plan = None
         try:
             result = await flow._runner.arun("plan-teaching-course", state.model_dump(), context={
                 "original_request": state.user_request,
@@ -37,7 +39,7 @@ async def plan_course(flow):
             plan = parse_output(result, CoursePlan)
             state.teaching_spec = fill_style(state.teaching_spec, plan)
         except (StructuredOutputError, ValidationError) as exc:
-            feedback = [str(exc)]
+            feedback = plan_feedback(exc, plan)
             continue
         flow.save_partial()
         return

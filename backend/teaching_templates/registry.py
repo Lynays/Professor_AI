@@ -8,12 +8,18 @@ PREFIX = "[PROFESSORAI_TEACHING_TEMPLATE_V1]\n"
 SNAPSHOT_PREFIX = "[PROFESSORAI_TEACHING_SNAPSHOT_V1]\n"
 CATALOG = Path(__file__).resolve().parents[2] / "shared" / "teaching-templates.json"
 UNIVERSAL = CATALOG.with_name("universal-teaching.json")
+WEB_UNIVERSAL = CATALOG.with_name("universal-teaching-v2.json")
 
 
-def universal_spec(request: str) -> TeachingSpec:
+def _custom_spec(prompt: str) -> TeachingSpec:
+    # Custom courses store plain text, not a versioned template envelope.
+    return TeachingSpec(version=2, raw_request=prompt)
+
+
+def universal_spec(request: str, *, web=False) -> TeachingSpec:
     if not request.strip():
         raise HTTPException(422, "请输入学习主题或课程要求")
-    data = json.loads(UNIVERSAL.read_text(encoding="utf-8"))
+    data = json.loads((WEB_UNIVERSAL if web else UNIVERSAL).read_text(encoding="utf-8"))
     return TeachingSpec.model_validate({**data, "raw_request": request, "additional_request": request.strip()})
 
 
@@ -22,19 +28,23 @@ def resolve_request(prompt: str) -> TeachingSpec:
     # Browser FormData normalizes string line endings to CRLF; httpx does not.
     transport_prompt = prompt.replace("\r\n", "\n")
     if not transport_prompt.startswith(PREFIX):
-        return TeachingSpec(raw_request=prompt)
+        return _custom_spec(prompt)
     try:
         selection = json.loads(transport_prompt[len(PREFIX):])
         if set(selection) != {"template_id", "template_version", "request"} or not isinstance(selection["request"], str):
             raise ValueError("Invalid template selection")
+        version = selection["template_version"]
+        if type(version) is not int:
+            raise ValueError("Invalid template version")
         if selection["template_id"] == "universal-teaching":
-            template = json.loads(UNIVERSAL.read_text(encoding="utf-8"))
-        else:
-            template = next(t for t in json.loads(CATALOG.read_text()) if t["id"] == selection["template_id"])
-        if type(selection["template_version"]) is not int or selection["template_version"] != template["version"]:
+            # Both browser selectors admit a new course. Recovery reads the
+            # saved spec directly, without reinterpreting a v1 snapshot.
+            if version not in (1, 2):
+                raise ValueError("Unsupported template version")
+            return universal_spec(selection["request"], web=True)
+        template = next(t for t in json.loads(CATALOG.read_text()) if t["id"] == selection["template_id"])
+        if version != template["version"]:
             raise ValueError("Unsupported template version")
-        if template.get("adaptive"):
-            return universal_spec(selection["request"])
         spec = TeachingSpec.model_validate(template)
         spec.additional_request = selection["request"].strip()
         spec.raw_request = json.dumps(template, ensure_ascii=False) + "\n本次补充要求：\n" + spec.additional_request
@@ -52,4 +62,4 @@ def course_spec(prompt: str) -> TeachingSpec:
     prompt = prompt or ""
     if prompt.startswith(SNAPSHOT_PREFIX):
         return TeachingSpec.model_validate_json(prompt[len(SNAPSHOT_PREFIX):])
-    return TeachingSpec(raw_request=prompt)
+    return _custom_spec(prompt)

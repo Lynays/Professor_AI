@@ -3,6 +3,7 @@ from crewai.flow.flow import Flow, start, listen
 from pydantic import PrivateAttr
 from backend.runtime.agent_runtime import AgentRuntime
 from backend.teaching_templates.models import TeachingSpec
+from backend.workflows.material_evidence import check_material
 from backend.workflows.models import (
     LectureState, TeachingRequest, MaterialAnalysis, Dependencies, TeachingOutline, OutlineReview,
 )
@@ -54,6 +55,8 @@ class LectureFlow(Flow[LectureState]):
             self._checkpoint(self.state.model_dump(mode="json"))
 
     def _complete(self, field, value):
+        if field == "material" and self.state.pdf_path:
+            value = check_material(value, self.state.pdf_content)
         setattr(self.state, field, value)
         self.state.completed.append(field)
         if self._checkpoint:
@@ -68,7 +71,12 @@ class LectureFlow(Flow[LectureState]):
 
     @listen(understand_request)
     async def analyze_material(self):
-        if "material" not in self.state.completed and not self.state.pdf_path:
+        if "material" in self.state.completed:
+            # Earlier checkpoints could contain unchecked model locations.
+            if self.state.pdf_path:
+                self.state.material = check_material(self.state.material, self.state.pdf_content)
+            return self.state.material
+        if not self.state.pdf_path:
             return self._complete("material", MaterialAnalysis())
         return await self._execute("material", "analyze-material", MaterialAnalysis, {})
 

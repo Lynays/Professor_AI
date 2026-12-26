@@ -23,6 +23,7 @@ class Resources:
     legacy: tuple[str, ...] = ()
     background: tuple[str, ...] = ()
     task: str = "SKILL.md"
+    evidence_task: str = ""
 
 
 def _pair(folder):
@@ -32,9 +33,9 @@ def _pair(folder):
 # v1 keeps the declared attachments. In v2 the goal is the Skill description,
 # never a second task in the background. Unchanged task bodies share their source.
 MANIFEST = {
-    "understand-request": Resources(_pair("request"), ("request/backstory.md",), "v2.md"),
-    "analyze-material": Resources(),
-    "plan-teaching-course": Resources(),
+    "understand-request": Resources(_pair("request"), ("request/backstory.md",), "v2.md", "evidence-v2.md"),
+    "analyze-material": Resources(evidence_task="evidence-v2.md"),
+    "plan-teaching-course": Resources(evidence_task="evidence-v2.md"),
     "analyze-dependencies": Resources(_pair("dependency")),
     "build-outline": Resources(_pair("outline"), ("outline/backstory.md",)),
     "check-outline": Resources(_pair("checker"), ("checker/backstory.md",)),
@@ -69,6 +70,7 @@ class Skill:
     instructions: str
     resources: tuple[str, ...]
     version: str
+    evidence_instructions: str = ""
 
     def render(self, inputs: dict) -> str:
         if self.name == "answer-question":
@@ -80,7 +82,17 @@ class Skill:
                 raise ValueError(f"Missing skill input: {key}")
             return str(inputs[key])
         # Literal JSON examples are not format-string placeholders.
-        return re.sub(r"\{([a-z_]+)\}", substitute, self.instructions)
+        instructions = self.instructions
+        # The journal still pins the assembler. Within v2, use the evidence
+        # contract only for newly admitted specs, never upgrade a frozen v1 spec.
+        spec = inputs.get("teaching_spec") or {}
+        if self.evidence_instructions and hasattr(spec, "model_dump"):
+            spec = spec.model_dump()
+        if self.evidence_instructions and spec.get("version") == 2 and spec.get("id") in (
+            "universal-teaching", "custom"
+        ):
+            instructions = self.evidence_instructions
+        return re.sub(r"\{([a-z_]+)\}", substitute, instructions)
 
 
 class SkillRegistry:
@@ -100,7 +112,10 @@ class SkillRegistry:
         if references != [f"../../prompts/{path}" for path in entry.legacy]:
             raise ValueError("Unregistered teaching resource")
         paths = entry.legacy
+        evidence = ""
         if version == "v2":
+            if entry.evidence_task:
+                evidence = _read(ROOT, f"{name}/{entry.evidence_task}").strip()
             paths = (*entry.background, "v2/boundaries.md")
             if entry.task != "SKILL.md":
                 body = _read(ROOT, f"{name}/{entry.task}")
@@ -117,4 +132,4 @@ class SkillRegistry:
         resources = tuple(_read(PROMPTS, path) for path in paths)
         options = metadata["metadata"]
         return Skill(name, metadata["description"], options["agent"], options["role"],
-                     int(options["max-iterations"]), body.strip(), resources, version)
+                     int(options["max-iterations"]), body.strip(), resources, version, evidence)
