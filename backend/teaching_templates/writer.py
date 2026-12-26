@@ -491,10 +491,10 @@ def _prefer_revision_by_rules(original, revision) -> bool | None:
     return None
 
 
-def _prefer_original(index, spec, before, after, originals, revisions):
+def _prefer_original(index, spec, before, after, original_text, revision_text, previous):
     unit = spec.units[index]
-    original = evaluate_unit(originals[index], unit, index, originals[:index], spec)
-    revision = evaluate_unit(revisions[index], unit, index, revisions[:index], spec)
+    original = evaluate_unit(original_text, unit, index, previous, spec)
+    revision = evaluate_unit(revision_text, unit, index, previous, spec)
     # A failed or interrupted rule retry can leave a fragment as the best
     # *revision*. It still has to compete with the complete first-review draft.
     prefer_revision = _prefer_revision_by_rules(original, revision)
@@ -633,15 +633,10 @@ async def write_course(flow):
             state.repair_checkpoint = RepairCheckpoint(flow_id=state.id)
         return state.repair_checkpoint
 
-    async def generate(index, feedback=None, draft=None):
+    async def generate(index, previous, feedback=None, draft=None):
         unit = spec.units[index]
-        previous = state.lecture_parts[:index]
         if scoped:
             delivery, source = _unit_delivery(state, index, pages)
-            if mapped and state.repair_checkpoint:
-                # Earlier edits in this batch can still roll back at re-audit.
-                originals = state.repair_checkpoint.originals
-                previous = [originals.get(i, part) for i, part in enumerate(previous)]
         else:
             delivery = unit.model_dump()
             source = state.pdf_content if state.pdf_path else "未上传课件；明确标注自拟示例，不可声称来自课件。"
@@ -685,7 +680,7 @@ async def write_course(flow):
             raise HTTPException(502, "教学单元返回为空")
         return result.strip()
 
-    async def accepted_unit(index, feedback=None):
+    async def accepted_unit(index, previous, feedback=None):
         pending = state.repair_checkpoint
         if pending and pending.pending_index == index:
             # The call was admitted and may already have been billed. Don't replay it.
@@ -699,12 +694,12 @@ async def write_course(flow):
                 raise _ReviewFailure("旧检查点缺少修订候选")
             checkpoint().pending_index = index
             flow.save_partial()
-            v1 = await generate(index, feedback, state.lecture_parts[index])
+            v1 = await generate(index, previous, feedback, state.lecture_parts[index])
         else:
             # Legacy initial retries have no draft at all. Generate one replacement
             # but keep the spent rule budget below.
-            v1 = await generate(index)
-        ev1 = evaluate_unit(v1, spec.units[index], index, state.lecture_parts[:index], spec)
+            v1 = await generate(index, previous)
+        ev1 = evaluate_unit(v1, spec.units[index], index, previous, spec)
         if ev1.passed:
             if ev1.issues:
                 logger.info(
@@ -727,13 +722,13 @@ async def write_course(flow):
         repair.rule_draft = v1
         flow.save_partial()
         try:
-            v2 = await generate(index, [*(feedback or []), *ev1.issues], v1)
+            v2 = await generate(index, previous, [*(feedback or []), *ev1.issues], v1)
         except _ReviewFailure as exc:
             logger.warning("第 %d 单元修复返回异常，保留修复前内容（得分 %.1f%%）：%s",
                            index + 1, ev1.score * 100, exc)
             state.pending_unit_repair = None
             return v1
-        ev2 = evaluate_unit(v2, spec.units[index], index, state.lecture_parts[:index], spec)
+        ev2 = evaluate_unit(v2, spec.units[index], index, previous, spec)
         prefer_revision = _prefer_revision_by_rules(ev1, ev2)
         if prefer_revision is True or (prefer_revision is None and ev2.score >= ev1.score):
             chosen_text, chosen_ev = v2, ev2
@@ -752,7 +747,7 @@ async def write_course(flow):
         return chosen_text
 
     for index in range(len(state.lecture_parts), len(spec.units)):
-        state.lecture_parts.append(await accepted_unit(index))
+        state.lecture_parts.append(await accepted_unit(index, state.lecture_parts[:index]))
         state.repair_checkpoint = None
         flow.save_partial()
 
@@ -821,11 +816,15 @@ async def write_course(flow):
         # Pre-upgrade edits have no recoverable original. Their first review
         # cannot certify the retained draft even after all newer edits roll back.
         legacy_edits = [i for i in state.repaired_units if i not in repair.originals]
+        # Mapped edits are provisional until re-audit. Freeze the same prefix for
+        # writing and both rule checks, including after restoring a partial batch.
+        # Legacy prompts retain their sequential handoff.
+        source_parts = previous_parts if scoped and mapped else state.lecture_parts
         for index in failing_indexes:
             if index in state.repaired_units:
                 continue
             try:
-                candidate = await accepted_unit(index, feedback[index])
+                candidate = await accepted_unit(index, source_parts[:index], feedback[index])
             except _ReviewFailure as exc:
                 logger.warning("第 %d 单元终审修订失败，保留修订前正文：%s", index + 1, exc)
                 state.lecture_parts = previous_parts
@@ -846,9 +845,10 @@ async def write_course(flow):
 
         new_review = await audit()
         revisions = list(state.lecture_parts)
-        for index in repair.originals:
+        # Resolve in course order so both alternatives see the prefix actually kept.
+        for index in sorted(repair.originals):
             if revisions[index] != previous_parts[index] and _prefer_original(
-                index, spec, review, new_review, previous_parts, revisions
+                index, spec, review, new_review, previous_parts[index], revisions[index], state.lecture_parts[:index]
             ):
                 logger.warning("第 %d 单元复审后保留原稿", index + 1)
                 state.lecture_parts[index] = previous_parts[index]

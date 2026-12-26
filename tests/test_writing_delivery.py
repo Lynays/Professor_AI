@@ -6,20 +6,22 @@ import pytest
 from fastapi.testclient import TestClient
 
 from backend.app import app
+from backend.config import settings
 from backend.database.models import GenerationTask
 from backend.runtime.task_store import TaskStore
 from backend.services.lecture_service import LectureService, _slots
 from backend.teaching_templates.models import TeachingSpec
+from backend.teaching_templates.writer import evaluate_unit
 from backend.workflows.models import STEP_LABELS
-from fixtures.prompt_workflow.probe import CONTEXT, Probe
+from fixtures.prompt_workflow.probe import CONTEXT, SCHEMA, Probe
 from test_adaptive_teaching import selection
 from test_final_review import finding, report
-from test_gemini_integration import GEMINI_HOST, GEMINI_MODEL, completion, mock_transport
+from test_gemini_integration import GEMINI_HOST, GEMINI_MODEL, ROUTER_MODEL, completion, mock_transport
 from test_outline_mapping import (
     LOCATIONS, TOPICS, checkpoint, dependencies, join_plan, lesson, outline, report as outline_report, textbook,
 )
 from test_phase1 import system
-from test_teaching_templates import sample_unit
+from test_teaching_templates import sample_unit, sized_unit
 
 
 SHORT = "日本語で教科書風に、偶数の和が偶数であることを定義、証明の順で120字以内。"
@@ -31,11 +33,13 @@ CONTINUED = "沿用青松店案例，$R$ 与 $S$ 的内连接产生两行。"
 ANSWER = "回答开篇问题：白石店会消失吗？内连接会丢失它，左连接会保留它。"
 
 
-def _messages(request):
-    assert request.url.host == GEMINI_HOST
+def _messages(request, host=GEMINI_HOST):
+    assert request.url.host == host
     body = json.loads(request.content)
     name = body.get("response_format", {}).get("json_schema", {}).get("name")
     message = "\n".join(m["content"] for m in body["messages"])
+    if not name and SCHEMA in message:
+        name = json.JSONDecoder().raw_decode(message.split(SCHEMA, 1)[1])[0]["title"]
     return name, message, json.JSONDecoder().raw_decode(message.split(CONTEXT, 1)[1])[0]
 
 
@@ -269,3 +273,124 @@ def test_batch_revision_isolated_until_reaudit_even_on_restart(monkeypatch):
     assert "$Z$" in review.context["continuity_check"]["units"][0]["symbols"][0]
     assert review.context["continuity_check"]["references_to_verify"] == [
         dict(from_unit=1, used_in=3, symbols=["$R$", "$S$"], terms=[])]
+
+
+@pytest.mark.parametrize("provider,model,host", [
+    ("gemini", GEMINI_MODEL, GEMINI_HOST),
+    ("openrouter", ROUTER_MODEL, "openrouter.ai"),
+    ("ollama", "llama3.2", "ollama.test"),
+])
+@pytest.mark.parametrize("case", ["removed", "premature", "retry", "normal"])
+def test_batch_prefix_for_rules_and_selection(system, monkeypatch, provider, model, host, case):
+    """An unapproved edit cannot revoke or grant first-use credit in unit three."""
+    client, sessions, directory = system
+    monkeypatch.setattr(settings, "OLLAMA_BASE_URL", "http://ollama.test")
+    plan = join_plan()
+    plan["terms"].extend([
+        dict(english="Tuple", chinese="元组", japanese="タプル", explanation="表中的一行。"),
+        dict(english="Attribute", chinese="属性", japanese="属性", explanation="表中的一列。"),
+    ])
+    plan["units"][0]["introduce_terms"] = ["Tuple", "Attribute"]
+    first_use = 3 if case == "premature" else 1
+    plan["units"][first_use - 1]["introduce_terms"].append("Join")
+    definition = "**Join（连接，結合）**：根据条件匹配两张表的行。"
+    calls = []
+    journal = TaskStore.for_sessions(sessions)
+    checkpoint_call = TaskStore.checkpoint
+    snapshots = []
+
+    def record(self, task_id, state, labels):
+        checkpoint_call(self, task_id, state, labels)
+        if state["repaired_units"] == [0] and not snapshots:
+            snapshots.append(self.get(task_id)["state"])
+
+    monkeypatch.setattr(TaskStore, "checkpoint", record)
+
+    def respond(request):
+        name, message, ctx = _messages(request, host)
+        calls.append((name, message, ctx))
+        if name is None:
+            n = ctx["unit_index"]
+            draft = ctx.get("current_draft")
+            spec = TeachingSpec.model_validate(ctx["teaching_spec"])
+            part = sample_unit(spec, n - 1)
+            if n == 1:
+                part += "\n海棠店有两张订单。"
+                if draft:
+                    part += "\n首单元候选。"
+                    if case in ("removed", "retry"):
+                        part = part.replace(definition, "")
+                    elif case == "premature":
+                        part += "\n" + definition
+            if n == 3:
+                if case == "retry" and draft and "三行" in draft:
+                    # 85% for length alone. The full retry must score 100%, not
+                    # 80% from the provisional first unit losing its definition.
+                    part = sized_unit(spec, 2, 1125)
+                else:
+                    if draft and "三行" in draft:
+                        part = part.replace(definition, "")
+                    part += "\nJoin 得到" + ("两行。" if draft else "三行。")
+            return completion(model, "Final Answer: " + part)
+        if name == "LectureReview":
+            targets = [1, 3] if "三行" in ctx["lecture"] else ([] if case == "normal" else [1])
+            reply = report(findings=[finding(i, "fact") for i in targets])
+        elif name == "TeachingOutline":
+            reply = outline(plan)
+            if "review" not in ctx:
+                reply["lesson_flow"][1]["prerequisites"] = []
+        else:
+            reply = {"TeachingRequest": dict(topic="JOIN"), "CoursePlan": plan,
+                     "MaterialAnalysis": dict(analysis_status="related", evidence=[
+                         dict(source="text", page=i, quote=q) for i, q in enumerate(LOCATIONS, 2)]),
+                     "Dependencies": dependencies(TOPICS[1]), "OutlineReview": outline_report(True)}[name]
+        return completion(model, json.dumps(reply, ensure_ascii=False))
+
+    def verify(api, task_id):
+        markdown = _result(api, task_id)
+        status = api.get(f"/api/lecture/tasks/{task_id}").json()
+        path = directory / "markdown" / f"{status['lecture_id']}.md"
+        state = journal.get(task_id)["state"]
+        parts = state["lecture_parts"]
+        assert path.read_text(encoding="utf-8") == markdown == state["markdown"] == "\n\n".join(parts)
+        assert state["lecture_audits"] == 2 and state["repaired_units"] == [0, 2]
+        assert state["pending_unit_repair"] is state["repair_checkpoint"] is None
+        assert ("首单元候选" in parts[0]) == (case == "normal")
+        assert "Join 得到两行" in parts[2] and "三行" not in parts[2]
+        assert definition in parts[first_use - 1] and markdown.count(definition) == 1
+        spec = TeachingSpec.model_validate(state["teaching_spec"])
+        assert evaluate_unit(parts[2], spec.units[2], 2, parts[:2], spec).score == 1
+        assert state["review_incomplete"] == (case != "normal")
+        return markdown
+
+    mock_transport(monkeypatch, respond)
+    task = client.post("/api/lecture", data=dict(prompt=selection(JOIN), model=model, provider=provider,
+                                                 api_key="synthetic-key"),
+                       files={"pdf": ("book.pdf", textbook(LOCATIONS), "application/pdf")}).json()["task_id"]
+    markdown = verify(client, task)
+    retry = case in ("premature", "retry")
+    assert len(calls) == 17 + int(retry)
+    assert [c[0] for c in calls[13:]] == ["LectureReview", None, None] + [None] * retry + ["LectureReview"]
+    pending, = snapshots
+    assert "首单元候选" in pending["lecture_parts"][0]
+    prefix = [pending["repair_checkpoint"]["originals"]["0"], pending["lecture_parts"][1]]
+    for _, _, ctx in calls[15:-1]:
+        assert ctx["unit_index"] == 3 and ctx["previous_lecture"] == "\n\n".join(prefix)
+    if case == "premature":
+        assert "Join 首次出现" in calls[16][2]["repair_feedback"][-1]
+        assert definition not in calls[16][2]["current_draft"]
+    elif case == "retry":
+        assert "字符数 1125" in calls[16][2]["repair_feedback"][-1]
+
+    # Replay the persisted boundary after editing unit one but before admitting unit three.
+    expected = calls[15:]
+    calls.clear()
+    key = "restart-batch"
+    journal.create(key, journal.get(task)["payload"], "synthetic-key")
+    journal.checkpoint(key, pending, STEP_LABELS)
+    with sessions() as db:
+        db.add(GenerationTask(id=key, status="running"))
+        db.commit()
+    with TestClient(app) as restarted:
+        assert verify(restarted, key) == markdown
+    assert calls == expected
