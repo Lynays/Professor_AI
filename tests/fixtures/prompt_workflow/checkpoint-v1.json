@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "user_request": "解释变化率 REQ7319",
+  "student_profile": "{\"learning_style\": \"PROFILE2457\"}",
+  "pdf_path": "",
+  "pdf_content": "未提供 PDF",
+  "completed": ["request", "material", "dependencies"],
+  "request": {
+    "topic": "函数",
+    "target_audience": "初学者",
+    "teaching_style": "逐步解释",
+    "depth": "入门",
+    "special_requirements": []
+  },
+  "material": {},
+  "dependencies": {
+    "required_prerequisites": [],
+    "must_explain_before_main_topic": [],
+    "recommended_order": ["函数"]
+  }
+}
