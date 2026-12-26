@@ -99,8 +99,9 @@ class Probe:
 
         monkeypatch.setattr(AgentFactory, "create", staticmethod(create))
 
-    def run(self, mode="adaptive", pdf_text=PDF, checkpoint=None):
-        flow = LectureFlow.build(task_callback=self.progress.append).restore(checkpoint, self.snapshots.append)
+    def run(self, mode="adaptive", pdf_text=PDF, checkpoint=None, runner=None):
+        flow = LectureFlow.build(task_callback=self.progress.append, runner=runner)
+        flow.restore(checkpoint, self.snapshots.append)
         flow.kickoff(inputs=inputs(mode, pdf_text) if checkpoint is None else {})
         return flow.state
 

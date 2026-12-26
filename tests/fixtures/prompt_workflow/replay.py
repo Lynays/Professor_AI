@@ -8,7 +8,9 @@ from tempfile import TemporaryDirectory
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--group-a", action="store_true", help="Run the existing Agent Skills suite instead")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--group-a", action="store_true", help="Run the existing Agent Skills suite instead")
+    group.add_argument("--part-05", action="store_true", help="Include version routing, evidence and recovery")
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[3]
     sys.path.insert(0, str(root))
@@ -44,9 +46,12 @@ def main():
         sys.addaudithook(offline)
         import pytest
 
-        suite = "test_agent_skills.py" if args.group_a else "test_prompt_contracts.py"
+        suites = ["test_agent_skills.py"] if args.group_a else ["test_prompt_contracts.py"]
+        if args.part_05:
+            suites.extend(["test_prompt_versions.py", "test_custom_pdf_evidence.py", "test_agent_skills.py",
+                           "test_teaching_templates.py", "test_adaptive_teaching.py", "test_final_review.py"])
         result = pytest.main(["-q", "-rx", "--tb=short", "-p", "no:cacheprovider",
-                              "--basetemp", str(base / "pytest"), str(root / "tests" / suite)])
+                              "--basetemp", str(base / "pytest"), *(str(root / "tests" / s) for s in suites)])
         if blocked:
             raise RuntimeError(f"Unexpected I/O during replay: {blocked}")
         return result

@@ -1,4 +1,12 @@
-"""Load selected skill instructions and their allowlisted read-only resources."""
+"""Load allowlisted teaching resources by release.
+
+For each manifest entry SKILL.md owns role, description (Agent goal), and the
+default task. Attachments are background only. Callers own evidence and the
+Pydantic output type. AgentRuntime projects them and appends the Schema or
+interactive guide. The per-capability evidence/format matrix is exercised in
+tests/test_prompt_contracts.py.
+"""
+import json
 import re
 from dataclasses import dataclass
 from functools import lru_cache
@@ -8,13 +16,47 @@ import yaml
 
 ROOT = Path(__file__).resolve().parent
 PROMPTS = ROOT.parent / "prompts"
-NAMES = frozenset({
-    "understand-request", "analyze-material", "analyze-dependencies", "build-outline",
-    "check-outline", "repair-outline", "write-lecture", "answer-question",
-    "generate-practice", "evaluate-answers", "update-learning-profile",
-    "review-lecture",
-    "plan-teaching-course", "review-teaching-course",
-})
+
+
+@dataclass(frozen=True)
+class Resources:
+    legacy: tuple[str, ...] = ()
+    background: tuple[str, ...] = ()
+    task: str = "SKILL.md"
+
+
+def _pair(folder):
+    return (f"{folder}/goal.md", f"{folder}/backstory.md")
+
+
+# v1 keeps the declared attachments. In v2 the goal is the Skill description,
+# never a second task in the background. Unchanged task bodies share their source.
+MANIFEST = {
+    "understand-request": Resources(_pair("request"), ("request/backstory.md",), "v2.md"),
+    "analyze-material": Resources(),
+    "plan-teaching-course": Resources(),
+    "analyze-dependencies": Resources(_pair("dependency")),
+    "build-outline": Resources(_pair("outline"), ("outline/backstory.md",)),
+    "check-outline": Resources(_pair("checker"), ("checker/backstory.md",)),
+    "repair-outline": Resources(_pair("repair"), ("repair/backstory.md",)),
+    "write-lecture": Resources((*_pair("lecturer"), "lecture.md"), ("lecturer/backstory.md",)),
+    "review-lecture": Resources(),
+    "review-teaching-course": Resources(),
+    "answer-question": Resources(_pair("qa")),
+    "generate-practice": Resources(),
+    "evaluate-answers": Resources(),
+    "update-learning-profile": Resources(_pair("stu"), ("stu/backstory.md",)),
+}
+NAMES = frozenset(MANIFEST)
+VERSIONS = ("v1", "v2")
+CURRENT_VERSION = "v2"
+
+
+def _read(root, relative):
+    path = (root / relative).resolve()
+    if not path.is_relative_to(root.resolve()):
+        raise ValueError("Skill resource outside its directory")
+    return path.read_text(encoding="utf-8")
 
 
 @dataclass(frozen=True)
@@ -26,6 +68,7 @@ class Skill:
     max_iterations: int
     instructions: str
     resources: tuple[str, ...]
+    version: str
 
     def render(self, inputs: dict) -> str:
         if self.name == "answer-question":
@@ -42,22 +85,36 @@ class Skill:
 
 class SkillRegistry:
     @staticmethod
-    @lru_cache(maxsize=len(NAMES))
-    def load(name: str) -> Skill:
-        if name not in NAMES:
-            raise ValueError("Unknown teaching skill")
-        directory = ROOT / name
-        text = (directory / "SKILL.md").read_text(encoding="utf-8")
+    @lru_cache(maxsize=len(NAMES) * len(VERSIONS))
+    def load(name: str, version: str = "v1") -> Skill:
+        """Unversioned readers (including MCP) retain the original public resources."""
+        if name not in NAMES or version not in VERSIONS:
+            raise ValueError("Unknown teaching skill or prompt version")
+        entry = MANIFEST[name]
+        text = _read(ROOT, f"{name}/SKILL.md")
         _, frontmatter, body = text.split("---", 2)
         metadata = yaml.safe_load(frontmatter)
         if metadata["name"] != name or not metadata["description"]:
             raise ValueError("Invalid teaching skill metadata")
-        resources = []
-        for reference in re.findall(r"^- `([^`]+\.md)`$", body, flags=re.MULTILINE):
-            path = (directory / reference).resolve()
-            if not path.is_relative_to(PROMPTS.resolve()):
-                raise ValueError("Skill resources must be existing teaching prompts")
-            resources.append(path.read_text(encoding="utf-8"))
+        references = re.findall(r"^- `([^`]+\.md)`$", body, flags=re.MULTILINE)
+        if references != [f"../../prompts/{path}" for path in entry.legacy]:
+            raise ValueError("Unregistered teaching resource")
+        paths = entry.legacy
+        if version == "v2":
+            paths = (*entry.background, "v2/boundaries.md")
+            if entry.task != "SKILL.md":
+                body = _read(ROOT, f"{name}/{entry.task}")
+            body = body.partition("## Read-only teaching resources")[0]
+            # Only discard an example section consisting entirely of a JSON object.
+            task, _, contract = body.partition("## Output contract")
+            if contract.strip().startswith("{"):
+                try:
+                    json.loads(contract)
+                except ValueError:
+                    pass  # Keep any accompanying instructions.
+                else:
+                    body = task
+        resources = tuple(_read(PROMPTS, path) for path in paths)
         options = metadata["metadata"]
         return Skill(name, metadata["description"], options["agent"], options["role"],
-                     int(options["max-iterations"]), body.strip(), tuple(resources))
+                     int(options["max-iterations"]), body.strip(), resources, version)
