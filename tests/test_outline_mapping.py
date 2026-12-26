@@ -5,14 +5,17 @@ from copy import deepcopy
 import pymupdf
 import pytest
 from fastapi import HTTPException
+from fastapi.testclient import TestClient
 
+from backend.app import app
 from backend.config import settings
+from backend.database.models import GenerationTask
 from backend.runtime.task_store import TaskStore
 from backend.teaching_templates.models import CoursePlan
 from backend.teaching_templates.planner import fill_style
 from backend.teaching_templates.registry import resolve_request
 from backend.workflows.lecture_flow import LectureFlow
-from backend.workflows.models import STEPS, LectureState, OutlineReview, TeachingOutline
+from backend.workflows.models import STEP_LABELS, STEPS, LectureState, OutlineReview, TeachingOutline
 from fixtures.prompt_workflow.probe import CONTEXT, SCHEMA
 from test_adaptive_teaching import selection, subject_plan
 from test_gemini_integration import GEMINI_HOST, GEMINI_MODEL, ROUTER_MODEL, completion, mock_transport
@@ -60,9 +63,9 @@ def report(bad=False):
                 affected_units=[2] if bad else [], repair_suggestions=["补足前置说明"] if bad else [])
 
 
-def textbook():
+def textbook(locations):
     with pymupdf.open() as doc:
-        for label in ["Database survey: storage, transactions, indexing", *LOCATIONS, "Recovery"]:
+        for label in ["Database survey: storage, transactions, indexing", *locations, "Recovery"]:
             doc.new_page().insert_text((40, 60), label)
         return doc.tobytes()
 
@@ -82,6 +85,9 @@ def request_course(system, monkeypatch, topic, plan, *, provider="gemini", revis
         draft["lesson_flow"][1]["prerequisites"] = []
     if revision:
         draft, repaired, review, deps = revision
+    locations = LOCATIONS if join else []
+    if not plan and any(item.get("evidence_ids") for item in draft["lesson_flow"]):
+        locations = ["Cities and society", "Painting", "Perspective"]
 
     def respond(request):
         assert request.url.host == host
@@ -96,7 +102,7 @@ def request_course(system, monkeypatch, topic, plan, *, provider="gemini", revis
             reply = dict(topic="JOIN" if join else topic)
         elif name == "MaterialAnalysis":
             reply = dict(analysis_status="related", evidence=[
-                dict(source="text", page=i, quote=q) for i, q in enumerate(LOCATIONS, 2)])
+                dict(source="text", page=i, quote=q) for i, q in enumerate(locations, 2)])
         elif name == "CoursePlan":
             reply = plan
         elif name == "Dependencies":
@@ -121,7 +127,8 @@ def request_course(system, monkeypatch, topic, plan, *, provider="gemini", revis
     mock_transport(monkeypatch, respond)
     task = client.post("/api/lecture", data=dict(prompt=prompt, model=model, provider=provider,
                                                  api_key="synthetic-key"),
-                       files={"pdf": ("book.pdf", textbook(), "application/pdf")} if join else None).json()["task_id"]
+                       files={"pdf": ("book.pdf", textbook(locations), "application/pdf")} if locations else None
+                       ).json()["task_id"]
     stream = client.get(f"/api/lecture/stream/{task}").text
     events = [json.loads(line[6:]) for line in stream.splitlines() if line.startswith("data: ")]
     if reject:
@@ -368,6 +375,48 @@ def test_two_custom_chapters_can_repair_without_goal_ids():
 
 
 def revision_case(case):
+    if case.startswith("extra"):
+        plan = join_plan()
+        original, fixed = outline(plan), outline(plan)
+        original["lesson_flow"].append(dict(lesson("事务管理"), unit_index=7, topics=["事务管理"],
+                                             goal_ids=[], evidence_ids=[]))
+        review = dict(report(), affected_units=[7], repair_suggestions=["第 7 项超范围，删除事务管理"])
+        if case == "extra_ambiguous":
+            # The extra cannot make an unidentifiable in-scope row disposable.
+            original["lesson_flow"][2].update(unit_index=1, goal_ids=["G02"])
+        elif case == "extra_incomplete":
+            original["lesson_flow"].pop(2)
+            review["affected_units"] = [6]
+        elif case == "extra_middle":
+            original["lesson_flow"].insert(2, original["lesson_flow"].pop())
+            review["affected_units"] = [3]
+            review["repair_suggestions"] = ["删除第 3 项事务管理"]
+        return JOIN, plan, (original, fixed, review, dependencies(TOPICS[1]))
+
+    if case.startswith("reorder"):
+        chapters = [dict(lesson(t), evidence_ids=[i])
+                    for i, t in enumerate(("城市与社会", "绘画变革", "透视法基础"), 1)]
+        revised = deepcopy([chapters[0], chapters[2], chapters[1]])
+        review = dict(report(), ordering_ok=False, affected_units=[2, 3],
+                      repair_suggestions=["第 2、3 章错序，先讲透视法基础"])
+        if case == "reorder_plain":
+            for item in chapters + revised:
+                item.pop("evidence_ids")
+        elif case == "reorder_without_finding":
+            review.update(ordering_ok=True, repair_suggestions=["调整例子"])
+        elif case == "reorder_unrelated":
+            revised.reverse()
+        elif case == "reorder_drop":
+            revised.pop()
+        elif case == "reorder_wrong_source":
+            revised[1]["evidence_ids"] = [2]
+        elif case == "reorder_double":
+            revised[1]["evidence_ids"] = [2, 3]
+        elif case == "reorder_rewrite":
+            revised[0]["example"] = revised[1]["example"] = "无关改写"
+        return "文艺复兴", None, (dict(mapping_version=2, lesson_flow=chapters),
+                                dict(mapping_version=2, lesson_flow=revised), review, dict(prerequisites=[]))
+
     if case in ("swap", "misplaced", "both", "missing", "ambiguous"):
         plan = join_plan()
         original, fixed = outline(plan), outline(plan)
@@ -462,6 +511,82 @@ def test_move_keeps_the_original_units_own_example():
         probe.run(snapshot)
     final = probe.flow.state.repaired_outline.lesson_flow
     assert final[3].example == "左连接原例" and final[3].evidence_ids == [4]
+
+
+@pytest.mark.parametrize("provider", ["gemini", "openrouter", "ollama"])
+@pytest.mark.parametrize("case", ["extra", "reorder", "reorder_plain", "extra_ambiguous", "reorder_without_finding",
+                                  "reorder_wrong_source", "reorder_drop"])
+def test_local_operations_http_sdk(system, monkeypatch, provider, case):
+    topic, plan, revision = revision_case(case)
+    reject = case not in ("extra", "reorder", "reorder_plain")
+    state, calls = request_course(system, monkeypatch, topic, plan, provider=provider,
+                                  revision=revision, reject=reject)
+    assert state["planning_attempts"] == int(bool(plan))
+    assert [name for name, _, _ in calls].count("TeachingOutline") == 2
+    if reject:
+        return
+    expected = TeachingOutline.model_validate(revision[1]).model_dump()
+    sessions = system[1]
+    journal = TaskStore.for_sessions(sessions)
+    with sessions() as db:
+        payload = journal.get(db.query(GenerationTask).one().id)["payload"]
+
+    def verify_writing(saved):
+        assert saved["repaired_outline"] == expected
+        writers = [ctx for name, _, ctx in calls if name is None]
+        assert len(writers) == (6 if plan else 1)
+        assert all(ctx["outline"] == expected and ctx["material"] == state["material"] for ctx in writers)
+        if case == "reorder_plain":
+            assert not state["pdf_path"] and not state["material"]["evidence"]
+            return
+        pages = [state["material"]["evidence"][item["evidence_ids"][0]-1]["page"]
+                 for item in saved["repaired_outline"]["lesson_flow"]]
+        assert pages == (list(range(2, 8)) if plan else [2, 4, 3])
+
+    verify_writing(state)
+    for prefix in (5, 6):
+        calls.clear()
+        task = f"restore-{prefix}"
+        snapshot = dict(state, completed=list(STEPS[:prefix]), repaired_outline=expected if prefix == 6 else None,
+                        markdown="", lecture_parts=[], lecture_review=None, lecture_audits=0)
+        journal.create(task, payload, "synthetic-recovery")
+        journal.checkpoint(task, snapshot, STEP_LABELS)
+        with sessions() as db:
+            db.add(GenerationTask(id=task, status="running"))
+            db.commit()
+        with TestClient(app) as restarted:
+            stream = restarted.get(f"/api/lecture/stream/{task}").text
+            events = [json.loads(line[6:]) for line in stream.splitlines() if line.startswith("data: ")]
+            assert events[-1]["type"] == "result"
+            assert [e["index"] for e in events if e["type"] == "step"] == list(range(7))
+        assert [name for name, _, _ in calls if name] == (
+            (["TeachingOutline"] if prefix == 5 else []) + (["LectureReview"] if plan else []))
+        verify_writing(journal.get(task)["state"])
+
+
+@pytest.mark.parametrize("prefix", [5, 6])
+@pytest.mark.parametrize("case", ["extra", "extra_middle", "extra_incomplete", "extra_ambiguous", "reorder",
+                                  "reorder_drop", "reorder_unrelated", "reorder_without_finding",
+                                  "reorder_rewrite", "reorder_wrong_source", "reorder_double"])
+def test_local_operations_resume(prefix, case):
+    topic, plan, (original, fixed, review, deps) = revision_case(case)
+    snapshot = dict(checkpoint(prefix), outline=original, review=review, dependencies=deps)
+    if not plan:
+        snapshot.update(user_request=topic, teaching_spec=resolve_request(topic).model_dump(),
+                        request={"topic": topic}, planning_attempts=0)
+    if prefix == 6:
+        snapshot["repaired_outline"] = fixed
+    probe = Resume(**{"repair-outline": fixed})
+    if case in ("extra", "extra_middle", "reorder", "reorder_rewrite"):
+        with pytest.raises(RuntimeError, match="entered writer"):
+            probe.run(snapshot)
+        expected = revision_case("reorder")[2][1] if case == "reorder_rewrite" else fixed
+        assert probe.flow.state.repaired_outline == TeachingOutline.model_validate(expected)
+    else:
+        with pytest.raises(HTTPException) as exc:
+            probe.run(snapshot)
+        assert exc.value.status_code == 502 and not probe.saved
+        assert "write-lecture" not in probe.calls
 
 
 @pytest.mark.parametrize("resolved", [True, False])
