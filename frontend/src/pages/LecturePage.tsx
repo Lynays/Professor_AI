@@ -42,7 +42,8 @@ export default function LecturePage() {
   const { insideShell, mobileNavOpen, openMobileNav, zen, setZen } = useAppShell();
   const [localZen, setLocalZen] = useState(false);
   const isZen = insideShell ? zen : localZen;
-  const toggleZen = () => (insideShell ? setZen(!zen) : setLocalZen((v) => !v));
+  const setFocusMode = insideShell ? setZen : setLocalZen;
+  const toggleZen = () => setFocusMode(!isZen);
 
   const sessionRevision = useComposerStore((state) => state.sessionRevision);
   const showPDF = usePDFStore((state) => state.showPDF);
@@ -82,11 +83,16 @@ export default function LecturePage() {
   const chatWrapRef = useRef<HTMLElement>(null);
   const [focusRequest, setFocusRequest] = useState(0);
 
-  const cite = useCallback((reference: Reference) => {
-    useChatStore.getState().setPending(reference);
+  const focusChat = useCallback(() => {
+    setFocusMode(false);
     setChatCollapsed(false);
     setFocusRequest((n) => n + 1);
-  }, []);
+  }, [setFocusMode]);
+
+  const cite = useCallback((reference: Reference) => {
+    useChatStore.getState().setPending(reference);
+    focusChat();
+  }, [focusChat]);
 
   useLayoutEffect(() => {
     if (!focusRequest) return;
@@ -150,8 +156,8 @@ export default function LecturePage() {
   }
 
   const hasLecture = Boolean(lectureMarkdown);
-  const hasOutline = sections.length > 0;
-  const hasVisibleToc = hasOutline && !tocHidden && !isZen && !showPDF;
+  const canShowOutline = sections.length > 0 && !isZen;
+  const hasVisibleToc = canShowOutline && !tocHidden && !showPDF;
 
   return (
     <CiteVisual.Provider value={cite}>
@@ -199,10 +205,10 @@ export default function LecturePage() {
                 </button>
               )}
 
-              {hasOutline && (
+              {canShowOutline && (
                 <button
                   type="button"
-                  className="navButton hideOnMobile"
+                  className="navButton hideOnMobile tocToggle"
                   aria-pressed={!tocHidden}
                   title="显示或隐藏章节大纲"
                   onClick={() => {
@@ -274,18 +280,14 @@ export default function LecturePage() {
           <LectureProgress />
 
           <div className={`viewerArea${showPDF ? " withPDF" : ""}`}>
-            {hasOutline && (
+            {canShowOutline && (
               <OutlineRail
                 activeSectionId={activeSectionId}
                 progressPct={progressPct}
                 hidden={tocHidden}
                 mobileOpen={tocMobileOpen}
                 onCloseMobile={() => setTocMobileOpen(false)}
-                onFocusAsk={() => {
-                  if (isZen) toggleZen();
-                  setChatCollapsed(false);
-                  setFocusRequest((n) => n + 1);
-                }}
+                onFocusAsk={focusChat}
               />
             )}
 

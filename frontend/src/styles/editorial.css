@@ -25,8 +25,7 @@
     transition: width 0.2s var(--pai-ease), padding 0.2s var(--pai-ease), opacity 0.2s;
   }
 
-  .tocRail.isHidden,
-  .lecturePage.isZen .tocRail {
+  .tocRail.isHidden {
     width: 0;
     padding: 0;
     border-right: 0;
@@ -1010,6 +1009,13 @@
   }
 
   /* Responsive Reader & PDF Stacking */
+  @media (width > 1200px) {
+    /* Only the inline outline competes with the PDF for reading space. */
+    .centerPanel:has(> .viewerArea.withPDF) :is(.tocRail, .tocToggle) {
+      display: none;
+    }
+  }
+
   @media (max-width: 1200px) {
     .tocRail {
       display: none;

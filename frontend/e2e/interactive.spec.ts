@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import type { VisualBlock } from "../src/components/interactive/visualContext";
 import type { ChatResult, AskRequest } from "../src/api/chat";
+import type { Section } from "../src/api/lecture";
 import { expect, test, type Page } from "@playwright/test";
 
 const visual = [
@@ -32,7 +33,7 @@ function manifest(markdown: string, chatId?: number): VisualBlock[] {
 }
 
 async function course(page: Page, markdown = visual, answer = visual, failFirst = false,
-  lectureBlocks = manifest(markdown)) {
+  { lectureBlocks = manifest(markdown), sections = [] }: { lectureBlocks?: VisualBlock[]; sections?: Section[] } = {}) {
   const requests: AskRequest[] = [];
   const chats: (ChatResult & {question: string})[] = [{question: "举例", answer, chat_id: 17,
     visual_blocks: manifest(answer, 17)}];
@@ -58,7 +59,7 @@ async function course(page: Page, markdown = visual, answer = visual, failFirst 
       chats.push({...result, question: req.question});
       return route.fulfill({json: result});
     }
-    const body = path === "/api/lecture/1" ? { id: 1, title: "微课", markdown, sections: [],
+    const body = path === "/api/lecture/1" ? { id: 1, title: "微课", markdown, sections,
       visual_blocks: lectureBlocks, status: "completed", chats,
       pdf_path: "/api/lecture/1/pdf", pdf_name: "讲义.pdf" }
       : path.includes("pdf") ? [] : {items: [], counts: {active: 1, archived: 0, trash: 0}};
@@ -73,7 +74,7 @@ const markdownCases: {name:string; markdown:string; lecture_block?: VisualBlock}
 for (const {name, markdown, lecture_block} of markdownCases) {
   if (!lecture_block) continue;
   test(`脚注图可从原处引用 · ${name}`, async ({page}) => {
-    const requests = await course(page, markdown, "", false, [lecture_block]);
+    const requests = await course(page, markdown, "", false, { lectureBlocks: [lecture_block] });
     const card = page.locator(".markdownBody [data-footnotes] .interactiveVisualCard");
     await card.getByRole("button", {name:"解释当前结果"}).click();
     const input = page.getByRole("textbox", {name:"课程问题"});
@@ -142,6 +143,51 @@ test("折叠、PDF、主题与追加回复保留各图的操作", async ({page})
   await reply.getByRole("button", {name: "重置交互状态"}).click();
   await expect(old).toHaveValue("35");
   await expect(slider).toHaveValue("36");
+});
+
+test("专注阅读时引用图解会退出专注并聚焦可见的问答框", async ({ page }) => {
+  await course(page, sorting);
+  await page.getByRole("button", { name: "专注", exact: true }).click();
+  await expect(page.getByRole("button", { name: "退出专注" })).toBeVisible();
+  await page.locator(".markdownBody").getByRole("button", { name: "解释当前结果" }).click();
+
+  const input = page.getByRole("textbox", { name: "课程问题" });
+  await expect(input).toBeInViewport({ ratio: 1 });
+  await expect(input).toBeFocused();
+  const quote = page.locator(".chatComposer .visualQuote");
+  await expect(quote).toBeInViewport();
+  await expect(quote).toContainText("交换前");
+  await expect(page.getByRole("button", { name: "专注", exact: true })).toHaveAttribute("aria-pressed", "false");
+});
+
+test("桌面教材分屏暂时隐藏大纲，收起教材后恢复目录偏好", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await course(page, "## 章节一\n\n讲义正文", "", false, {
+    sections: [{ id: 1, title: "章节一", level: 2, order: 1, start_line: 1 }],
+  });
+  const outline = page.getByRole("navigation", { name: "本课章节目录" });
+  const toggle = page.getByRole("button", { name: "目录", exact: true });
+  const closePDF = page.getByRole("button", { name: "收起教材" });
+  const openPDF = page.getByRole("button", { name: "查看教材" });
+  await closePDF.click();
+  await expect(outline).toBeVisible();
+  await openPDF.click();
+  await expect(page.locator(".react-pdf__Page canvas")).toBeVisible();
+  await expect(outline).toBeHidden();
+  await expect(toggle).toBeHidden();
+  await page.setViewportSize({ width: 1100, height: 800 });
+  await toggle.click();
+  await expect(outline).toBeVisible();
+  await toggle.click();
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await closePDF.click();
+  await expect(outline).toBeVisible();
+
+  await toggle.click();
+  await expect(outline).toBeHidden();
+  await openPDF.click();
+  await closePDF.click();
+  await expect(outline).toBeHidden();
 });
 
 test("窄屏从正文和大图引用，保留草稿并用键盘移除发送", async ({page}) => {
