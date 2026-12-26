@@ -56,7 +56,8 @@ def _issues(state: LectureState, outline: TeachingOutline):
                           if p.concept in item.concepts or p.concept in item.topics
                           or p.concept in item.introduce_terms), len(items))
         deadline = min(first_use, p.before_unit) if units else first_use
-        if not any(p.prerequisite in item.prerequisites for item in items[:deadline]):
+        taught_earlier = not units and any(p.prerequisite in _core(item) for item in items[:deadline - 1])
+        if not taught_earlier and not any(p.prerequisite in item.prerequisites for item in items[:deadline]):
             yield deadline, f"须在使用前补足前置知识「{p.prerequisite}」"
     for foundation in dependencies.required_prerequisites + dependencies.must_explain_before_main_topic:
         if foundation not in items[0].prerequisites:
@@ -78,6 +79,98 @@ def checked_review(state: LectureState, review: OutlineReview) -> OutlineReview:
                                          repair_needed=review.repair_needed or bool(affected)))
 
 
+def _planned_revision(state, items):
+    """The draft's row number is not a unit ID. Corroborate a damaged field with the other two."""
+    units = state.teaching_spec.units
+    valid = _references(state)
+    originals = {}
+    owners = {}
+    for position, old in enumerate(state.outline.lesson_flow, 1):
+        scores = {n: sum((old.unit_index == n, old.goal_ids == unit.goal_ids, old.topics == unit.topics))
+                  for n, unit in enumerate(units, 1)}
+        best = max(scores.values())
+        matches = [n for n, score in scores.items() if score == best]
+        if best < 2 or len(matches) != 1 or matches[0] in originals:
+            raise HTTPException(502, f"大纲修订无法唯一对应原稿第 {position} 项与计划单元，请重试")
+        n = matches[0]
+        originals[n] = (position, old)
+        for ref in valid.intersection(old.evidence_ids):
+            owners.setdefault(ref, set()).add(n)
+
+    # Candidate positions are already checked against every frozen unit by _issues.
+    for n, item in enumerate(items, 1):
+        if any(ref in owners and n not in owners[ref] for ref in item.evidence_ids):
+            raise HTTPException(502, f"大纲修订第 {n} 项错用其他单元教材定位，请重试")
+        if n not in originals:
+            continue  # A genuinely missing unit has no original text to restore.
+        position, old = originals[n]
+        if not valid.intersection(old.evidence_ids).issubset(item.evidence_ids):
+            raise HTTPException(502, f"大纲修订丢失第 {n} 项教材定位，请重试")
+        # A swapped or shifted intact row is flagged for its position alone.
+        moved_intact = (position != n and old.unit_index == n and old.goal_ids == item.goal_ids
+                        and old.topics == item.topics and old.introduce_terms == item.introduce_terms
+                        and old.prerequisites == item.prerequisites and old.evidence_ids == item.evidence_ids)
+        if n not in state.review.affected_units or moved_intact:
+            items[n - 1] = old.model_copy(deep=True)
+    return items
+
+
+def _core(item):
+    return {name.strip() for name in (*item.concepts, *item.topics) if name.strip()}
+
+
+def _same_chapter(old, new):
+    core = _core(old)
+    if not core:
+        return old.title == new.title and old.objective == new.objective
+    return core <= _core(new) and (old.title == new.title or old.objective == new.objective)
+
+
+def _custom_revision(state, items):
+    """Align in original order. Only explained additions and identified duplicates may be skipped."""
+    review = state.review
+    affected = set(review.affected_units)
+    valid = _references(state)
+    original = state.outline.lesson_flow
+    gaps = {name.strip() for name in review.missing_topics if name.strip()}
+    additions = gaps | {p.prerequisite for p in state.dependencies.prerequisites or () if p.kind != "optional"}
+    for old in original:
+        additions.difference_update(_core(old), old.prerequisites)
+
+    remaining = []
+    for n, old in enumerate(original, 1):
+        if review.redundancy_found and n in affected and any(
+            _core(old) == _core(other) and _same_chapter(old, other)
+            and valid.intersection(old.evidence_ids).issubset(other.evidence_ids)
+            for i, other in enumerate(original, 1) if i not in affected or i < n
+        ):
+            continue
+        remaining.append((n, old))
+
+    cursor = 0
+    result = []
+    for item in items:
+        if cursor < len(remaining) and _same_chapter(remaining[cursor][1], item):
+            n, old = remaining[cursor]
+            cursor += 1
+            if n not in affected:
+                item = old.model_copy(deep=True)
+            elif not valid.intersection(old.evidence_ids).issubset(item.evidence_ids):
+                raise HTTPException(502, f"大纲修订丢失原第 {n} 章教材定位，请重试")
+        elif additions.intersection(_core(item)):
+            additions.difference_update(_core(item))
+        else:
+            raise HTTPException(502, "大纲修订新增无依据的章节或无法对应原章节，请重试")
+        result.append(item)
+    if cursor != len(remaining):
+        raise HTTPException(502, "大纲修订遗漏原有章节，请重试")
+    for item in result:
+        gaps.difference_update(_core(item), item.prerequisites)
+    if gaps:
+        raise HTTPException(502, "大纲修订仍缺少检查报告要求的概念，请重试")
+    return result
+
+
 def checked_revision(state: LectureState, candidate: TeachingOutline) -> TeachingOutline:
     original = state.outline
     if candidate.mapping_version < original.mapping_version:
@@ -85,21 +178,11 @@ def checked_revision(state: LectureState, candidate: TeachingOutline) -> Teachin
     problem = next(_issues(state, candidate), None)
     if problem:
         raise HTTPException(502, f"大纲修订未通过检查，第 {problem[0]} 项：{problem[1]}")
-    if original.mapping_version == 1:
+    if original.mapping_version == 1 or (not state.review.repair_needed and candidate == original):
         return candidate
 
-    affected = set(state.review.affected_units)
-    valid = _references(state)
-    items = list(candidate.lesson_flow)
-    for n, item in enumerate(original.lesson_flow, 1):
-        if n > len(items):
-            if state.teaching_spec.units and n > len(state.teaching_spec.units):
-                continue  # Removing an extra, unplanned unit.
-            raise HTTPException(502, "大纲修订遗漏原有章节，请重试")
-        if n not in affected:
-            items[n - 1] = item.model_copy(deep=True)
-        elif not (set(item.evidence_ids) & valid) <= set(items[n - 1].evidence_ids):
-            raise HTTPException(502, f"大纲修订丢失第 {n} 项教材定位，请重试")
+    align = _planned_revision if state.teaching_spec.units else _custom_revision
+    items = align(state, list(candidate.lesson_flow))
     result = candidate.model_copy(update={"lesson_flow": items})
     if state.review.repair_needed and result == original:
         raise HTTPException(502, "大纲修订缺少有效的问题定位或未修改对应内容，请重试")
