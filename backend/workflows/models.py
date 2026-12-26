@@ -1,7 +1,7 @@
 """Internal schemas mirror existing tasks; public DTOs are unchanged."""
 from typing import Literal
 
-from pydantic import BaseModel, Field, StrictBool, model_validator
+from pydantic import BaseModel, Field, StrictBool, StrictInt, model_validator
 from backend.teaching_templates.models import TeachingSpec, LectureReview
 
 
@@ -56,20 +56,61 @@ class MaterialAnalysis(BaseModel):
         return self
 
 
+class Prerequisite(BaseModel):
+    concept: str = Field(pattern=r"\S")
+    prerequisite: str = Field(pattern=r"\S")
+    kind: Literal["required", "inline", "optional"]
+    reason: str = Field(pattern=r"\S")
+    before_unit: StrictInt | None = Field(default=None, ge=1)
+
+
 class Dependencies(BaseModel):
-    required_prerequisites: list[str]
-    must_explain_before_main_topic: list[str]
-    recommended_order: list[str]
+    # Legacy analyses only supplied these three lists.
+    required_prerequisites: list[str] = Field(default_factory=list)
+    must_explain_before_main_topic: list[str] = Field(default_factory=list)
+    recommended_order: list[str] = Field(default_factory=list)
+    # None identifies a legacy reply. An explicit [] still selects the new contract.
+    prerequisites: list[Prerequisite] | None = None
+    plan_conflict: str = ""
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_analysis(cls, value):
+        if (isinstance(value, dict) and value.get("prerequisites") is None and not value.get("plan_conflict")
+                and not {"required_prerequisites", "must_explain_before_main_topic", "recommended_order"} <= value.keys()):
+            raise ValueError("Missing prerequisite analysis")
+        return value
 
 
 class LessonItem(BaseModel):
     title: str = Field(min_length=1)
     objective: str = Field(min_length=1)
     concepts: list[str]
+    unit_index: StrictInt | None = Field(default=None, ge=1)
+    goal_ids: list[str] = Field(default_factory=list)
+    topics: list[str] = Field(default_factory=list)
+    introduce_terms: list[str] = Field(default_factory=list)
+    prerequisites: list[str] = Field(default_factory=list)
+    evidence_ids: list[StrictInt] = Field(default_factory=list)
+    question: str = ""
+    example: str = ""
+    reasoning: str = ""
+    pitfall: str = ""
+    transition: str = ""
 
 
 class TeachingOutline(BaseModel):
+    mapping_version: Literal[1, 2] = 1
     lesson_flow: list[LessonItem] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def recognize_mapping(self):
+        # Neither a missing tag nor a stale tag may hide a partial mapping.
+        if any(item.unit_index is not None or item.goal_ids or item.topics or item.introduce_terms
+               or item.prerequisites or item.evidence_ids or item.question or item.example
+               or item.reasoning or item.pitfall or item.transition for item in self.lesson_flow):
+            self.mapping_version = 2
+        return self
 
 
 class OutlineReview(BaseModel):
@@ -80,6 +121,14 @@ class OutlineReview(BaseModel):
     missing_topics: list[str]
     repair_needed: StrictBool
     repair_suggestions: list[str]
+    affected_units: list[StrictInt] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def reconcile(self):
+        if (not self.ordering_ok or not self.depth_ok or self.redundancy_found
+                or self.missing_topics or self.affected_units):
+            self.repair_needed = True
+        return self
 
 
 STEPS = ("request", "material", "dependencies", "outline", "review", "repaired_outline", "markdown")

@@ -1,0 +1,350 @@
+"""Part 07. Replay the actual lecture route and inspect SDK requests before network I/O."""
+import json
+from copy import deepcopy
+
+import pymupdf
+import pytest
+from fastapi import HTTPException
+
+from backend.runtime.task_store import TaskStore
+from backend.teaching_templates.models import CoursePlan
+from backend.teaching_templates.planner import fill_style
+from backend.teaching_templates.registry import resolve_request
+from backend.workflows.lecture_flow import LectureFlow
+from backend.workflows.models import STEPS, LectureState, OutlineReview
+from fixtures.prompt_workflow.probe import CONTEXT
+from test_adaptive_teaching import selection, subject_plan
+from test_gemini_integration import GEMINI_HOST, GEMINI_MODEL, completion, mock_transport
+from test_phase1 import system
+from test_teaching_templates import sample_unit
+
+JOIN = "只讲 JOIN，教材其余章节不在本次范围内"
+TOPICS = ["连接问题", "连接条件", "内连接", "左连接", "多重匹配", "结果核对"]
+LOCATIONS = ["Join problem", "Join predicate", "Inner join", "Left join", "Multiple matches", "Check results"]
+
+
+def join_plan():
+    plan = subject_plan("SQL 查询基础")
+    plan.update(title="JOIN", course_order=TOPICS,
+                terms=[dict(english="Join", chinese="连接", japanese="結合", explanation="根据条件匹配两张表的行。")])
+    for i, topic in enumerate(TOPICS):
+        plan["goals"][i]["text"] = "解释" + topic
+        plan["units"][i].update(title=topic, topics=[topic], introduce_terms=["Join"] if i == 0 else [])
+    return plan
+
+
+def lesson(topic):
+    return dict(title=topic, objective="解释" + topic, concepts=[topic], question="如何理解" + topic,
+                example="自拟案例", reasoning="逐步比较", pitfall="区分输入和结果", transition="回看问题")
+
+
+def outline(plan):
+    return dict(mapping_version=2, lesson_flow=[
+        dict(lesson(unit["title"]), unit_index=n, goal_ids=unit["goal_ids"], topics=unit["topics"],
+             introduce_terms=unit["introduce_terms"], evidence_ids=[n] if plan["title"] == "JOIN" else [],
+             prerequisites=["基础概念"] if n == 2 else [])
+        for n, unit in enumerate(plan["units"], 1)
+    ])
+
+
+def dependencies(concept, before=2):
+    return dict(required_prerequisites=[], must_explain_before_main_topic=[], recommended_order=[],
+                prerequisites=[dict(concept=concept, prerequisite="基础概念", kind="required",
+                                    reason="解释概念所需", before_unit=before)], plan_conflict="")
+
+
+def report(bad=False):
+    return dict(coverage_score=45, ordering_ok=not bad, depth_ok=True, redundancy_found=False,
+                missing_topics=["基础概念"] if bad else [], repair_needed=False,
+                affected_units=[2] if bad else [], repair_suggestions=["补足前置说明"] if bad else [])
+
+
+def textbook():
+    with pymupdf.open() as doc:
+        for label in ["Database survey: storage, transactions, indexing", *LOCATIONS, "Recovery"]:
+            doc.new_page().insert_text((40, 60), label)
+        return doc.tobytes()
+
+
+def request_course(system, monkeypatch, topic, plan):
+    client, sessions, _ = system
+    prompt = selection(topic) if plan else topic
+    spec = fill_style(resolve_request(prompt), CoursePlan.model_validate(plan)) if plan else None
+    calls = []
+    join = topic == JOIN
+    draft = outline(plan) if plan else dict(mapping_version=2, lesson_flow=[
+        lesson("背景"), dict(lesson(topic), prerequisites=["基础概念"])])
+    if join:
+        draft["lesson_flow"][1]["prerequisites"] = []
+
+    def respond(request):
+        assert request.url.host == GEMINI_HOST
+        body = json.loads(request.content)
+        name = body.get("response_format", {}).get("json_schema", {}).get("name")
+        message = "\n".join(m["content"] for m in body["messages"])
+        ctx = json.JSONDecoder().raw_decode(message.split(CONTEXT, 1)[1])[0]
+        calls.append((name, message, ctx))
+        if name == "TeachingRequest":
+            reply = dict(topic="JOIN" if join else topic)
+        elif name == "MaterialAnalysis":
+            reply = dict(analysis_status="related", evidence=[
+                dict(source="text", page=i, quote=q) for i, q in enumerate(LOCATIONS, 2)])
+        elif name == "CoursePlan":
+            reply = plan
+        elif name == "Dependencies":
+            reply = dependencies(plan["course_order"][1] if plan else topic, 2 if plan else None)
+        elif name == "TeachingOutline":
+            reply = deepcopy(draft)
+            if "review" in ctx:
+                reply["lesson_flow"][1]["prerequisites"] = ["基础概念"]
+                reply["lesson_flow"][3]["example"] = "无关重写"
+        elif name == "OutlineReview":
+            reply = report(join)
+        elif name == "LectureReview":
+            reply = dict(coverage_ok=True, scope_ok=True, examples_ok=True, coherence_ok=True, unit_scores=[95]*6)
+        else:
+            assert name is None
+            text = sample_unit(spec, ctx["unit_index"] - 1) if plan else "# 背景\n说明。\n## " + topic + "\n举例。"
+            return completion(GEMINI_MODEL, "Final Answer: " + text)
+        return completion(GEMINI_MODEL, json.dumps(reply, ensure_ascii=False))
+
+    mock_transport(monkeypatch, respond)
+    task = client.post("/api/lecture", data=dict(prompt=prompt, model=GEMINI_MODEL, provider="gemini",
+                                                 api_key="synthetic-key"),
+                       files={"pdf": ("book.pdf", textbook(), "application/pdf")} if join else None).json()["task_id"]
+    stream = client.get(f"/api/lecture/stream/{task}").text
+    events = [json.loads(line[6:]) for line in stream.splitlines() if line.startswith("data: ")]
+    assert [e["index"] for e in events if e["type"] == "step"] == list(range(7))
+    assert events[-1]["type"] == "result"
+    status = client.get(f"/api/lecture/tasks/{task}").json()
+    assert status["status"] == "completed"
+    assert client.get(f"/api/lecture/{status['lecture_id']}").json()["markdown"]
+    return TaskStore.for_sessions(sessions).get(task)["state"], calls
+
+
+def test_join_http_sdk_conflicting_review(system, monkeypatch):
+    plan = join_plan()
+    state, calls = request_course(system, monkeypatch, JOIN, plan)
+    names = [c[0] for c in calls]
+    assert names == ["TeachingRequest", "MaterialAnalysis", "CoursePlan", "Dependencies",
+                     "TeachingOutline", "OutlineReview", "TeachingOutline", *([None] * 6), "LectureReview"]
+    assert "transactions" in calls[1][1] and "Recovery" in calls[1][1]
+    for name, message, ctx in calls[3:7]:
+        assert ctx["original_request"] == JOIN and ctx["request"] == state["request"]
+        assert ctx["teaching_spec"]["goals"] == plan["goals"]
+        assert ctx["teaching_spec"]["units"] == state["teaching_spec"]["units"]
+        assert ctx["material"] == state["material"]
+        assert "transactions" not in message and "Recovery" not in message
+        if name != "Dependencies":
+            assert ctx["dependencies"] == state["dependencies"]
+    assert "本次范围" in calls[4][1]
+    assert state["review"]["repair_needed"] and calls[6][2]["review"] == state["review"]
+    assert state["review"]["coverage_score"] == 45 and not state["review"]["ordering_ok"]
+    assert state["outline"]["lesson_flow"][1]["prerequisites"] == []
+    final = state["repaired_outline"]["lesson_flow"]
+    assert state["repaired_outline"]["mapping_version"] == 2
+    for i, item in enumerate(final):
+        assert item["unit_index"] == i+1 and item["goal_ids"] == [f"G{i+1:02}"]
+        assert item["title"] == TOPICS[i] and item["topics"] == [TOPICS[i]]
+        assert item["introduce_terms"] == (["Join"] if i == 0 else [])
+        assert item["evidence_ids"] == [i+1]
+        evidence = state["material"]["evidence"][i]
+        assert (evidence["page"], evidence["quote"]) == (i+2, LOCATIONS[i])
+        if i != 1:
+            assert item == state["outline"]["lesson_flow"][i]
+    assert len(final) == 6 and final[1]["prerequisites"] == ["基础概念"]
+    assert all(ctx["outline"] == state["repaired_outline"] for _, _, ctx in calls[7:13])
+
+
+@pytest.mark.parametrize("topic,adaptive", [("微积分入门", True), ("文艺复兴历史", True), ("文艺复兴历史", False)])
+def test_no_pdf_http_sdk_skip_repair(system, monkeypatch, topic, adaptive):
+    state, calls = request_course(system, monkeypatch, topic, subject_plan(topic) if adaptive else None)
+    names = [c[0] for c in calls]
+    assert "MaterialAnalysis" not in names and names.count("TeachingOutline") == 1
+    assert names.count("CoursePlan") == int(adaptive)
+    message, ctx = calls[names.index("Dependencies")][1:]
+    assert "前置知识" in message and "extracted from the PDF" not in message
+    assert "Exam" not in message and ctx["original_request"] == topic
+    check = calls[names.index("OutlineReview")][2]
+    assert check["dependencies"] == state["dependencies"] and check["request"] == state["request"]
+    assert state["repaired_outline"] == state["outline"] and not state["review"]["repair_needed"]
+    if not adaptive:
+        items = state["outline"]["lesson_flow"]
+        assert len(items) == 2 and all(not item["goal_ids"] and item["unit_index"] is None for item in items)
+        assert names.count(None) == 1
+
+
+def checkpoint(prefix=5):
+    plan = join_plan()
+    spec = fill_style(resolve_request(selection(JOIN)), CoursePlan.model_validate(plan))
+    snapshot = dict(user_request=JOIN, teaching_spec=spec.model_dump(), planning_attempts=1,
+                    completed=list(STEPS[:prefix]), request={"topic": "JOIN"},
+                    pdf_path="book.pdf",
+                    pdf_content="[Page 1]\nSurvey\n" + "\n".join(
+                        f"[Page {i}]\n{q}" for i, q in enumerate(LOCATIONS, 2)),
+                    material=dict(analysis_status="related", evidence=[
+                        dict(source="text", page=i, quote=q) for i, q in enumerate(LOCATIONS, 2)]))
+    if prefix >= 3:
+        snapshot["dependencies"] = dependencies(TOPICS[1])
+    if prefix >= 4:
+        snapshot["outline"] = outline(plan)
+        snapshot["outline"]["lesson_flow"][1]["prerequisites"] = []
+    if prefix >= 5:
+        snapshot["review"] = report(True)
+    if prefix >= 6:
+        snapshot["repaired_outline"] = outline(plan)
+    return snapshot
+
+
+class Resume:
+    """Stop on entry to the existing writer, after the last planning checkpoint."""
+    def __init__(self, **answers):
+        self.answers = answers
+        self.calls = []
+        self.saved = []
+
+    async def arun(self, name, inputs, context, schema=None):
+        self.calls.append(name)
+        if name == "write-lecture":
+            raise RuntimeError("entered writer")
+        return self.answers[name]
+
+    def run(self, snapshot):
+        self.flow = LectureFlow.build(runner=self).restore(snapshot, self.saved.append)
+        self.flow.kickoff()
+
+
+@pytest.mark.parametrize("field", ["goal_ids", "unit_index", "topics", "introduce_terms", "prerequisites",
+                                  "lost_source", "invented_source", "downgrade", "missing_unit"])
+def test_reject_revision_before_checkpoint(field):
+    candidate = outline(join_plan())
+    items = candidate["lesson_flow"]
+    if field == "goal_ids":
+        items[1][field] = ["G404"]
+    elif field == "unit_index":
+        items[1][field] = 1
+    elif field == "topics":
+        items[2][field], items[3][field] = items[3][field], items[2][field]
+    elif field == "introduce_terms":
+        items[3][field] = ["Join"]
+    elif field == "prerequisites":
+        items[2][field], items[1][field] = items[1][field], []
+    elif field == "lost_source":
+        items[1]["evidence_ids"] = []
+    elif field == "invented_source":
+        items[1]["evidence_ids"].append(77)
+    elif field == "downgrade":
+        candidate = dict(lesson_flow=[dict(title="旧", objective="旧", concepts=[])])
+    else:
+        items.pop()
+    probe = Resume(**{"repair-outline": candidate})
+    before = checkpoint()
+    with pytest.raises(HTTPException) as err:
+        probe.run(before)
+    assert err.value.status_code == 502 and "修订" in err.value.detail
+    expected = {"lost_source": "教材定位", "invented_source": "evidence_ids", "downgrade": "映射",
+                "missing_unit": "缺少计划单元", "prerequisites": "前置知识"}
+    assert expected.get(field, field) in err.value.detail
+    assert probe.calls == ["repair-outline"] and not probe.saved
+    assert probe.flow.state.outline == LectureState.model_validate(before).outline
+    assert probe.flow.state.completed == list(STEPS[:5]) and probe.flow.state.repaired_outline is None
+
+
+@pytest.mark.parametrize("prefix", [3, 4, 5, 6])
+def test_resume_uses_frozen_plan_and_rechecks_report(prefix):
+    probe = Resume(**{"build-outline": checkpoint()["outline"], "check-outline": report(),
+                      "repair-outline": outline(join_plan())})
+    state = checkpoint(prefix)
+    if prefix == 5:
+        state["review"] = report()  # Even an all-clear report cannot waive missing dependencies.
+    with pytest.raises(RuntimeError, match="entered writer"):
+        probe.run(state)
+    assert probe.calls == ["build-outline", "check-outline", "repair-outline", "write-lecture"][prefix - 3:]
+    assert probe.flow.state.teaching_spec.model_dump() == state["teaching_spec"]
+    assert probe.flow.state.planning_attempts == 1 and probe.flow.state.review.repair_needed
+    assert probe.flow.state.review.affected_units == [2]
+    assert probe.flow.state.repaired_outline.lesson_flow[1].prerequisites == ["基础概念"]
+    if prefix < 6:
+        assert "基础概念" in probe.flow.state.review.repair_suggestions[-1]
+        assert probe.saved[-1]["completed"] == list(STEPS[:6])
+
+
+@pytest.mark.parametrize("bad", ["conflict", "outside"])
+def test_conflict_does_not_replan_even_after_restart(bad):
+    deps = dependencies(TOPICS[1])
+    if bad == "conflict":
+        deps["plan_conflict"] = "必须先讲后续单元，原单元无法局部补足"
+    else:
+        deps["prerequisites"][0]["before_unit"] = 7
+    for prefix in (2, 3):
+        probe = Resume(**{"analyze-dependencies": deps})
+        state = checkpoint(prefix)
+        if prefix == 3:
+            state["dependencies"] = deps
+        with pytest.raises(HTTPException) as err:
+            probe.run(state)
+        assert "前置知识" in err.value.detail and err.value.status_code == 502
+        assert probe.calls == (["analyze-dependencies"] if prefix == 2 else [])
+        assert probe.flow.state.planning_attempts == 1 and not probe.saved
+        assert probe.flow.state.teaching_spec.model_dump() == state["teaching_spec"]
+
+
+def test_legacy_outline_and_dependencies_resume_without_guessing():
+    state = checkpoint(4)
+    state["dependencies"] = dict(required_prerequisites=[], must_explain_before_main_topic=[],
+                                 recommended_order=["其他主题"])
+    state["outline"] = dict(lesson_flow=[dict(title="已有标题", objective="已有目标", concepts=["已有概念"])])
+    probe = Resume(**{"check-outline": report()})
+    with pytest.raises(RuntimeError, match="entered writer"):
+        probe.run(state)
+    assert probe.calls == ["check-outline", "write-lecture"]
+    result = probe.flow.state.repaired_outline
+    assert result.mapping_version == 1 and result == probe.flow.state.outline
+    assert len(result.lesson_flow) == 1 and result.lesson_flow[0].unit_index is None
+    assert result.lesson_flow[0].title == "已有标题"
+
+
+@pytest.mark.parametrize("defect", [dict(missing_topics=["缺项"]), dict(ordering_ok=False),
+                                     dict(depth_ok=False), dict(redundancy_found=True)])
+def test_review_flags_override_false_independently_of_score(defect):
+    assert OutlineReview(**dict(report(), coverage_score=100, **defect)).repair_needed
+    assert not OutlineReview(**report()).repair_needed
+
+
+def test_mixed_mapping_is_repaired_even_with_a_clean_review():
+    state = checkpoint(4)
+    state["dependencies"]["prerequisites"] = []
+    draft = state["outline"]
+    del draft["mapping_version"]
+    items = draft["lesson_flow"]
+    del items[0]["unit_index"]
+    items[2]["goal_ids"] = ["G04"]  # A real ID, assigned to the wrong unit.
+    items[3]["topics"], items[4]["topics"] = items[4]["topics"], items[3]["topics"]
+    items[5]["introduce_terms"] = ["Join"]
+    probe = Resume(**{"check-outline": report(), "repair-outline": outline(join_plan())})
+    with pytest.raises(RuntimeError, match="entered writer"):
+        probe.run(state)
+    assert probe.calls == ["check-outline", "repair-outline", "write-lecture"]
+    assert probe.flow.state.review.affected_units == [1, 3, 4, 5, 6]
+    final = probe.flow.state.repaired_outline.lesson_flow
+    assert [t for item in final for t in item.topics] == state["teaching_spec"]["course_order"]
+    assert [t for item in final for t in item.introduce_terms] == ["Join"]
+    assert final[1] == probe.flow.state.outline.lesson_flow[1]
+
+
+def test_two_custom_chapters_can_repair_without_goal_ids():
+    state = checkpoint()
+    state.update(user_request="文艺复兴", teaching_spec=resolve_request("文艺复兴").model_dump(),
+                 request={"topic": "文艺复兴"}, pdf_path="", pdf_content="", material={}, planning_attempts=0,
+                 dependencies=dependencies("文艺复兴", None),
+                 outline=dict(mapping_version=2, lesson_flow=[lesson("背景"), lesson("文艺复兴")]))
+    candidate = deepcopy(state["outline"])
+    candidate["lesson_flow"][1]["prerequisites"] = ["基础概念"]
+    candidate["lesson_flow"][0]["title"] = "无关重写"
+    probe = Resume(**{"repair-outline": candidate})
+    with pytest.raises(RuntimeError, match="entered writer"):
+        probe.run(state)
+    first, second = probe.flow.state.repaired_outline.lesson_flow
+    assert first.title == "背景" and second.prerequisites == ["基础概念"]
+    assert not first.goal_ids and not second.goal_ids
+    assert probe.calls == ["repair-outline", "write-lecture"]

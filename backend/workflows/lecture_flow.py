@@ -4,6 +4,7 @@ from pydantic import PrivateAttr
 from backend.runtime.agent_runtime import AgentRuntime
 from backend.teaching_templates.models import TeachingSpec
 from backend.workflows.material_evidence import check_material
+from backend.workflows.outline_mapping import check_dependencies, checked_review, checked_revision
 from backend.workflows.models import (
     LectureState, TeachingRequest, MaterialAnalysis, Dependencies, TeachingOutline, OutlineReview,
 )
@@ -57,6 +58,12 @@ class LectureFlow(Flow[LectureState]):
     def _complete(self, field, value):
         if field == "material" and self.state.pdf_path:
             value = check_material(value, self.state.pdf_content)
+        elif field == "dependencies":
+            value = check_dependencies(self.state, value)
+        elif field == "review":
+            value = checked_review(self.state, value)
+        elif field == "repaired_outline":
+            value = checked_revision(self.state, value)
         setattr(self.state, field, value)
         self.state.completed.append(field)
         if self._checkpoint:
@@ -83,29 +90,42 @@ class LectureFlow(Flow[LectureState]):
     @listen(analyze_material)
     async def analyze_dependencies(self):
         self._ensure_spec()
+        if "dependencies" in self.state.completed:
+            self.state.dependencies = check_dependencies(self.state, self.state.dependencies)
+            return self.state.dependencies
         if self.state.teaching_spec.adaptive and not self.state.teaching_spec.resolved:
             from backend.teaching_templates.planner import plan_course
             await plan_course(self)
         return await self._execute("dependencies", "analyze-dependencies", Dependencies,
                                    {"request": self.state.request, "material": self.state.material})
 
+    def _outline_context(self):
+        # _execute supplies the original request and frozen goals/units once.
+        return {"request": self.state.request, "material": self.state.material,
+                "dependencies": self.state.dependencies}
+
     @listen(analyze_dependencies)
     async def build_outline(self):
-        return await self._execute("outline", "build-outline", TeachingOutline, {
-            "request": self.state.request, "material": self.state.material,
-            "dependencies": self.state.dependencies})
+        return await self._execute("outline", "build-outline", TeachingOutline, self._outline_context())
 
     @listen(build_outline)
     async def check_outline(self):
+        if "review" in self.state.completed and "repaired_outline" not in self.state.completed:
+            self.state.review = checked_review(self.state, self.state.review)
+            return self.state.review
         return await self._execute("review", "check-outline", OutlineReview,
-                                   {"outline": self.state.outline, "material": self.state.material})
+                                   {**self._outline_context(), "outline": self.state.outline})
 
     @listen(check_outline)
     async def repair_outline(self):
-        if "repaired_outline" not in self.state.completed and not self.state.review.repair_needed:
+        if "repaired_outline" in self.state.completed:
+            if "markdown" not in self.state.completed and self.state.outline.mapping_version == 2:
+                self.state.repaired_outline = checked_revision(self.state, self.state.repaired_outline)
+            return self.state.repaired_outline
+        if not self.state.review.repair_needed:
             return self._complete("repaired_outline", self.state.outline.model_copy(deep=True))
         return await self._execute("repaired_outline", "repair-outline", TeachingOutline,
-                                   {"outline": self.state.outline, "review": self.state.review})
+                                   {**self._outline_context(), "outline": self.state.outline, "review": self.state.review})
 
     @listen(repair_outline)
     async def write_lecture(self):
