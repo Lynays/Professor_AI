@@ -1,0 +1,153 @@
+@layer tokens {
+  /* ========================================================================
+     辰砂 · Cashmere & Espresso (Default Light Editorial Palette — Zero Green)
+     ======================================================================== */
+  :root,
+  html[data-theme="cashmere"] {
+    --pai-shell: #eae2d7;
+    --pai-shell-hover: #dfd5c7;
+    --pai-shell-active: #f7f2ea;
+    --pai-paper: #f7f2ea;
+    --pai-surface: #efe8dd;
+    --pai-surface-raised: #fbf8f2;
+
+    --pai-ink: #241c16;
+    --pai-ink-body: #392e27;
+    --pai-muted: #6e6055;
+    --pai-subtle: #97897d;
+
+    --pai-line: rgba(54, 38, 24, 0.1);
+    --pai-line-strong: rgba(54, 38, 24, 0.18);
+
+    --pai-cta: #29201a;
+    --pai-cta-hover: #3f322a;
+    --pai-cta-ink: #faf5ee;
+
+    --pai-accent: #b44b2b;
+    --pai-accent-hover: #963b20;
+    --pai-accent-soft: rgba(180, 75, 43, 0.095);
+    --pai-accent-border: rgba(180, 75, 43, 0.3);
+    --pai-accent-ink: #ffffff;
+
+    --pai-secondary: #856133;
+    --pai-secondary-soft: rgba(133, 97, 51, 0.11);
+
+    --pai-ok: #7c582b;
+    --pai-ok-soft: rgba(124, 88, 43, 0.11);
+    --pai-warn: #a86419;
+    --pai-warn-soft: rgba(168, 100, 25, 0.12);
+    --pai-danger: #ac363a;
+    --pai-danger-soft: rgba(172, 54, 58, 0.1);
+
+    --pai-code-bg: #f0e9de;
+    --pai-code-header: #e6ddd0;
+    --pai-syn-kw: #a63b24;
+    --pai-syn-fn: #364e7a;
+    --pai-syn-num: #9b5d1c;
+    --pai-syn-str: #6d4378;
+    --pai-syn-cmt: #8b7c6f;
+
+    --pai-sheen: inset 0 1px 0 rgba(255, 252, 246, 0.65);
+    --pai-shadow-sm: 0 1px 2px rgba(36, 26, 18, 0.05);
+    --pai-shadow-md: 0 12px 32px rgba(36, 26, 18, 0.08), 0 1px 3px rgba(36, 26, 18, 0.04);
+    --pai-shadow-lg: 0 24px 60px rgba(32, 22, 14, 0.16);
+    --pai-backdrop: rgba(30, 22, 16, 0.38);
+
+    /* Legacy compatibility aliases */
+    --ink: var(--pai-ink);
+    --muted: var(--pai-muted);
+    --accent: var(--pai-accent);
+    --line: var(--pai-line);
+    --paper: var(--pai-paper);
+    --glass: var(--pai-surface-raised);
+    --shadow: var(--pai-shadow-md);
+    color-scheme: light;
+  }
+
+  /* ========================================================================
+     夜读 · Obsidian & Champagne Gold (Dark Study Palette — Zero Green)
+     ======================================================================== */
+  html[data-theme="obsidian"] {
+    --pai-shell: #0f1014;
+    --pai-shell-hover: #181a21;
+    --pai-shell-active: #1d2028;
+    --pai-paper: #16171d;
+    --pai-surface: #1c1e26;
+    --pai-surface-raised: #232630;
+
+    --pai-ink: #f2ece2;
+    --pai-ink-body: #d8d2c6;
+    --pai-muted: #979187;
+    --pai-subtle: #6a6660;
+
+    --pai-line: rgba(242, 232, 215, 0.085);
+    --pai-line-strong: rgba(242, 232, 215, 0.16);
+
+    --pai-cta: #dfac67;
+    --pai-cta-hover: #eabd7d;
+    --pai-cta-ink: #15120d;
+
+    --pai-accent: #dfac67;
+    --pai-accent-hover: #eabd7d;
+    --pai-accent-soft: rgba(223, 172, 103, 0.125);
+    --pai-accent-border: rgba(223, 172, 103, 0.36);
+    --pai-accent-ink: #15120d;
+
+    --pai-secondary: #82a8e8;
+    --pai-secondary-soft: rgba(130, 168, 232, 0.13);
+
+    --pai-ok: #82a8e8;
+    --pai-ok-soft: rgba(130, 168, 232, 0.13);
+    --pai-warn: #dfac67;
+    --pai-warn-soft: rgba(223, 172, 103, 0.13);
+    --pai-danger: #e4727a;
+    --pai-danger-soft: rgba(228, 114, 122, 0.14);
+
+    --pai-code-bg: #111217;
+    --pai-code-header: #181a22;
+    --pai-syn-kw: #dfac67;
+    --pai-syn-fn: #82a8e8;
+    --pai-syn-num: #e89074;
+    --pai-syn-str: #cba0ec;
+    --pai-syn-cmt: #6d6e7a;
+
+    --pai-sheen: inset 0 1px 0 rgba(255, 245, 228, 0.055);
+    --pai-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.34);
+    --pai-shadow-md: 0 12px 34px rgba(0, 0, 0, 0.45);
+    --pai-shadow-lg: 0 24px 64px rgba(0, 0, 0, 0.62);
+    --pai-backdrop: rgba(4, 5, 9, 0.66);
+    color-scheme: dark;
+  }
+
+  /* ========================================================================
+     Typography: Architectural Sans + 1.92 Golden Rhythm + Font Size Scale
+     ======================================================================== */
+  :root {
+    --pai-ui-font: "Segoe UI Variable Text", "Noto Sans SC", "Source Han Sans SC", "PingFang SC", "Microsoft YaHei UI", -apple-system, BlinkMacSystemFont, sans-serif;
+    --pai-display-font: "Segoe UI Variable Display", "Bahnschrift", "Source Han Sans SC", "Noto Sans SC", "PingFang SC", sans-serif;
+    --pai-reading-font: "Noto Sans SC", "Source Han Sans SC", "Segoe UI Variable Text", "PingFang SC", "Microsoft YaHei UI", sans-serif;
+    --pai-mono-font: "Cascadia Code", "JetBrains Mono", "Ubuntu Sans Mono", "SFMono-Regular", Consolas, monospace;
+
+    --pai-reading-size: 16.5px;
+    --pai-reading-lh: 1.92;
+    --pai-letter-space: 0.014em;
+    --pai-para-gap: 20px;
+    --pai-sec-gap: 44px;
+
+    --pai-radius-xs: 6px;
+    --pai-radius-sm: 9px;
+    --pai-radius-md: 13px;
+    --pai-radius-lg: 17px;
+    --pai-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  html[data-reading-size="sm"] {
+    --pai-reading-size: 15px;
+  }
+  html[data-reading-size="md"] {
+    --pai-reading-size: 16.5px;
+  }
+  html[data-reading-size="lg"] {
+    --pai-reading-size: 18px;
+  }
+}

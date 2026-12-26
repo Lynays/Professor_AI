@@ -1,0 +1,103 @@
+@layer reset {
+  *,
+  *::before,
+  *::after {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+  }
+
+  html,
+  body,
+  #root {
+    width: 100%;
+    height: 100%;
+  }
+
+  body {
+    background: var(--pai-shell);
+    color: var(--pai-ink);
+    font-family: var(--pai-ui-font);
+    font-size: 14px;
+    line-height: 1.5;
+    overflow: hidden;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+    transition: background-color 0.2s var(--pai-ease), color 0.2s var(--pai-ease);
+  }
+
+  button,
+  input,
+  textarea,
+  select {
+    font: inherit;
+    color: inherit;
+  }
+
+  button {
+    cursor: pointer;
+    border: 0;
+    background: transparent;
+  }
+
+  button:disabled {
+    cursor: not-allowed;
+    opacity: 0.48;
+  }
+
+  button svg,
+  a svg {
+    flex-shrink: 0;
+  }
+
+  a {
+    color: var(--pai-accent);
+    text-decoration: none;
+  }
+
+  svg {
+    vertical-align: middle;
+  }
+
+  fieldset {
+    border: 0;
+    min-width: 0;
+  }
+
+  textarea {
+    resize: vertical;
+  }
+
+  :where(button, a, input, textarea, select, summary):focus-visible {
+    outline: 2px solid var(--pai-accent);
+    outline-offset: 2px;
+  }
+
+  ::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  ::-webkit-scrollbar-thumb {
+    background: var(--pai-line-strong);
+    border-radius: 999px;
+  }
+
+  ::-webkit-scrollbar-thumb:hover {
+    background: var(--pai-subtle);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation: none !important;
+      transition: none !important;
+      scroll-behavior: auto !important;
+    }
+  }
+}

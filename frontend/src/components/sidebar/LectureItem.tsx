@@ -25,7 +25,7 @@ function sourceBadgeLabel(lecture: LectureLibraryItem): string | null {
   return agent ? agent.slice(0, 12) : "MCP";
 }
 const labels: Record<LifecycleAction, string> = { archive: "归档", unarchive: "取消归档", trash: "删除", restore: "恢复" };
-export default function LectureItem({ lecture, collapsed }: { lecture: LectureLibraryItem; collapsed: boolean }) {
+export default function LectureItem({ lecture, collapsed, onSelect }: { lecture: LectureLibraryItem; collapsed: boolean; onSelect?: () => void }) {
   const navigate = useOptionalNavigate();
   const selected = useHistoryStore(state => state.currentLectureId);
   const badge = sourceBadgeLabel(lecture);
@@ -67,6 +67,7 @@ export default function LectureItem({ lecture, collapsed }: { lecture: LectureLi
     if (selected === lecture.id && useLectureStore.getState().id !== lecture.id) void LectureService.load(lecture.id);
     else useHistoryStore.getState().selectLecture(lecture.id);
     navigate(`/lecture/${lecture.id}`);
+    onSelect?.();
   }
   return (
     <div className={`lectureLibraryRow${selected === lecture.id ? " activeLibraryRow" : ""}`}>

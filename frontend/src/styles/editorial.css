@@ -1,0 +1,1103 @@
+@layer editorial {
+  /* ========================================================================
+     Classroom Reading Stage: Outline TOC + PDF Split + Tufte Editorial Body
+     ======================================================================== */
+  .viewerArea {
+    flex: 1;
+    min-height: 0;
+    min-width: 0;
+    display: flex;
+    overflow: hidden;
+    background: var(--pai-paper);
+  }
+
+  /* Outline TOC Rail */
+  .tocRail {
+    width: 208px;
+    flex-shrink: 0;
+    border-right: 1px solid var(--pai-line);
+    background: var(--pai-paper);
+    padding: 16px 10px 24px;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    transition: width 0.2s var(--pai-ease), padding 0.2s var(--pai-ease), opacity 0.2s;
+  }
+
+  .tocRail.isHidden {
+    width: 0;
+    padding: 0;
+    border-right: 0;
+    opacity: 0;
+    overflow: hidden;
+    pointer-events: none;
+  }
+
+  .tocHeader {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 8px 10px;
+    font-size: 10.5px;
+    font-weight: 650;
+    letter-spacing: 0.09em;
+    text-transform: uppercase;
+    color: var(--pai-subtle);
+  }
+
+  .tocItem {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    border-radius: var(--pai-radius-xs);
+  }
+
+  .tocJumpBtn {
+    flex: 1;
+    min-width: 0;
+    padding: 6px 8px;
+    text-align: left;
+    font-size: 12.5px;
+    line-height: 1.45;
+    color: var(--pai-muted);
+    border-left: 2px solid transparent;
+    border-radius: var(--pai-radius-xs);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    transition: all 0.14s;
+  }
+
+  .tocJumpBtn.level3,
+  .tocJumpBtn.level4 {
+    padding-left: 18px;
+    font-size: 12px;
+  }
+
+  .tocItem:hover .tocJumpBtn {
+    color: var(--pai-ink);
+    background: var(--pai-surface);
+  }
+
+  .tocItem.isActive .tocJumpBtn {
+    color: var(--pai-accent);
+    font-weight: 600;
+    border-left-color: var(--pai-accent);
+    background: var(--pai-accent-soft);
+  }
+
+  .tocAskBtn {
+    width: 24px;
+    height: 24px;
+    border-radius: 5px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--pai-subtle);
+    opacity: 0;
+    flex-shrink: 0;
+    transition: opacity 0.14s, background-color 0.14s, color 0.14s;
+  }
+
+  .tocItem:hover .tocAskBtn,
+  .tocItem.isScoped .tocAskBtn {
+    opacity: 1;
+  }
+
+  .tocAskBtn:hover,
+  .tocItem.isScoped .tocAskBtn {
+    background: var(--pai-accent-soft);
+    color: var(--pai-accent);
+  }
+
+  /* ========================================================================
+     Markdown Reader Container & Tufte Margin Notes (Container Query Powered)
+     ======================================================================== */
+  .markdownContainer {
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    background: var(--pai-paper);
+  }
+
+  .markdownContainer > .reviewWarning {
+    margin: 12px 24px 0;
+  }
+
+  .markdownContent {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    overflow-x: hidden;
+    padding: 32px clamp(20px, 4cqi, 56px) 104px;
+    scroll-behavior: smooth;
+    container-type: inline-size;
+    container-name: reader;
+  }
+
+  .markdownBody {
+    width: 100%;
+    max-width: 700px;
+    margin: 0 auto;
+    font-family: var(--pai-reading-font);
+    font-size: var(--pai-reading-size);
+    line-height: var(--pai-reading-lh);
+    letter-spacing: var(--pai-letter-space);
+    color: var(--pai-ink-body);
+    overflow-wrap: anywhere;
+    transition: max-width 0.22s var(--pai-ease), padding-right 0.22s var(--pai-ease);
+  }
+
+  .markdownBody:has(> .emptyState) {
+    max-width: 720px;
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    justify-content: safe center;
+  }
+
+  /* Architectural Sans Headings (Clean Hairlines — Zero Curved Border Bug) */
+  .markdownHeading {
+    position: relative;
+    margin: var(--pai-sec-gap) 0 16px;
+    color: var(--pai-ink);
+    font-family: var(--pai-display-font);
+    scroll-margin-top: 20px;
+    clear: both;
+  }
+
+  .markdownHeading.heading1 {
+    margin: 0 0 22px;
+    padding-bottom: 18px;
+    border-bottom: 1px solid var(--pai-line-strong);
+    font-size: clamp(26px, 3vw, 34px);
+    font-weight: 700;
+    line-height: 1.26;
+    letter-spacing: -0.02em;
+  }
+
+  .markdownHeading.heading2 {
+    margin: var(--pai-sec-gap) 0 16px;
+    padding-bottom: 9px;
+    border-bottom: 1px solid var(--pai-line);
+    font-size: 1.32em;
+    font-weight: 700;
+    line-height: 1.35;
+    letter-spacing: -0.015em;
+  }
+
+  .markdownHeading.heading3 {
+    margin: 30px 0 12px;
+    font-size: 1.12em;
+    font-weight: 650;
+    line-height: 1.42;
+  }
+
+  .markdownHeading.heading4,
+  .markdownHeading.heading5,
+  .markdownHeading.heading6 {
+    margin: 22px 0 10px;
+    font-size: 1em;
+    font-weight: 650;
+    color: var(--pai-muted);
+  }
+
+  .headingButton {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+    width: 100%;
+    padding: 2px 0;
+    text-align: left;
+    color: inherit;
+    font: inherit;
+    line-height: inherit;
+    white-space: normal;
+  }
+
+  .headingButtonContent {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 10px;
+    flex: 1;
+    min-width: 0;
+    text-align: left;
+  }
+
+  .headingOrder {
+    font-family: var(--pai-display-font);
+    font-size: 0.78em;
+    font-weight: 700;
+    color: var(--pai-accent);
+    opacity: 0.85;
+    letter-spacing: 0.04em;
+    font-variant-numeric: tabular-nums;
+    flex-shrink: 0;
+  }
+
+  .headingFocusTag {
+    font-family: var(--pai-ui-font);
+    font-size: 11px;
+    font-weight: 550;
+    padding: 2px 8px;
+    border-radius: var(--pai-radius-xs);
+    color: var(--pai-muted);
+    background: var(--pai-surface);
+    opacity: 0;
+    white-space: nowrap;
+    flex-shrink: 0;
+    transition: opacity 0.14s, background-color 0.14s, color 0.14s;
+  }
+
+  .markdownHeading:hover .headingFocusTag,
+  .markdownHeading.activeHeading .headingFocusTag {
+    opacity: 1;
+  }
+
+  .markdownHeading.activeHeading {
+    border-bottom-color: var(--pai-accent-border);
+    color: var(--pai-accent);
+  }
+
+  .markdownHeading.activeHeading .headingFocusTag {
+    background: var(--pai-accent-soft);
+    color: var(--pai-accent);
+  }
+
+  /* Body prose rhythm (1.92 line-height) */
+  .markdownBody p {
+    margin: var(--pai-para-gap) 0;
+    font-size: var(--pai-reading-size);
+    line-height: var(--pai-reading-lh);
+    color: var(--pai-ink-body);
+  }
+
+  .markdownBody ul,
+  .markdownBody ol {
+    margin: 16px 0 18px 24px;
+  }
+
+  .markdownBody li {
+    margin: 7px 0;
+    line-height: var(--pai-reading-lh);
+  }
+
+  .markdownBody li::marker {
+    color: var(--pai-accent);
+  }
+
+  .markdownBody strong {
+    color: var(--pai-ink);
+    font-weight: 650;
+  }
+
+  .markdownBody em {
+    color: var(--pai-muted);
+  }
+
+  .markdownBody hr {
+    margin: 34px 0;
+    border: 0;
+    height: 1px;
+    background: var(--pai-line-strong);
+    clear: both;
+  }
+
+  .markdownBody a {
+    color: var(--pai-accent);
+    text-decoration: underline;
+    text-decoration-color: var(--pai-accent-border);
+    text-underline-offset: 3px;
+  }
+
+  .markdownBody a:hover {
+    text-decoration-color: var(--pai-accent);
+  }
+
+  .markdownBody img,
+  .richText img {
+    max-width: 100%;
+    border-radius: var(--pai-radius-md);
+    margin: 22px 0;
+    box-shadow: var(--pai-shadow-sm);
+  }
+
+  /* Inline code */
+  .markdownBody code,
+  .richText code,
+  .bubble code {
+    font-family: var(--pai-mono-font);
+    font-size: 0.85em;
+    padding: 1.5px 6px;
+    border-radius: 5px;
+    background: var(--pai-code-bg);
+    border: 1px solid var(--pai-line);
+    color: var(--pai-accent);
+  }
+
+  /* Code Blocks with Language Header & Syntax Highlighting */
+  .codeBlockFrame {
+    margin: 26px 0;
+    border-radius: var(--pai-radius-md);
+    border: 1px solid var(--pai-line);
+    background: var(--pai-code-bg);
+    overflow: hidden;
+    font-family: var(--pai-ui-font);
+    clear: both;
+  }
+
+  .codeBlockHeader {
+    height: 36px;
+    padding: 0 12px 0 15px;
+    background: var(--pai-code-header);
+    border-bottom: 1px solid var(--pai-line);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+
+  .codeBlockLang {
+    font-family: var(--pai-mono-font);
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--pai-muted);
+    text-transform: lowercase;
+  }
+
+  .codeCopyBtn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 24px;
+    padding: 0 8px;
+    border-radius: 5px;
+    font-size: 11.5px;
+    color: var(--pai-muted);
+    transition: background-color 0.14s, color 0.14s;
+  }
+
+  .codeCopyBtn:hover {
+    background: var(--pai-paper);
+    color: var(--pai-ink);
+  }
+
+  .codeCopyBtn.isCopied {
+    color: var(--pai-accent);
+  }
+
+  .markdownBody pre,
+  .richText pre,
+  .bubble pre {
+    margin: 22px 0;
+    padding: 16px 18px;
+    border-radius: var(--pai-radius-md);
+    background: var(--pai-code-bg);
+    border: 1px solid var(--pai-line);
+    font-family: var(--pai-mono-font);
+    font-size: 13px;
+    line-height: 1.68;
+    overflow-x: auto;
+    clear: both;
+  }
+
+  .codeBlockFrame pre {
+    margin: 0 !important;
+    border: 0 !important;
+    border-radius: 0 !important;
+    background: transparent !important;
+    padding: 15px 18px !important;
+  }
+
+  .markdownBody pre code,
+  .richText pre code,
+  .bubble pre code,
+  .codeBlockFrame code {
+    display: block;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    color: var(--pai-ink);
+    font-family: var(--pai-mono-font);
+    font-size: 13px;
+    line-height: 1.68;
+  }
+
+  /* PrismLight Token Palette (Synced to Cashmere & Obsidian Gold — Zero Green) */
+  .codeBlockFrame .token.comment,
+  .codeBlockFrame .token.prolog,
+  .codeBlockFrame .token.doctype,
+  .codeBlockFrame .token.cdata {
+    color: var(--pai-syn-cmt);
+    font-style: italic;
+  }
+
+  .codeBlockFrame .token.keyword,
+  .codeBlockFrame .token.atrule,
+  .codeBlockFrame .token.important,
+  .codeBlockFrame .token.tag {
+    color: var(--pai-syn-kw);
+    font-weight: 600;
+  }
+
+  .codeBlockFrame .token.function,
+  .codeBlockFrame .token.class-name,
+  .codeBlockFrame .token.builtin,
+  .codeBlockFrame .token.selector {
+    color: var(--pai-syn-fn);
+  }
+
+  .codeBlockFrame .token.number,
+  .codeBlockFrame .token.boolean,
+  .codeBlockFrame .token.constant,
+  .codeBlockFrame .token.symbol,
+  .codeBlockFrame .token.attr-name {
+    color: var(--pai-syn-num);
+  }
+
+  .codeBlockFrame .token.string,
+  .codeBlockFrame .token.char,
+  .codeBlockFrame .token.attr-value,
+  .codeBlockFrame .token.regex {
+    color: var(--pai-syn-str);
+  }
+
+  .codeBlockFrame .token.operator,
+  .codeBlockFrame .token.punctuation {
+    color: var(--pai-muted);
+  }
+
+  /* Tufte Academic Blockquote / Margin Notes */
+  .markdownBody blockquote {
+    margin: 24px 0;
+    padding: 14px 18px;
+    border-left: 2.5px solid var(--pai-accent);
+    border-radius: 0 var(--pai-radius-sm) var(--pai-radius-sm) 0;
+    background: var(--pai-surface);
+    color: var(--pai-ink-body);
+    font-size: 0.94em;
+    line-height: 1.78;
+    box-shadow: var(--pai-sheen);
+  }
+
+  .markdownBody blockquote p {
+    margin: 6px 0;
+    font-size: inherit;
+    line-height: inherit;
+    color: inherit;
+  }
+
+  .markdownBody blockquote p:first-child {
+    margin-top: 0;
+  }
+
+  .markdownBody blockquote p:last-child {
+    margin-bottom: 0;
+  }
+
+  /* Adaptive Reading Measure when PDF is Closed (Capped by Readability Threshold) */
+  @container reader (min-width: 820px) {
+    .viewerArea:not(.withPDF) .markdownBody:not(:has(> .emptyState)) {
+      max-width: clamp(700px, 74cqi, 980px);
+    }
+  }
+
+  /* True Tufte Right-Margin Notes when PDF is Closed, Reader is Wide, and Notes Exist */
+  @container reader (min-width: 1020px) {
+    .viewerArea:not(.withPDF) .markdownBody:not(:has(> .emptyState)):has(> blockquote) {
+      max-width: clamp(920px, 84cqi, 1220px);
+      padding-right: 256px;
+    }
+
+    .viewerArea:not(.withPDF) .markdownBody:has(> blockquote) > blockquote {
+      float: right;
+      clear: right;
+      width: 224px;
+      margin: 4px -256px 18px 24px;
+      padding: 10px 0 10px 14px;
+      border-left: 1.5px solid var(--pai-accent-border);
+      border-radius: 0;
+      background: transparent;
+      box-shadow: none;
+      font-family: var(--pai-ui-font);
+      font-size: 12.5px;
+      line-height: 1.68;
+      color: var(--pai-muted);
+    }
+
+    .viewerArea:not(.withPDF) .markdownBody:has(> blockquote) > blockquote strong {
+      color: var(--pai-accent);
+    }
+  }
+
+  /* Three-Line Academic Tables */
+  .markdownBody table,
+  .richText table {
+    display: block;
+    width: max-content;
+    max-width: 100%;
+    min-width: min(100%, 420px);
+    overflow-x: auto;
+    margin: 26px 0;
+    border-collapse: collapse;
+    border-top: 2px solid var(--pai-ink);
+    border-bottom: 2px solid var(--pai-ink);
+    font-family: var(--pai-ui-font);
+    font-size: 13.5px;
+    font-variant-numeric: tabular-nums;
+    clear: both;
+  }
+
+  .markdownBody th,
+  .richText th {
+    padding: 10px 14px;
+    text-align: left;
+    font-weight: 600;
+    color: var(--pai-ink);
+    background: var(--pai-surface);
+    border-bottom: 1px solid var(--pai-line-strong);
+    white-space: nowrap;
+  }
+
+  .markdownBody td,
+  .richText td {
+    padding: 10px 14px;
+    border-bottom: 1px solid var(--pai-line);
+    color: var(--pai-ink-body);
+  }
+
+  .markdownBody tr:last-child td,
+  .richText tr:last-child td {
+    border-bottom: 0;
+  }
+
+  /* KaTeX Display Formulas */
+  .katex-display {
+    margin: 26px 0;
+    padding: 16px 20px;
+    border-radius: var(--pai-radius-md);
+    background: var(--pai-surface);
+    border: 1px solid var(--pai-line);
+    max-width: 100%;
+    overflow-x: auto;
+    overflow-y: hidden;
+    clear: both;
+  }
+
+  /* ========================================================================
+     PDF Split Viewer Pane
+     ======================================================================== */
+  .pdfContainer {
+    flex: 0 0 auto;
+    width: 38%;
+    min-width: 240px;
+    max-width: 58%;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    border-right: 1px solid var(--pai-line);
+    background: var(--pai-surface);
+    overflow: hidden;
+  }
+
+  .pdfToolbar {
+    height: 40px;
+    padding: 0 14px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    border-bottom: 1px solid var(--pai-line);
+    background: var(--pai-paper);
+    flex-shrink: 0;
+  }
+
+  .pdfFileName {
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--pai-ink);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .pdfControls {
+    padding: 6px 12px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    border-bottom: 1px solid var(--pai-line);
+    background: var(--pai-paper);
+    flex-shrink: 0;
+  }
+
+  .pdfControls .muted {
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .pdfClose {
+    margin-left: auto;
+  }
+
+  .pdfContent {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+    padding: 16px;
+    scrollbar-gutter: stable;
+  }
+
+  .pdfContent .react-pdf__Document {
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+  }
+
+  .pdfContent .react-pdf__Page {
+    box-shadow: var(--pai-shadow-md);
+    border-radius: 3px;
+    overflow: hidden;
+  }
+
+  /* ========================================================================
+     Lecture Progress & MCP External Brain Banner
+     ======================================================================== */
+  .lectureProgress {
+    flex-shrink: 0;
+    margin: 12px 24px 0;
+    padding: 12px 16px;
+    border-radius: var(--pai-radius-md);
+    border: 1px solid var(--pai-accent-border);
+    background: var(--pai-accent-soft);
+    max-height: 170px;
+    overflow-y: auto;
+  }
+
+  .lectureProgress .notice {
+    margin: 0;
+  }
+
+  .progressHeading {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--pai-accent);
+  }
+
+  .progressHeading span:last-child {
+    margin-left: auto;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .draftDetachButton {
+    margin-left: auto;
+    font-size: 12px;
+  }
+
+  .lectureProgress progress {
+    width: 100%;
+    height: 4px;
+    margin: 9px 0 6px;
+    border: 0;
+    accent-color: var(--pai-accent);
+  }
+
+  .lectureProgress summary {
+    font-size: 11.5px;
+    color: var(--pai-muted);
+    cursor: pointer;
+  }
+
+  .lectureProgressList {
+    list-style: none;
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+    gap: 6px 12px;
+    padding-top: 8px;
+  }
+
+  .lectureProgressItem {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11.5px;
+    color: var(--pai-muted);
+  }
+
+  .lectureProgressItem.done {
+    color: var(--pai-ink);
+  }
+
+  /* ========================================================================
+     Lecture Input Composer (Floating Bubble when Reading / Clean Studio Card when Empty)
+     ======================================================================== */
+  .lectureInputWrapper {
+    flex-shrink: 0;
+    border-top: 0;
+    background: transparent;
+    padding: 0 20px 18px;
+  }
+
+  .lectureInputWrapper:not(.isStudioMode) {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 16px;
+    z-index: 25;
+    padding: 0 20px;
+    pointer-events: none;
+    transition: left 0.2s var(--pai-ease);
+  }
+
+  @media (min-width: 1201px) {
+    .centerPanel.hasVisibleToc > .lectureInputWrapper:not(.isStudioMode) {
+      left: 208px;
+    }
+  }
+
+  .lectureInputWrapper.isStudioMode {
+    padding: 0 24px 24px;
+    background: transparent;
+    border-top: 0;
+  }
+
+  .lectureInputCard {
+    width: 100%;
+    max-width: 720px;
+    margin: 0 auto;
+    border-radius: 16px;
+    border: 1px solid var(--pai-line-strong);
+    background: var(--pai-surface-raised);
+    box-shadow: var(--pai-shadow-md), var(--pai-sheen);
+    overflow: hidden;
+    transition:
+      max-width 0.22s var(--pai-ease),
+      border-radius 0.22s var(--pai-ease),
+      box-shadow 0.22s var(--pai-ease);
+  }
+
+  .lectureInputWrapper:not(.isStudioMode) .lectureInputCard {
+    pointer-events: auto;
+    max-width: 680px;
+    box-shadow: var(--pai-shadow-lg), var(--pai-sheen);
+  }
+
+  .lectureInputWrapper.isCollapsed .lectureInputCard {
+    max-width: 440px;
+    border-radius: 999px;
+    border-color: var(--pai-line-strong);
+    background: var(--pai-surface-raised);
+    box-shadow: var(--pai-shadow-md), var(--pai-sheen);
+  }
+
+  .lectureInputWrapper.isCollapsed .composerTop {
+    padding: 4px 8px 4px 16px;
+  }
+
+  .lectureInputWrapper.isCollapsed .composerToggle {
+    border-radius: 999px;
+  }
+
+  .composerTop {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    min-height: 40px;
+    padding: 5px 14px;
+  }
+
+  .composerTop > span {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--pai-ink);
+    white-space: nowrap;
+  }
+
+  .composerTop > span svg {
+    color: var(--pai-accent);
+  }
+
+  .composerTop > a {
+    margin-left: auto;
+    font-size: 11.5px;
+    color: var(--pai-muted);
+    max-width: 40%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .composerTop > a:hover {
+    color: var(--pai-accent);
+  }
+
+  .composerToggle {
+    min-height: 28px;
+    padding: 4px 10px;
+    border-radius: var(--pai-radius-xs);
+    font-size: 12px;
+    font-weight: 500;
+    flex-shrink: 0;
+  }
+
+  .lectureInputFields:not([hidden]) {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 10px 14px 12px;
+    border-top: 1px solid var(--pai-line);
+    max-height: 44dvh;
+    overflow-y: auto;
+  }
+
+  .teachingTemplateRow {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .teachingTemplateRow label {
+    flex-direction: row;
+    align-items: center;
+    flex-shrink: 0;
+    font-size: 12px;
+    color: var(--pai-muted);
+  }
+
+  .teachingTemplateRow select {
+    min-width: 0;
+    flex: 1;
+    height: 32px;
+    padding: 0 10px;
+    border: 1px solid var(--pai-line-strong);
+    border-radius: var(--pai-radius-xs);
+    background: var(--pai-paper);
+    color: var(--pai-ink);
+    font-size: 12.5px;
+  }
+
+  .teachingTemplatePreview {
+    font-size: 12px;
+    color: var(--pai-muted);
+  }
+
+  .teachingTemplatePreview summary {
+    cursor: pointer;
+    line-height: 1.6;
+  }
+
+  .teachingTemplateDetails {
+    max-height: 200px;
+    overflow-y: auto;
+    margin-top: 8px;
+    padding: 12px 14px;
+    border: 1px solid var(--pai-line);
+    border-radius: var(--pai-radius-sm);
+    background: var(--pai-surface);
+    color: var(--pai-ink-body);
+    line-height: 1.75;
+  }
+
+  .teachingTemplateDetails h3 {
+    font-size: 12px;
+    margin: 8px 0 4px;
+    color: var(--pai-ink);
+  }
+
+  .teachingTemplateDetails p {
+    margin: 0 0 6px;
+  }
+
+  .teachingTemplateDetails ol {
+    padding-left: 18px;
+  }
+
+  .teachingTemplateHint {
+    color: var(--pai-subtle);
+    font-size: 11.5px;
+    line-height: 1.6;
+  }
+
+  .lecturePrompt {
+    width: 100%;
+    min-height: 68px;
+    max-height: 148px;
+    padding: 10px 12px;
+    border: 1px solid var(--pai-line-strong);
+    border-radius: var(--pai-radius-sm);
+    background: var(--pai-paper);
+    color: var(--pai-ink);
+    font-size: 14px;
+    line-height: 1.65;
+  }
+
+  .composerBottom {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+
+  .attachmentArea {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    min-width: 0;
+  }
+
+  .uploadButton {
+    min-height: 30px;
+    padding: 4px 10px;
+    font-size: 12px;
+    border-radius: var(--pai-radius-xs);
+  }
+
+  .attachment {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    max-width: 220px;
+    padding: 2px 4px 2px 9px;
+    border-radius: var(--pai-radius-xs);
+    background: var(--pai-accent-soft);
+    border: 1px solid var(--pai-accent-border);
+    color: var(--pai-accent);
+    font-size: 11.5px;
+  }
+
+  .attachment > span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .attachment .iconButton {
+    width: 22px;
+    height: 22px;
+    color: inherit;
+  }
+
+  .lectureButton {
+    width: 34px;
+    height: 34px;
+    border-radius: var(--pai-radius-sm);
+    background: var(--pai-cta);
+    color: var(--pai-cta-ink);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    transition: background-color 0.14s;
+  }
+
+  .lectureButton:hover:not(:disabled) {
+    background: var(--pai-cta-hover);
+  }
+
+  /* Responsive Reader & PDF Stacking */
+  @media (width > 1200px) {
+    /* Only the inline outline competes with the PDF for reading space. */
+    .centerPanel:has(> .viewerArea.withPDF) :is(.tocRail, .tocToggle) {
+      display: none;
+    }
+  }
+
+  @media (max-width: 1200px) {
+    .tocRail {
+      display: none;
+    }
+    .tocRail.isMobileOpen {
+      display: flex;
+      position: fixed;
+      left: 0;
+      top: 50px;
+      bottom: 0;
+      z-index: 35;
+      box-shadow: var(--pai-shadow-lg);
+    }
+  }
+
+  @media (max-width: 1100px) {
+    .viewerArea.withPDF {
+      flex-direction: column;
+    }
+
+    .pdfContainer {
+      width: 100% !important;
+      max-width: 100%;
+      flex: 0 0 42%;
+      border-right: 0;
+      border-bottom: 1px solid var(--pai-line);
+    }
+  }
+
+  @media (max-width: 960px) {
+    .viewerArea {
+      flex: 0 0 auto;
+      min-height: 220px;
+      overflow: visible;
+    }
+
+    .markdownContainer {
+      height: auto;
+      min-height: 220px;
+    }
+
+    .markdownContent {
+      padding: 20px 16px 32px;
+      max-height: 62dvh;
+    }
+
+    .markdownContent .emptyState {
+      min-height: 180px;
+      padding: 20px 12px;
+    }
+
+    .pdfContainer {
+      flex: 0 0 auto;
+      height: 360px;
+      max-height: 48dvh;
+    }
+
+    .lectureInputWrapper,
+    .lectureInputWrapper:not(.isStudioMode) {
+      position: static;
+      left: auto;
+      right: auto;
+      bottom: auto;
+      pointer-events: auto;
+      padding: 8px 10px 10px;
+    }
+
+    .lectureInputWrapper.isStudioMode {
+      padding: 10px 12px 14px;
+    }
+
+    .lectureInputWrapper.isCollapsed .lectureInputCard {
+      max-width: 100%;
+      border-radius: var(--pai-radius-md);
+    }
+
+    .lectureProgress {
+      margin: 8px 12px 0;
+    }
+
+    .composerTop > a {
+      display: none;
+    }
+  }
+}

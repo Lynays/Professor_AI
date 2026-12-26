@@ -1,9 +1,11 @@
 import { lazy, Suspense, useEffect } from "react";
 import { BrowserRouter, Navigate, Routes, Route, useNavigate } from "react-router-dom";
+import MainLayout from "./layouts/MainLayout";
 import Home from "./pages/Home";
 import LectureService from "./services/lectureService";
 import LibraryService from "./services/lectureLibraryService";
 import WorkspaceClient from "./services/workspaceClient";
+
 const LecturePage = lazy(() => import("./pages/LecturePage"));
 const PracticePage = lazy(() => import("./pages/PracticePage"));
 const ProfilePage = lazy(() => import("./pages/ProfilePage"));
@@ -30,11 +32,14 @@ export default function App() {
         }
       >
         <Routes>
-          <Route path="/" element={<Home />} />
-          <Route path="/lecture" element={<LecturePage />} />
-          <Route path="/lecture/:lectureId" element={<LecturePage />} />
-          <Route path="/practice" element={<PracticePage />} />
-          <Route path="/profile" element={<ProfilePage />} />
+          <Route element={<MainLayout />}>
+            <Route path="/" element={<Home />} />
+            <Route path="/settings" element={<Home />} />
+            <Route path="/lecture" element={<LecturePage />} />
+            <Route path="/lecture/:lectureId" element={<LecturePage />} />
+            <Route path="/practice" element={<PracticePage />} />
+            <Route path="/profile" element={<ProfilePage />} />
+          </Route>
           <Route path="*" element={<Navigate to="/lecture" replace />} />
         </Routes>
       </Suspense>

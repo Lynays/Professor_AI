@@ -78,16 +78,22 @@ function PDFDocument({ file }: { file: string }) {
     </>
   );
 }
-export default function PDFViewer() {
+export default function PDFViewer({ embedded = false }: { embedded?: boolean }) {
   const file = usePDFStore((state) => state.currentPDF);
-  return (
-    <section className="pdfContainer" aria-label="PDF 教材预览">
+  const content = (
+    <>
       <PDFToolbar />
       {file ? (
         <PDFDocument key={file} file={file} />
       ) : (
-        <p className="muted">尚未上传 PDF。</p>
+        <p className="muted" style={{ padding: "16px" }}>尚未上传 PDF。</p>
       )}
+    </>
+  );
+  if (embedded) return content;
+  return (
+    <section className="pdfContainer" aria-label="PDF 教材预览">
+      {content}
     </section>
   );
 }

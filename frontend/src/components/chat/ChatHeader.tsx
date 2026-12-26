@@ -1,4 +1,6 @@
-import { ChevronLeft, ChevronRight, MessageCircle } from "lucide-react";
+import { ChevronLeft, ChevronRight } from "lucide-react";
+import { usePDFStore } from "../../store/pdfStore";
+
 export default function ChatHeader({
   collapsed,
   toggle,
@@ -6,27 +8,27 @@ export default function ChatHeader({
   collapsed: boolean;
   toggle: () => void;
 }) {
+  const section = usePDFStore((state) => state.selectedSection);
+
   return (
     <header className="chatHeader">
       <div className="chatHeaderLeft">
         {!collapsed && (
           <>
-            <span className="smallIcon">
-              <MessageCircle size={20} />
+            <h2 className="chatTitle">随堂问答</h2>
+            <span className="microBadge isNeutral">
+              {section ? "章节聚焦" : "全课范围"}
             </span>
-            <div>
-              <h2 className="chatTitle">随堂问答</h2>
-              <p className="chatSubtitle">把不懂的地方，聊明白</p>
-            </div>
           </>
         )}
         <button
+          type="button"
           className="iconButton"
           onClick={toggle}
           aria-label={collapsed ? "展开问答" : "收起问答"}
           aria-expanded={!collapsed}
         >
-          {collapsed ? <ChevronLeft size={18} /> : <ChevronRight size={18} />}
+          {collapsed ? <ChevronLeft size={16} /> : <ChevronRight size={16} />}
         </button>
       </div>
     </header>

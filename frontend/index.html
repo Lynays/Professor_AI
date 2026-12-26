@@ -1,14 +1,19 @@
 <!DOCTYPE html>
-<html lang="zh-CN" data-theme="classic">
+<html lang="zh-CN" data-theme="cashmere" data-reading-size="md">
 
 <head>
     <meta charset="UTF-8" />
     <script>
-        // Apply the saved appearance before the first paint; the store handles live updates.
+        // Apply saved theme and reading size before first paint; the store handles live updates.
         try {
-            document.documentElement.dataset.theme = localStorage.getItem("professorai-appearance-v1") === "scholar" ? "scholar" : "classic";
+            var savedTheme = localStorage.getItem("professorai-appearance-v1");
+            document.documentElement.dataset.theme = savedTheme === "obsidian" ? "obsidian" : "cashmere";
+            var savedSize = localStorage.getItem("professorai-reading-size-v1");
+            document.documentElement.dataset.readingSize =
+                savedSize === "sm" || savedSize === "lg" ? savedSize : "md";
         } catch {
-            document.documentElement.dataset.theme = "classic";
+            document.documentElement.dataset.theme = "cashmere";
+            document.documentElement.dataset.readingSize = "md";
         }
     </script>
 
@@ -17,7 +22,7 @@
             content="width=device-width, initial-scale=1.0"
     />
 
-    <title>ProfessorAI</title>
+    <title>Professor AI</title>
 </head>
 
 <body>

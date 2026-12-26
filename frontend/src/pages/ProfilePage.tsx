@@ -5,6 +5,7 @@ import type { Profile, LearningProfile } from "../api/profile";
 import { useProfileStore } from "../store/profileStore";
 import { errorMessage } from "../api/axios";
 import PageHeader from "../components/ui/PageHeader";
+
 const labels: Record<keyof Profile, string> = {
   nickname: "昵称",
   major: "专业",
@@ -14,6 +15,7 @@ const labels: Record<keyof Profile, string> = {
   strengths: "擅长领域",
   weaknesses: "薄弱领域",
 };
+
 const placeholders: Record<keyof Profile, string> = {
   nickname: "希望老师怎样称呼你",
   major: "例如：计算机科学",
@@ -23,6 +25,7 @@ const placeholders: Record<keyof Profile, string> = {
   strengths: "例如：数学、编程",
   weaknesses: "例如：概率与统计",
 };
+
 export default function ProfilePage() {
   const profile = useProfileStore((state) => state.profile);
   const setProfile = useProfileStore((state) => state.setProfile);
@@ -38,38 +41,47 @@ export default function ProfilePage() {
   const lock = useRef(false);
   const aiRevision = useRef(0);
   const manualRevision = useRef(0);
+
   const refreshLearning = useCallback(() => {
     const revision = ++aiRevision.current;
     return getLearningProfile()
       .then((data) => {
-        if (active.current && revision === aiRevision.current)
+        if (active.current && revision === aiRevision.current) {
           setLearning(data.profile);
+        }
       })
-      .catch((error) => {
-        if (active.current && revision === aiRevision.current)
-          setAiError(errorMessage(error));
+      .catch((err) => {
+        if (active.current && revision === aiRevision.current) {
+          setAiError(errorMessage(err));
+        }
       })
       .finally(() => {
-        if (active.current && revision === aiRevision.current)
+        if (active.current && revision === aiRevision.current) {
           setAiLoading(false);
+        }
       });
   }, []);
+
   const loadProfile = useCallback(() => {
     const revision = ++manualRevision.current;
     return getProfile()
       .then((data) => {
-        if (active.current && revision === manualRevision.current)
+        if (active.current && revision === manualRevision.current) {
           setProfile(data);
+        }
       })
-      .catch((error) => {
-        if (active.current && revision === manualRevision.current)
-          setError(errorMessage(error));
+      .catch((err) => {
+        if (active.current && revision === manualRevision.current) {
+          setError(errorMessage(err));
+        }
       })
       .finally(() => {
-        if (active.current && revision === manualRevision.current)
+        if (active.current && revision === manualRevision.current) {
           setLoading(false);
+        }
       });
   }, [setProfile]);
+
   useEffect(() => {
     const aiCounter = aiRevision;
     const manualCounter = manualRevision;
@@ -82,6 +94,7 @@ export default function ProfilePage() {
       manualCounter.current++;
     };
   }, [loadProfile, refreshLearning]);
+
   async function save() {
     if (!profile || lock.current || loading) return;
     lock.current = true;
@@ -91,33 +104,36 @@ export default function ProfilePage() {
     try {
       await updateProfile(profile);
       if (active.current) setMessage("学习偏好已保存，将用于后续课程。");
-    } catch (error) {
-      if (active.current) setError(errorMessage(error));
+    } catch (err) {
+      if (active.current) setError(errorMessage(err));
     } finally {
       lock.current = false;
       if (active.current) setBusy(false);
     }
   }
+
   return (
     <main className="formPage">
       <PageHeader
         title="学习资料"
+        eyebrow="LEARNER PROFILE"
         description="告诉老师你的偏好，让讲解更适合你。"
       >
         <span className="pageIcon">
-          <UserRound size={30} />
+          <UserRound size={22} />
         </span>
       </PageHeader>
+
       <div className="profileGrid">
         <section className="glassCard profileCard">
           <div className="cardHeading">
-            <UserRound size={20} />
+            <UserRound size={18} />
             <h2>我的学习偏好</h2>
           </div>
           <p className="muted">由你填写，用于后续课程的个性化讲解。</p>
           {loading && (
             <p className="inlineStatus" role="status">
-              <LoaderCircle className="spin" size={16} />
+              <LoaderCircle className="spin" size={15} />
               正在读取资料…
             </p>
           )}
@@ -140,9 +156,10 @@ export default function ProfilePage() {
           </fieldset>
           {error && (
             <div className="notice error" role="alert">
-              {error}
+              {error}{" "}
               {!loading && (
                 <button
+                  type="button"
                   className="textButton"
                   onClick={() => {
                     setLoading(true);
@@ -160,24 +177,29 @@ export default function ProfilePage() {
               {message}
             </p>
           )}
-          <button
-            className="primaryButton"
-            disabled={!profile || busy || loading}
-            onClick={() => void save()}
-          >
-            {busy ? (
-              <LoaderCircle className="spin" size={17} />
-            ) : (
-              <Save size={17} />
-            )}
-            {busy ? "正在保存…" : "保存学习偏好"}
-          </button>
+          <div>
+            <button
+              type="button"
+              className="primaryButton"
+              disabled={!profile || busy || loading}
+              onClick={() => void save()}
+            >
+              {busy ? (
+                <LoaderCircle className="spin" size={16} />
+              ) : (
+                <Save size={16} />
+              )}
+              {busy ? "正在保存…" : "保存学习偏好"}
+            </button>
+          </div>
         </section>
+
         <section className="glassCard profileCard">
           <div className="cardHeading">
-            <Brain size={20} />
+            <Brain size={18} />
             <h2>学习画像</h2>
             <button
+              type="button"
               className="iconButton"
               aria-label="刷新学习画像"
               disabled={aiLoading}
@@ -187,7 +209,7 @@ export default function ProfilePage() {
                 void refreshLearning();
               }}
             >
-              <RefreshCw size={17} className={aiLoading ? "spin" : ""} />
+              <RefreshCw size={16} className={aiLoading ? "spin" : ""} />
             </button>
           </div>
           <p className="muted">
@@ -205,24 +227,38 @@ export default function ProfilePage() {
           )}
           {learning ? (
             <>
-              <ProfileTags title="已掌握" values={learning.mastered} />
-              <ProfileTags title="待巩固" values={learning.weak} />
-              <ProfileTags title="常见误解" values={learning.misconceptions} />
-              <dl className="learningFacts">
-                <dt>建议难度</dt>
-                <dd>{learning.difficulty || "尚无证据"}</dd>
-                <dt>教学速度</dt>
-                <dd>{learning.teaching_speed || "尚无证据"}</dd>
-                <dt>学习方式</dt>
-                <dd>{learning.learning_style || "尚无证据"}</dd>
-                <dt>偏好案例</dt>
-                <dd>{learning.preferred_examples || "尚无证据"}</dd>
+              <dl className="learningFactsGrid">
+                <div className="learningFactTile">
+                  <dt>建议难度</dt>
+                  <dd>{learning.difficulty || "尚无证据"}</dd>
+                </div>
+                <div className="learningFactTile">
+                  <dt>教学速度</dt>
+                  <dd>{learning.teaching_speed || "尚无证据"}</dd>
+                </div>
+                <div className="learningFactTile">
+                  <dt>学习方式</dt>
+                  <dd>{learning.learning_style || "尚无证据"}</dd>
+                </div>
+                <div className="learningFactTile">
+                  <dt>偏好案例</dt>
+                  <dd>{learning.preferred_examples || "尚无证据"}</dd>
+                </div>
               </dl>
+              <ProfileTags title="已掌握" values={learning.mastered} tone="isMastered" />
+              <ProfileTags title="待巩固" values={learning.weak} tone="isWeak" />
+              <ProfileTags
+                title="常见误解"
+                values={learning.misconceptions}
+                tone="isMisconception"
+              />
             </>
           ) : (
             !aiLoading && (
               <div className="emptyState compact">
-                <Brain size={32} />
+                <span className="emptyIcon">
+                  <Brain size={22} />
+                </span>
                 <h3>画像将在学习中逐渐形成</h3>
                 <p>先完成几次问答或练习，老师就能了解你的掌握情况。</p>
               </div>
@@ -233,11 +269,20 @@ export default function ProfilePage() {
     </main>
   );
 }
-function ProfileTags({ title, values }: { title: string; values: string[] }) {
+
+function ProfileTags({
+  title,
+  values,
+  tone,
+}: {
+  title: string;
+  values: string[];
+  tone: "isMastered" | "isWeak" | "isMisconception";
+}) {
   return (
     <div className="profileTagGroup">
       <h3>{title}</h3>
-      <div className="tagList">
+      <div className={`tagList ${tone}`}>
         {values.length ? (
           values.map((value, index) => (
             <span className="tag" key={index}>

@@ -3,9 +3,9 @@ import { Link } from "react-router-dom";
 import {
   BookOpen,
   Target,
-  Sparkles,
   LoaderCircle,
   CheckCircle2,
+  Plus,
 } from "lucide-react";
 import { useLectureStore } from "../store/lectureStore";
 import { useHistoryStore } from "../store/historyStore";
@@ -15,11 +15,13 @@ import LectureService from "../services/lectureService";
 import SettingsService from "../services/settingsService";
 import PageHeader from "../components/ui/PageHeader";
 import RichText from "../components/ui/RichText";
+
 const difficulties: Record<string, string> = {
   easy: "基础",
   medium: "进阶",
   hard: "挑战",
 };
+
 export default function PracticePage() {
   const lectureId = useLectureStore((state) => state.id);
   const title = useLectureStore((state) => state.title);
@@ -31,11 +33,21 @@ export default function PracticePage() {
   const session = usePracticeStore(
     (state) => state.sessions[lectureId] || emptyPractice,
   );
-  const { practice, answers, result, busy, error, notice, status: practiceStatus, loaded } = session;
+  const {
+    practice,
+    answers,
+    result,
+    busy,
+    error,
+    notice,
+    status: practiceStatus,
+    loaded,
+  } = session;
   const canGradeInWeb =
     settings.provider === "ollama"
       ? Boolean(settings.model.trim())
       : Boolean(settings.hasApiKey && settings.model.trim());
+
   useEffect(() => {
     let active = true;
     SettingsService.load()
@@ -47,23 +59,32 @@ export default function PracticePage() {
       active = false;
     };
   }, []);
+
   useEffect(() => {
-    if (selectedId && useLectureStore.getState().id !== selectedId)
+    if (selectedId && useLectureStore.getState().id !== selectedId) {
       void LectureService.load(selectedId);
+    }
     return () => LectureService.cancelLoad();
   }, [selectedId]);
+
   const answered =
     practice?.questions.filter((q) => answers[q.id]?.trim()).length || 0;
   const ready = Boolean(lectureId && status === "completed" && !loading);
+
   useEffect(() => {
     if (ready && lectureId && !loaded && !practice && !busy) {
       void usePracticeStore.getState().loadLatest(lectureId);
     }
   }, [ready, lectureId, loaded, practice, busy]);
+
+  const circumference = 2 * Math.PI * 34;
+  const scoreRatio = result ? Math.min(1, Math.max(0, result.score / 100)) : 0;
+
   return (
     <main className="formPage">
       <PageHeader
         title="课后练习"
+        eyebrow="LEARNING CHECK"
         description={
           title
             ? `围绕「${title}」，把理解变成掌握。`
@@ -71,9 +92,10 @@ export default function PracticePage() {
         }
       >
         <span className="pageIcon">
-          <Target size={30} />
+          <Target size={22} />
         </span>
       </PageHeader>
+
       {loading && (
         <p className="notice" role="status">
           正在加载课程…
@@ -84,9 +106,12 @@ export default function PracticePage() {
           {loadError}
         </p>
       )}
+
       {!ready && !loading && (
         <section className="glassCard emptyState">
-          <BookOpen size={36} />
+          <span className="emptyIcon">
+            <BookOpen size={24} />
+          </span>
           <h2>先选择一节已完成的课程</h2>
           <p>练习将根据课程内容生成，帮助你巩固知识。</p>
           <Link className="secondaryButton" to="/lecture">
@@ -94,6 +119,7 @@ export default function PracticePage() {
           </Link>
         </section>
       )}
+
       {ready && (
         <section className="glassCard practiceSummary">
           <div>
@@ -108,6 +134,7 @@ export default function PracticePage() {
             </p>
           </div>
           <button
+            type="button"
             className="primaryButton"
             disabled={Boolean(busy) || Boolean(practice && !result) || !canGradeInWeb}
             title={
@@ -118,9 +145,9 @@ export default function PracticePage() {
             onClick={() => void usePracticeStore.getState().generate(lectureId)}
           >
             {busy === "generate" ? (
-              <LoaderCircle className="spin" size={17} />
+              <LoaderCircle className="spin" size={16} />
             ) : (
-              <Sparkles size={17} />
+              <Plus size={16} />
             )}
             {busy === "generate"
               ? "正在生成…"
@@ -130,6 +157,37 @@ export default function PracticePage() {
           </button>
         </section>
       )}
+
+      {ready && practice && practice.questions.length > 0 && (
+        <nav className="practiceNavStrip" aria-label="题目快速导航">
+          <div className="practiceNavPills">
+            {practice.questions.map((q, i) => {
+              const grade = result?.questions.find((g) => g.question_id === q.id);
+              const hasAnswer = Boolean(answers[q.id]?.trim());
+              const isLow = grade !== undefined && grade.score < 60;
+              return (
+                <button
+                  key={q.id}
+                  type="button"
+                  className={`practiceNavPill${isLow ? " isLowScore" : hasAnswer || grade ? " isAnswered" : ""}`}
+                  title={`跳至第 ${i + 1} 题`}
+                  onClick={() =>
+                    document
+                      .getElementById(`practice-q-${q.id}`)
+                      ?.scrollIntoView({ behavior: "smooth", block: "start" })
+                  }
+                >
+                  {String(i + 1).padStart(2, "0")}
+                </button>
+              );
+            })}
+          </div>
+          <span className="muted tabular">
+            已完成 {answered} / {practice.questions.length}
+          </span>
+        </nav>
+      )}
+
       {error && (
         <p className="notice error" role="alert">
           {error}
@@ -137,29 +195,60 @@ export default function PracticePage() {
       )}
       {!result && (notice || practiceStatus === "pending_review") && (
         <p className="notice" role="status">
-          {notice || "答案已保存，可在 Codex / AGY 中让助教批改；批改完成后本页会自动刷新成绩单。"}
+          {notice ||
+            "答案已保存，可在 Codex / AGY 中让助教批改；批改完成后本页会自动刷新成绩单。"}
         </p>
       )}
+
       {result && (
         <section className="glassCard scoreSummary" role="status">
-          <div className="scoreValue">
-            {result.score}
-            <span> / 100</span>
+          <div className="scoreRingWrap">
+            <svg width="82" height="82" viewBox="0 0 82 82" aria-hidden="true">
+              <circle
+                cx="41"
+                cy="41"
+                r="34"
+                fill="none"
+                stroke="var(--pai-line-strong)"
+                strokeWidth="5.5"
+              />
+              <circle
+                cx="41"
+                cy="41"
+                r="34"
+                fill="none"
+                stroke="var(--pai-accent)"
+                strokeWidth="5.5"
+                strokeDasharray={circumference}
+                strokeDashoffset={circumference * (1 - scoreRatio)}
+                strokeLinecap="round"
+                transform="rotate(-90 41 41)"
+              />
+            </svg>
+            <div className="scoreValue">
+              {result.score}
+              <span> / 100</span>
+            </div>
           </div>
           <div>
             <h2>
-              <CheckCircle2 size={20} />
+              <CheckCircle2 size={19} />
               {result.passed ? "本轮练习已通过" : "复习一下，再接再厉"}
             </h2>
             <RichText>{result.explanation}</RichText>
           </div>
         </section>
       )}
+
       {ready &&
         practice?.questions.map((q, i) => {
           const grade = result?.questions.find((g) => g.question_id === q.id);
           return (
-            <section className="glassCard questionCard" key={q.id}>
+            <section
+              className="glassCard questionCard"
+              id={`practice-q-${q.id}`}
+              key={q.id}
+            >
               <div className="questionMeta">
                 <span className="questionNumber">
                   {String(i + 1).padStart(2, "0")}
@@ -199,6 +288,7 @@ export default function PracticePage() {
             </section>
           );
         })}
+
       {ready && practice && !result && (
         <div className="submitBar">
           <p className="muted">
@@ -213,9 +303,11 @@ export default function PracticePage() {
                   type="button"
                   className="secondaryButton"
                   disabled={Boolean(busy)}
-                  onClick={() => void usePracticeStore.getState().saveForExternalReview(lectureId)}
+                  onClick={() =>
+                    void usePracticeStore.getState().saveForExternalReview(lectureId)
+                  }
                 >
-                  {busy === "save" && <LoaderCircle className="spin" size={17} />}
+                  {busy === "save" && <LoaderCircle className="spin" size={16} />}
                   {busy === "save" ? "正在保存…" : "交由外部大脑批改"}
                 </button>
                 <button
@@ -224,7 +316,7 @@ export default function PracticePage() {
                   disabled={Boolean(busy)}
                   onClick={() => void usePracticeStore.getState().submit(lectureId)}
                 >
-                  {busy === "submit" && <LoaderCircle className="spin" size={17} />}
+                  {busy === "submit" && <LoaderCircle className="spin" size={16} />}
                   {busy === "submit" ? "正在批改…" : "提交全部答案"}
                 </button>
               </>
@@ -233,9 +325,11 @@ export default function PracticePage() {
                 type="button"
                 className="primaryButton"
                 disabled={Boolean(busy)}
-                onClick={() => void usePracticeStore.getState().saveForExternalReview(lectureId)}
+                onClick={() =>
+                  void usePracticeStore.getState().saveForExternalReview(lectureId)
+                }
               >
-                {busy === "save" && <LoaderCircle className="spin" size={17} />}
+                {busy === "save" && <LoaderCircle className="spin" size={16} />}
                 {busy === "save"
                   ? "正在保存…"
                   : practiceStatus === "pending_review"
@@ -246,6 +340,7 @@ export default function PracticePage() {
           </div>
         </div>
       )}
+
       {practice && (
         <p className="fieldHint">
           练习题目、已保存答案与批改成绩均已保存在本地数据库中，刷新页面不会丢失。

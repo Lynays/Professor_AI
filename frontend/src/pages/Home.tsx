@@ -4,16 +4,17 @@ import {
   Cloud,
   Monitor,
   ArrowRight,
-  Sparkles,
+  Cpu,
   LoaderCircle,
-  BookOpen,
+  Menu,
 } from "lucide-react";
 import { defaultSettings, useSettingsStore } from "../store/settingsStore";
 import type { ModelProvider } from "../store/settingsStore";
 import SettingsService from "../services/settingsService";
 import { errorMessage } from "../api/axios";
 import ThemeSwitcher from "../components/ui/ThemeSwitcher";
-import { useAppearanceStore } from "../store/appearanceStore";
+import BrandEmblem from "../components/ui/BrandEmblem";
+import { useAppShell } from "../layouts/appShellContext";
 
 const providers = {
   openrouter: {
@@ -26,7 +27,7 @@ const providers = {
   },
   gemini: {
     name: "Google AI Studio",
-    icon: Sparkles,
+    icon: Cpu,
     modelLabel: "Gemini 模型名称",
     keyLabel: "Gemini API Key",
     example: "例如 gemini-4-hydrogen",
@@ -40,15 +41,27 @@ const providers = {
     example: "例如 llama3.2:latest",
     hint: "请先启动本机 Ollama，并填写已安装的模型名称。",
   },
-} satisfies Record<ModelProvider, { name: string; icon: typeof Cloud; modelLabel: string; keyLabel: string; example: string; hint: string }>;
+} satisfies Record<
+  ModelProvider,
+  {
+    name: string;
+    icon: typeof Cloud;
+    modelLabel: string;
+    keyLabel: string;
+    example: string;
+    hint: string;
+  }
+>;
 
 export default function Home() {
   const navigate = useNavigate();
-  const scholar = useAppearanceStore((state) => state.theme === "scholar");
+  const { insideShell, openMobileNav } = useAppShell();
   const saved = useSettingsStore((state) => state.settings);
   const update = useSettingsStore((state) => state.update);
   const [provider, setProvider] = useState(saved.provider);
-  const [models, setModels] = useState<Partial<Record<ModelProvider, string>>>({ [saved.provider]: saved.model });
+  const [models, setModels] = useState<Partial<Record<ModelProvider, string>>>({
+    [saved.provider]: saved.model,
+  });
   const [apiKey, setApiKey] = useState("");
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
@@ -58,6 +71,7 @@ export default function Home() {
   const model = models[provider] ?? "";
   const selected = providers[provider];
   const canReuseKey = provider === saved.provider && saved.hasApiKey;
+
   useEffect(() => {
     let active = true;
     SettingsService.load()
@@ -70,8 +84,8 @@ export default function Home() {
           setModels({ [configured.provider]: configured.model });
         }
       })
-      .catch((error) => {
-        if (active) setError(errorMessage(error));
+      .catch((err) => {
+        if (active) setError(errorMessage(err));
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -80,16 +94,19 @@ export default function Home() {
       active = false;
     };
   }, [update]);
+
   function edited() {
     dirty.current = true;
     setError("");
   }
+
   function switchProvider(next: ModelProvider) {
     if (next === provider) return;
     edited();
     setProvider(next);
     setApiKey("");
   }
+
   async function save() {
     if (lock.current) return;
     const modelName = model.trim();
@@ -105,45 +122,73 @@ export default function Home() {
     setSaving(true);
     setError("");
     try {
-      await SettingsService.save({ provider, model: modelName, apiKey: apiKey.trim() });
-      update({ provider, model: modelName, hasApiKey: Boolean(selected.keyLabel) });
+      await SettingsService.save({
+        provider,
+        model: modelName,
+        apiKey: apiKey.trim(),
+      });
+      update({
+        provider,
+        model: modelName,
+        hasApiKey: Boolean(selected.keyLabel),
+      });
       setApiKey("");
       navigate("/lecture");
-    } catch (error) {
-      setError(errorMessage(error));
+    } catch (err) {
+      setError(errorMessage(err));
     } finally {
       lock.current = false;
       setSaving(false);
     }
   }
+
   return (
     <main className="homeContainer">
       <section className="homeCard">
         <div className="homeAppearance">
-          <span>选择你的学习氛围</span>
-          <ThemeSwitcher />
+          <div style={{ display: "inline-flex", alignItems: "center", gap: "8px" }}>
+            {insideShell && (
+              <button
+                type="button"
+                className="iconButton mobileOnlyBtn"
+                aria-label="打开课程目录"
+                onClick={openMobileNav}
+              >
+                <Menu size={17} />
+              </button>
+            )}
+            <span>模型与授课环境</span>
+          </div>
+          {!insideShell && <ThemeSwitcher compact />}
         </div>
+
         <div className="brandMark">
-          {scholar ? <BookOpen size={26} /> : <Sparkles size={26} />}
+          <BrandEmblem size={20} />
         </div>
-        <span className="eyebrow">{scholar ? "THE READING ROOM" : "PERSONALIZED LEARNING"}</span>
+        <span className="eyebrow">MODEL SETTINGS · PROFESSOR AI</span>
         <h1>Professor AI</h1>
         <p className="homeIntro">
-          {scholar ? "读有所思，学有所获。" : "让每一次学习，都有适合你的讲解。"}
-          <br />
-          {scholar ? "为你的好奇心，留一间安静的书斋。" : "配置模型，开启你的专属课堂。"}
+          配置网页端直连模型以生成课程与批改练习；若仅通过 Codex / AGY 外部大脑授课，可直接进入课堂。
         </p>
+
         <div className="modeSwitch" role="group" aria-label="模型服务商">
           {(Object.keys(providers) as ModelProvider[]).map((id) => {
             const { name, icon: Icon } = providers[id];
             return (
-              <button key={id} aria-pressed={provider === id} disabled={saving} onClick={() => switchProvider(id)}>
-                <Icon size={17} />
+              <button
+                key={id}
+                type="button"
+                aria-pressed={provider === id}
+                disabled={saving}
+                onClick={() => switchProvider(id)}
+              >
+                <Icon size={15} />
                 {name}
               </button>
             );
           })}
         </div>
+
         <fieldset disabled={saving} className="fieldStack">
           {selected.keyLabel && (
             <label htmlFor="apiKey">
@@ -154,7 +199,10 @@ export default function Home() {
                 autoComplete="off"
                 placeholder={canReuseKey ? "已配置，留空继续使用" : "输入你的 API Key"}
                 value={apiKey}
-                onChange={(e) => { edited(); setApiKey(e.target.value); }}
+                onChange={(e) => {
+                  edited();
+                  setApiKey(e.target.value);
+                }}
               />
             </label>
           )}
@@ -165,7 +213,10 @@ export default function Home() {
               list={provider === "openrouter" ? "openRouterModels" : undefined}
               placeholder={selected.example}
               value={model}
-              onChange={(e) => { edited(); setModels({ ...models, [provider]: e.target.value }); }}
+              onChange={(e) => {
+                edited();
+                setModels({ ...models, [provider]: e.target.value });
+              }}
             />
           </label>
           <datalist id="openRouterModels">
@@ -174,10 +225,9 @@ export default function Home() {
             <option value="google/gemini-2.5-pro" />
             <option value="deepseek/deepseek-r1" />
           </datalist>
-          <p className="fieldHint">
-            {selected.hint}
-          </p>
+          <p className="fieldHint">{selected.hint}</p>
         </fieldset>
+
         {loading && (
           <p className="inlineStatus" role="status">
             <LoaderCircle size={15} className="spin" />
@@ -189,18 +239,21 @@ export default function Home() {
             {error}
           </p>
         )}
+
         <button
+          type="button"
           className="primaryButton"
           disabled={saving || loading || !model.trim()}
           onClick={() => void save()}
         >
           {saving ? (
-            <LoaderCircle className="spin" size={18} />
+            <LoaderCircle className="spin" size={17} />
           ) : (
-            <ArrowRight size={18} />
+            <ArrowRight size={17} />
           )}
           {saving ? "正在保存…" : "保存并进入课堂"}
         </button>
+
         <Link className="quietLink" to="/lecture">
           返回已有课程
         </Link>

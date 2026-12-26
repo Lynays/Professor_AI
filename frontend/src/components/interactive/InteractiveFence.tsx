@@ -4,6 +4,7 @@ import type { Components } from "react-markdown";
 import type { Element, RootContent } from "hast";
 import InteractiveBlock from "./InteractiveBlock";
 import InteractiveVisual from "./InteractiveVisual";
+import CodeBlock from "../markdown/CodeBlock";
 
 function extractText(node: Element | RootContent): string {
   if (node.type === "text") return node.value;
@@ -13,9 +14,7 @@ function extractText(node: Element | RootContent): string {
   return "";
 }
 
-function getInteractiveFence(
-  node?: Element,
-): { lang: "interactive-block" | "interactive-visual" | "interactive"; code: string } | null {
+function inspectCodeFence(node?: Element): { lang: string; code: string } | null {
   if (!node || !Array.isArray(node.children)) return null;
   const codeNode = node.children.find(
     (child): child is Element =>
@@ -29,35 +28,44 @@ function getInteractiveFence(
       ? rawClassName.split(/\s+/)
       : [];
   const langClass = classes.find((cls) => cls.startsWith("language-"));
-  if (!langClass) return null;
-  const lang = langClass.slice("language-".length).toLowerCase();
-  if (
-    lang !== "interactive-block" &&
-    lang !== "interactive-visual" &&
-    lang !== "interactive"
-  ) {
-    return null;
-  }
+  const lang = langClass ? langClass.slice("language-".length).toLowerCase() : "";
   return {
     lang,
     code: extractText(codeNode).replace(/\n$/, ""),
   };
 }
 
-const InteractiveFence: NonNullable<Components["pre"]> = ({node, children, ...props}) => {
+const InteractiveFence: NonNullable<Components["pre"]> = ({ node, children, ...props }) => {
   const blocks = useContext(VisualManifest);
-  const fence = getInteractiveFence(node);
+  const fence = inspectCodeFence(node);
   if (!fence) return <pre {...props}>{children}</pre>;
-  const native = fence.lang === "interactive-block" ||
+
+  if (
+    fence.lang !== "interactive-block" &&
+    fence.lang !== "interactive-visual" &&
+    fence.lang !== "interactive"
+  ) {
+    return <CodeBlock language={fence.lang} code={fence.code} />;
+  }
+
+  const native =
+    fence.lang === "interactive-block" ||
     (fence.lang === "interactive" && fence.code.trimStart().startsWith("{"));
   // mdast end positions are exclusive. An unclosed fence may end at column 1 of the next line.
   const end = node?.position?.end;
   const endLine = end && end.line - (end.column === 1 ? 1 : 0);
-  const block = blocks.find(item => item.start_line === node?.position?.start.line &&
-    item.end_line === endLine && item.kind === (native ? "block" : "visual"));
+  const block = blocks.find(
+    (item) =>
+      item.start_line === node?.position?.start.line &&
+      item.end_line === endLine &&
+      item.kind === (native ? "block" : "visual"),
+  );
   const key = block?.source.block_id ?? fence.code;
-  return native ? <InteractiveBlock key={key} code={fence.code} block={block}/>
-    : <InteractiveVisual key={key} code={fence.code} block={block}/>;
+  return native ? (
+    <InteractiveBlock key={key} code={fence.code} block={block} />
+  ) : (
+    <InteractiveVisual key={key} code={fence.code} block={block} />
+  );
 };
 
 export default InteractiveFence;
