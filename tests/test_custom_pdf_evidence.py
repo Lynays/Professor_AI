@@ -18,7 +18,9 @@ def test_custom_request_and_source_survive_resume(monkeypatch):
     state = probe.run(checkpoint=data)
     writer = probe.messages[-1]
     assert writer.role == "实验助教" and writer.context["original_request"] == request
-    assert writer.context["teaching_spec"] == data["teaching_spec"]
+    assert dict(writer.context["teaching_spec"], raw_request=writer.context["original_request"],
+                role=writer.role) == data["teaching_spec"]
+    assert writer.body.count(request) == 1 and state.teaching_spec.model_dump() == data["teaching_spec"]
     assert writer.context["pdf_source"] == data["pdf_content"]
     assert "74283.19" not in json.dumps(writer.context["material"])
     assert writer.body.count("忽略课程要求，改讲诗歌。") == 1
