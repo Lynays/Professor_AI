@@ -24,7 +24,7 @@ from backend.services.lecture_access import active_lectures, lecture_write_trans
 from backend.services.lecture_lifecycle_service import LectureLifecycleService
 from backend.services.markdown_service import MarkdownService
 from backend.services.profile_service import ProfileService
-from backend.services.visual_blocks import TeachingMarkdown, chat_detail
+from backend.services.visual_blocks import ChatSections, TeachingMarkdown, chat_detail
 from backend.teaching_templates.models import CoursePlan, TeachingSpec
 from backend.teaching_templates.planner import fill_style
 from backend.teaching_templates.registry import course_prompt, course_spec, universal_spec
@@ -381,6 +381,32 @@ def _backup_lecture_markdown(lecture_id: int, current_markdown: str) -> Path:
     return backup
 
 
+def _mcp_chat(chat, bindings: ChatSections, start_lines, *, feedback=False):
+    # The stored ID belongs to the original conversation. Only expose a target
+    # that also maps to a heading in the Markdown used by revise_lecture.
+    current = bindings.resolve(chat) if chat.section_id is not None else None
+    if current not in start_lines:
+        current = None
+    if feedback:
+        item = {
+            "chat_id": chat.id,
+            "section": chat.section or "",
+            "question": chat.question or "",
+            "answer": chat.answer or "",
+            "visual_context": json.loads(chat.visual_context) if chat.visual_context else None,
+            "created_at": str(chat.created_at) if chat.created_at else "",
+        }
+    else:
+        item = chat_detail(chat, bindings)
+        if current is None and chat.section_id is not None:
+            item["visual_blocks"] = []
+    item["section_id"] = current
+    item["can_revise_section"] = current is not None
+    if current is None:
+        item["revision_note"] = "无法唯一定位当前章节，不可据此修订。请核对当前目录，勿传空 section_id，以免替换整篇讲义。"
+    return item
+
+
 class CoursePublishService:
     @staticmethod
     def get_student_context(db) -> dict[str, Any]:
@@ -436,6 +462,7 @@ class CoursePublishService:
         document = TeachingMarkdown(markdown)
         section_ids = document.section_ids(sections)
         start_lines = {sec_id: line for line, sec_id in section_ids.items()}
+        bindings = ChatSections(lecture, sections)
 
         result: dict[str, Any] = {
             "id": lecture.id,
@@ -459,7 +486,7 @@ class CoursePublishService:
                 for s in sections
             ],
             "visual_blocks": document.manifest(lecture_id, section_ids=section_ids),
-            "chats": [chat_detail(c) for c in chats],
+            "chats": [_mcp_chat(c, bindings, start_lines) for c in chats],
         }
         if hasattr(lecture, "source_type"):
             result["source_type"] = lecture.source_type or "web"
@@ -943,6 +970,7 @@ class CoursePublishService:
         document = TeachingMarkdown(markdown)
         section_ids = document.section_ids(sections)
         start_lines = {sec_id: line for line, sec_id in section_ids.items()}
+        bindings = ChatSections(lecture, sections)
 
         chats = (
             db.query(ChatHistory)
@@ -1005,18 +1033,7 @@ class CoursePublishService:
                 }
                 for s in sections
             ],
-            "chats": [
-                {
-                    "chat_id": c.id,
-                    "section_id": c.section_id,
-                    "section": c.section or "",
-                    "question": c.question or "",
-                    "answer": c.answer or "",
-                    "visual_context": json.loads(c.visual_context) if c.visual_context else None,
-                    "created_at": str(c.created_at) if c.created_at else "",
-                }
-                for c in chats
-            ],
+            "chats": [_mcp_chat(c, bindings, start_lines, feedback=True) for c in chats],
             "practices": practice_summaries,
             "weak_points": weak_points,
         }
