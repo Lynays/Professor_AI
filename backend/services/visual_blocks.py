@@ -256,11 +256,33 @@ class TeachingMarkdown:
 class ChatSections:
     """Current section identity for chat history and assistant figures, scoped to one read."""
 
+    PATH_PREFIX = "<!-- professor-ai:section-path -->\n"
+
     def __init__(self, lecture, sections):
         self.lecture = lecture
         self.ids = defaultdict(list)
+        parents = []
+        paths = {}
         for section in sections:
             self.ids[section.title].append(section.id)
+            while parents and parents[-1].level >= section.level:
+                parents.pop()
+            parents.append(section)
+            paths[section.id] = "\n".join(f"{'#' * s.level} {s.title}" for s in parents)
+        # Rollback can reuse both an ID and a title without making a backup.
+        # For repeated titles keep only the heading trail in ChatHistory.markdown.
+        # Even the trail may repeat, in which case it is local to this revision.
+        counts = Counter(paths.values())
+        self.snapshots = {}
+        for ids in self.ids.values():
+            if len(ids) < 2:
+                continue
+            for section_id in ids:
+                path = paths[section_id]
+                if counts[path] > 1:
+                    path = f"<!-- revision {lecture.lifecycle_revision} section {section_id} -->\n{path}"
+                self.snapshots[section_id] = self.PATH_PREFIX + path
+        self.by_snapshot = {path: key for key, path in self.snapshots.items()}
         self._counts = {}
 
     @cached_property
@@ -274,6 +296,12 @@ class ChatSections:
                            for p in paths), reverse=True)
         except (OSError, ValueError):
             return []
+
+    @property
+    def can_match_unmarked_duplicates(self):
+        # Rollback increments the revision without saving a backup. If the
+        # timeline is incomplete, an old ID and repeated title prove nothing.
+        return self.lecture.lifecycle_revision <= len(self.revisions)
 
     def cutoff(self, title, oldest):
         # Each backup describes the outline immediately before its UTC timestamp.
@@ -296,6 +324,11 @@ class ChatSections:
     def resolve(self, chat):
         ids = self.ids[chat.section]
         if not ids or chat.lecture_id != self.lecture.id:
+            return None
+        if (chat.markdown or "").startswith(self.PATH_PREFIX):
+            section_id = self.by_snapshot.get(chat.markdown)
+            return section_id if section_id in ids else None
+        if len(ids) > 1 and not self.can_match_unmarked_duplicates:
             return None
         if not self.revisions or (chat.created_at and chat.created_at >= self.revisions[0][0]):
             return chat.section_id if chat.section_id in ids else None

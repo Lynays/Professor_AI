@@ -261,6 +261,91 @@ def test_reopened_assistant_graph_tracks_its_chapter(gemini_system, monkeypatch,
         assert json.loads(rows[1].visual_context)["state"] == state
 
 
+def rollback_example(client, course):
+    mcp = create_mcp_server()
+
+    def change(tool, **kwargs):
+        result = _parse_tool_result(asyncio.run(mcp.call_tool(tool, dict(lecture_id=course, **kwargs))))
+        assert result["ok"]
+        return result
+
+    reordered = change("revise_lecture", markdown=INTRO + MERGE + BUBBLE)
+    assert reordered["revised"]
+    question = dict(lecture_id=course, section_id=9, question="演示冒泡", request_id="before-rollback")
+    answer = client.post("/api/chat", json=question).json()
+    assert answer["visual_blocks"][0]["section_id"] == 9
+    rolled = change("rollback_lecture_revision")
+    assert rolled["rolled_back"] and rolled["restored_from"] == reordered["backup_filename"]
+    assert client.post("/api/chat", json=question).json() == answer
+    return answer
+
+
+INTRO = "# 算法\n## 目标\n学习。\n## 前提\n比较。\n## 背景\n数组。\n## 定义\n有序。\n"
+BUBBLE = "## 冒泡排序\n交换。\n### 例题\n相邻比较并交换。\n"
+MERGE = "## 归并排序\n分治。\n### 例题\n合并两个有序子列。\n"
+
+
+@providers
+def test_rollback_sibling_examples(gemini_system, monkeypatch, provider, model, host):
+    client, sessions, _ = gemini_system
+    course, prompts = generated_course(client, monkeypatch, provider, model, host, INTRO + BUBBLE + MERGE.rstrip())
+    answer = rollback_example(client, course)
+    detail = client.get(f"/api/lecture/{course}").json()
+    assert [s["id"] for s in detail["sections"] if s["title"] == "例题"] == [7, 9]
+    original = answer["visual_blocks"][0]
+    assert detail["chats"][0]["visual_blocks"] == [dict(original, section_id=7)]
+    assert len(prompts) == 1 and "相邻比较并交换" in prompts[0]
+    state = dict(summary="交换后", params=dict(array=[2, 4, 5], positions=[1, 2]), metrics=dict(step=2))
+    context = dict(version=1, kind="sandbox_state", source=original["source"], state=state)
+    follow = dict(lecture_id=course, question="为什么交换？", visual_context=context, request_id="follow")
+    for stale in (9, None):
+        assert client.post("/api/chat", json=dict(follow, section_id=stale)).status_code == 409
+    assert len(prompts) == 1
+    assert client.post("/api/chat", json=dict(lecture_id=course, section_id=9, question="归并追问")).is_success
+    assert "合并两个有序子列" in prompts[-1] and "演示冒泡" not in prompts[-1]
+    assert client.post("/api/chat", json=dict(lecture_id=course, section_id=7, question="冒泡追问")).is_success
+    assert "演示冒泡" in prompts[-1] and "归并追问" not in prompts[-1]
+    response = client.post("/api/chat", json=dict(follow, section_id=7))
+    assert response.is_success and response.json()["section_id"] == 7
+    assert "相邻比较并交换" in prompts[-1] and "合并两个有序子列" not in prompts[-1]
+    assert "冒泡追问" in prompts[-1] and "归并追问" not in prompts[-1]
+    assert json.dumps(state, ensure_ascii=False) in prompts[-1]
+    with sessions() as db:
+        rows = db.query(ChatHistory).filter_by(lecture_id=course).order_by(ChatHistory.id).all()
+        assert [r.section_id for r in rows] == [9, 9, 7, 7]
+        assert json.loads(rows[-1].visual_context)["source"] == original["source"]
+
+
+def test_rollback_rejects_unverifiable_duplicate_history(system, monkeypatch):
+    client, sessions, root = system
+    course = make_lecture(sessions, root, INTRO + BUBBLE + BUBBLE)
+    mcp = create_mcp_server()
+    revision = _parse_tool_result(asyncio.run(mcp.call_tool(
+        "revise_lecture", dict(lecture_id=course, markdown=INTRO + BUBBLE + BUBBLE.replace("相邻", "逐项")))))
+    assert revision["revised"]
+    calls = []
+    monkeypatch.setattr(AgentManager, "qa", lambda: FakeCrew(handler=lambda inputs: calls.append(inputs) or SORT))
+    body = dict(lecture_id=course, section_id=9, question="无法区分上级", request_id="before")
+    answer = client.post("/api/chat", json=body).json()
+    with sessions.begin() as db:
+        # A pre-fix row has no saved heading trail.
+        db.add(ChatHistory(lecture_id=course, section_id=9, section="例题", question="旧版本", answer=SORT))
+    result = _parse_tool_result(asyncio.run(mcp.call_tool(
+        "rollback_lecture_revision", dict(lecture_id=course, revision_filename=revision["backup_filename"]))))
+    assert result["rolled_back"]
+    chats = client.get(f"/api/lecture/{course}").json()["chats"]
+    assert [c["question"] for c in chats] == ["无法区分上级", "旧版本"]
+    assert all(not c["visual_blocks"] for c in chats)
+    assert client.post("/api/chat", json=body).json() == answer
+    state = dict(summary="交换后", params=dict(array=[2, 4, 5]), metrics=dict(step=2))
+    context = dict(version=1, kind="sandbox_state", source=answer["visual_blocks"][0]["source"], state=state)
+    assert client.post("/api/chat", json=dict(body, request_id="reject", visual_context=context)).status_code == 409
+    assert len(calls) == 1
+    for section in (7, 9):
+        assert client.post("/api/chat", json=dict(lecture_id=course, section_id=section, question="本版")).is_success
+        assert json.loads(calls[-1]["chat_history"]) == []
+
+
 def test_moved_history_filters_before_limit_and_stops_at_ambiguous_revision(system, monkeypatch):
     client, sessions, root = system
     original = "# 课程\n## 向量\n甲\n## 矩阵\n乙"

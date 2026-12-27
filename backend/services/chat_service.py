@@ -74,6 +74,16 @@ def section_history(history, chat_sections, section_id, title):
     # SQLite may reuse an ID for a different heading when revise_lecture rebuilds
     # the outline. Never match an ID alone or include an unscoped question.
     named = history.filter(ChatHistory.section == title, ChatHistory.section_id.is_not(None))
+    unmarked = ChatHistory.markdown.is_(None) | ~ChatHistory.markdown.startswith(ChatSections.PATH_PREFIX)
+    if section_id in chat_sections.snapshots:
+        match = ChatHistory.markdown == chat_sections.snapshots[section_id]
+        if chat_sections.can_match_unmarked_duplicates:
+            legacy = unmarked & (ChatHistory.section_id == section_id)
+            if chat_sections.revisions:
+                legacy &= ChatHistory.created_at >= chat_sections.revisions[0][0]
+            match |= legacy
+        return named.filter(match)
+    named = named.filter(unmarked)
     exact = named.filter_by(section_id=section_id)
     if not chat_sections.revisions:
         return exact
@@ -118,7 +128,7 @@ def prepare(db, lecture, section_id, question, visual_context):
               "visual_context": json.dumps(snapshot, ensure_ascii=False),
               "visual_rules": visual_rules(snapshot),
               "teaching_spec": course_spec(lecture.prompt).model_dump()}
-    return snapshot, inputs
+    return snapshot, inputs, chat_sections.snapshots.get(section_id)
 
 
 class ChatService:
@@ -130,7 +140,7 @@ class ChatService:
             _, replay = attempt.check(db)
             if replay is not None:
                 return replay, False
-        snapshot, inputs = prepare(db, lecture, section_id, question, visual_context)
+        snapshot, inputs, section_path = prepare(db, lecture, section_id, question, visual_context)
         if attempt:
             replay = attempt.acquire(db)
             if replay is not None:
@@ -153,7 +163,7 @@ class ChatService:
                         resolve_reference(db, lecture_id, section_id, visual_context, document, section_ids,
                                           ChatSections(current, sections))
                     record = ChatHistory(lecture_id=lecture_id, section=inputs["section_title"], section_id=section_id,
-                                         question=question, answer=answer,
+                                         question=question, answer=answer, markdown=section_path,
                                          visual_context=json.dumps(snapshot, ensure_ascii=False) if snapshot else None)
                     db.add(record)
                     db.flush()
