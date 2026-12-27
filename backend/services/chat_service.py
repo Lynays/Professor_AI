@@ -1,15 +1,13 @@
 from contextlib import nullcontext
-from datetime import datetime
 import json
 from fastapi import HTTPException
-from backend.config import settings
 from backend.database.models import LectureSection, ChatHistory
 from backend.models.visual_context import ELLIPSE, normalized_context
 from backend.runtime.agent_manager import AgentManager
 from backend.core.model_manager import ModelManager
 from backend.services.content_service import read_markdown
 from backend.services.chat_requests import ChatAttempt
-from backend.services.visual_blocks import TeachingMarkdown, chat_detail
+from backend.services.visual_blocks import ChatSections, TeachingMarkdown, chat_detail
 from backend.teaching_templates.registry import course_spec
 from backend.services.lecture_access import get_accessible_lecture, lecture_write_transaction
 
@@ -40,11 +38,12 @@ def visual_rules(snapshot):
     )
 
 
-def resolve_reference(db, lecture_id, section_id, context, document, section_ids):
+def resolve_reference(db, lecture_id, section_id, context, document, section_ids, chat_sections):
     source = context.source
     if source.kind == "assistant":
         record = db.query(ChatHistory).filter_by(id=source.chat_id, lecture_id=lecture_id).first()
-        blocks = TeachingMarkdown(record.answer).manifest(lecture_id, chat=record) if record else []
+        blocks = TeachingMarkdown(record.answer).manifest(
+            lecture_id, chat=record, chat_sections=chat_sections) if record else []
     else:
         blocks = document.manifest(lecture_id, section_ids=section_ids)
     for block in blocks:
@@ -71,45 +70,26 @@ def current_document(db, lecture):
     return document, sections, document.section_ids(sections)
 
 
-def section_history(history, lecture, sections, section_id, title):
+def section_history(history, chat_sections, section_id, title):
     # SQLite may reuse an ID for a different heading when revise_lecture rebuilds
     # the outline. Never match an ID alone or include an unscoped question.
     named = history.filter(ChatHistory.section == title, ChatHistory.section_id.is_not(None))
     exact = named.filter_by(section_id=section_id)
-    if not lecture.lifecycle_revision:
+    if not chat_sections.revisions:
         return exact
-
-    # Each MCP backup is the outline immediately BEFORE its UTC timestamp.
-    # Cross a revision only while the title identifies one section on both
-    # sides. Even the same ID + title can be misleading after duplicate moves.
-    paths = (settings.MARKDOWN_DIR / "revisions").glob(f"{lecture.id}_*.md")
-    try:
-        revisions = sorted(((datetime.strptime(p.stem, f"{lecture.id}_%Y%m%dT%H%M%S%fZ"), p)
-                            for p in paths), reverse=True)
-    except (OSError, ValueError):
-        return exact
-    if not revisions:
-        return exact
-    latest = revisions[0][0]
-    if sum(s.title == title for s in sections) != 1:
-        return exact.filter(ChatHistory.created_at >= latest)
-
+    latest = chat_sections.revisions[0][0]
     scoped = named.filter((ChatHistory.section_id == section_id) | (ChatHistory.created_at < latest))
-    for boundary, path in revisions:
-        if not scoped.filter(ChatHistory.created_at < boundary).with_entities(ChatHistory.id).first():
-            break
-        try:
-            old = TeachingMarkdown(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return scoped.filter(ChatHistory.created_at >= boundary)
-        if sum(h.title == title for h in old.headings) != 1:
-            return scoped.filter(ChatHistory.created_at >= boundary)
-    return scoped
+    oldest = scoped.with_entities(ChatHistory.created_at).order_by(ChatHistory.created_at).first()
+    if oldest is None:
+        return scoped
+    cutoff = chat_sections.cutoff(title, oldest[0]) if oldest[0] else latest
+    return scoped.filter(ChatHistory.created_at >= cutoff) if cutoff else scoped
 
 
 def prepare(db, lecture, section_id, question, visual_context):
     document, sections, section_ids = current_document(db, lecture)
-    snapshot = (resolve_reference(db, lecture.id, section_id, visual_context, document, section_ids)
+    chat_sections = ChatSections(lecture, sections)
+    snapshot = (resolve_reference(db, lecture.id, section_id, visual_context, document, section_ids, chat_sections)
                 if visual_context else None)
     content, title = document.text, "全课问答"
     if section_id is not None:
@@ -131,7 +111,7 @@ def prepare(db, lecture, section_id, question, visual_context):
             content, title = "\n".join(selected), section.title
     history = db.query(ChatHistory).filter_by(lecture_id=lecture.id)
     if section_id is not None:
-        history = section_history(history, lecture, sections, section_id, title)
+        history = section_history(history, chat_sections, section_id, title)
     history = history.order_by(ChatHistory.id.desc()).limit(10).all()
     inputs = {"lecture_content": content, "section_title": title, "question": question,
               "chat_history": json.dumps([recent_turn(h) for h in reversed(history)], ensure_ascii=False),
@@ -169,8 +149,9 @@ class ChatService:
                     if claim is not None and claim.chat_id is not None:
                         return chat_detail(db.get(ChatHistory, claim.chat_id)), False
                     if visual_context:
-                        document, _, section_ids = current_document(db, current)
-                        resolve_reference(db, lecture_id, section_id, visual_context, document, section_ids)
+                        document, sections, section_ids = current_document(db, current)
+                        resolve_reference(db, lecture_id, section_id, visual_context, document, section_ids,
+                                          ChatSections(current, sections))
                     record = ChatHistory(lecture_id=lecture_id, section=inputs["section_title"], section_id=section_id,
                                          question=question, answer=answer,
                                          visual_context=json.dumps(snapshot, ensure_ascii=False) if snapshot else None)

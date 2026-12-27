@@ -529,6 +529,14 @@ describe("MCP 工作区在线协同与深链路由", () => {
       request_id: "req-stale-1",
     });
 
+    const reply = { chat_id: 7, question: "举例", answer: "向量图解", section_id: 2 };
+    const block = {
+      source: { kind: "assistant", chat_id: 7, block_id: "reply-7" },
+      section_id: 2, start_line: 1, end_line: 4, kind: "visual", template: null,
+    } as const;
+    useChatStore.getState().addMessage({
+      role: "assistant", chatId: 7, content: reply.answer, blocks: [block],
+    });
     // Subcase A: MCP revision inserts a heading before "向量空间", SQLite reuses id=2 for "前置知识",
     // while "向量空间" moves to id=3 (PDF unchanged!).
     vi.mocked(fetchLectureDetail).mockResolvedValueOnce({
@@ -556,11 +564,12 @@ describe("MCP 工作区在线协同与深链路由", () => {
           template: null,
         },
       ],
-      chats: [],
+      chats: [{ ...reply, visual_blocks: [{ ...block, section_id: 3 }] }],
     });
 
     await LectureService.refreshQuiet(55);
 
+    expect(useChatStore.getState().messages.at(-1)?.blocks).toEqual([{ ...block, section_id: 3 }]);
     expect(usePDFStore.getState().selectedSectionId).toBe(3);
     expect(usePDFStore.getState().selectedSection).toBe("向量空间");
     expect(useChatStore.getState().pending?.sectionId).toBe(3);
@@ -588,11 +597,12 @@ describe("MCP 工作区在线协同与深链路由", () => {
         { id: 12, title: "特征值", level: 2, order: 3 },
       ],
       visual_blocks: [],
-      chats: [],
+      chats: [{ ...reply, visual_blocks: [] }],
     });
 
     await LectureService.refreshQuiet(55);
 
+    expect(useChatStore.getState().messages.at(-1)).toMatchObject({ content: reply.answer, blocks: [] });
     expect(usePDFStore.getState().selectedSectionId).toBeNull();
     expect(usePDFStore.getState().selectedSection).toBe("");
     expect(useChatStore.getState().pending).toBeNull();

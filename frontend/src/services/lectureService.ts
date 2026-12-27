@@ -401,6 +401,21 @@ class LectureService {
     }
 
     const chatState = useChatStore.getState();
+    // Replies are immutable, but a revised outline can move or invalidate their citations.
+    const replies = new Map(detail.chats.map(item => [item.chat_id, item]));
+    const messages = chatState.messages.map(message => {
+      if (message.role !== "assistant" || message.chatId == null) return message;
+      const item = replies.get(message.chatId);
+      if (!item || item.answer !== message.content || !item.visual_blocks) return message;
+      const blocks = messagesFor(item)[1].blocks ?? [];
+      if (blocks.length === (message.blocks?.length ?? 0) &&
+          blocks.every((block, i) => block.section_id === message.blocks?.[i].section_id &&
+            block.source.block_id === message.blocks[i].source.block_id)) return message;
+      return { ...message, blocks };
+    });
+    if (messages.some((message, i) => message !== chatState.messages[i])) {
+      useChatStore.setState({ messages });
+    }
     if (chatState.pending) {
       const check = matchVisualBlock(
         detail,

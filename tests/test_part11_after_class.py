@@ -106,28 +106,30 @@ def test_qa_scope_history_and_current_visual_at_sdk(sdk):
     assert len(calls) == 6
 
 
-@pytest.mark.parametrize("provider,model,host", [
+providers = pytest.mark.parametrize("provider,model,host", [
     ("gemini", GEMINI_MODEL, GEMINI_HOST),
     ("openrouter", ROUTER_MODEL, "openrouter.ai"),
     ("ollama", "llama3.2", "ollama.test"),
 ])
-def test_mcp_revision_does_not_reassign_chat_history(gemini_system, monkeypatch, provider, model, host):
-    client, sessions, _ = gemini_system
+
+
+def generated_course(client, monkeypatch, provider, model, host, original):
     monkeypatch.setattr(settings, "OLLAMA_BASE_URL", "http://ollama.test")
-    original = "# 线性代数\n## 向量空间\n向量的运算。\n## 特征值\n特征方程。"
+    topic = original.splitlines()[0].removeprefix("# ")
     messages = []
 
     def respond(request):
         name, message, _ = _messages(request, host)
         if "Current Section:" in message:
             messages.append(message)
-            return completion(model, "Final Answer: 本轮解释")
+            reply = SORT if "本轮学生问题：\n演示冒泡" in message else "本轮解释"
+            return completion(model, "Final Answer: " + reply)
         if name is None:
             return completion(model, "Final Answer: " + original)
         reply = {
-            "TeachingRequest": dict(topic="线性代数"),
+            "TeachingRequest": dict(topic=topic),
             "Dependencies": dict(prerequisites=[]),
-            "TeachingOutline": dict(mapping_version=2, lesson_flow=[lesson("线性代数")]),
+            "TeachingOutline": dict(mapping_version=2, lesson_flow=[lesson(topic)]),
             "OutlineReview": report(),
             "LectureReview": dict(coverage_ok=True, scope_ok=True, examples_ok=True, coherence_ok=True),
         }[name]
@@ -136,10 +138,17 @@ def test_mcp_revision_does_not_reassign_chat_history(gemini_system, monkeypatch,
     mock_transport(monkeypatch, respond)
     assert post_settings(client, provider, model, "synthetic").status_code == 200
     task = client.post("/api/lecture", data=dict(
-        prompt="线性代数", model=model, provider=provider, api_key="synthetic",
+        prompt=topic, model=model, provider=provider, api_key="synthetic",
     )).json()["task_id"]
     assert _result(client, task) == original  # HTTP/SSE through to the persisted lecture
-    course = client.get(f"/api/lecture/tasks/{task}").json()["lecture_id"]
+    return client.get(f"/api/lecture/tasks/{task}").json()["lecture_id"], messages
+
+
+@providers
+def test_mcp_revision_does_not_reassign_chat_history(gemini_system, monkeypatch, provider, model, host):
+    client, _, _ = gemini_system
+    original = "# 线性代数\n## 向量空间\n向量的运算。\n## 特征值\n特征方程。"
+    course, messages = generated_course(client, monkeypatch, provider, model, host, original)
     mcp = create_mcp_server()
 
     def detail():
@@ -186,6 +195,70 @@ def test_mcp_revision_does_not_reassign_chat_history(gemini_system, monkeypatch,
     ask(moved_vector, "再解释向量")
     assert history() == ["向量数据 [8,13]", "继续"]
     assert detail()["chats"][:2] == before
+
+
+@providers
+def test_reopened_assistant_graph_tracks_its_chapter(gemini_system, monkeypatch, provider, model, host):
+    client, sessions, _ = gemini_system
+    sort = "## 冒泡排序\n相邻比较并交换。"
+    cost = "## 复杂度\n这里只讨论增长率。"
+    original = "# 算法\n" + sort + "\n## 小结\n总结。"
+    course, messages = generated_course(client, monkeypatch, provider, model, host, original)
+    mcp = create_mcp_server()
+
+    def revise(text):
+        result = _parse_tool_result(asyncio.run(mcp.call_tool(
+            "revise_lecture", dict(lecture_id=course, markdown="# 算法\n" + text))))
+        assert result["ok"] and result["revised"]
+        return client.get(f"/api/lecture/{course}").json()
+
+    def post(payload, status=200):
+        response = client.post("/api/chat", json=payload)
+        assert response.status_code == status, response.text
+        return response.json()
+
+    old = client.get(f"/api/lecture/{course}").json()["sections"][1]["id"]
+    question = dict(lecture_id=course, section_id=old, question="演示冒泡", request_id="initial")
+    first = post(question)
+    block, = first["visual_blocks"]
+    assert block["section_id"] == old
+    state = dict(summary="交换后", params=dict(array=[2, 4, 5], positions=[1, 2]), metrics=dict(step=2))
+    cite = dict(version=1, kind="sandbox_state", source=block["source"], state=state)
+    follow = dict(lecture_id=course, question="为什么交换？", request_id="follow", visual_context=cite)
+    moved = revise(cost + "\n" + sort + "\n## 小结\n总结。")
+    _, complexity, current, _ = [s["id"] for s in moved["sections"]]
+    assert complexity == old and current != old
+    assert moved["chats"][0]["visual_blocks"] == [dict(block, section_id=current)]
+    assert post(question) == first
+    post(dict(follow, section_id=old), 409)
+    post(dict(follow, section_id=None), 409)
+    assert len(messages) == 1
+    answer = post(dict(follow, section_id=current))
+    assert answer["section_id"] == current and answer["visual_context"]["state"] == state
+    assert "相邻比较并交换" in messages[-1] and "增长率" not in messages[-1]
+    assert "图界面上报" in messages[-1] and json.dumps(state, ensure_ascii=False) in messages[-1]
+    post(dict(lecture_id=course, section_id=complexity, question="增长率呢？"))
+    assert "为什么交换" not in messages[-1] and "演示冒泡" not in messages[-1]
+
+    reordered = revise(sort + "\n" + cost)
+    assert reordered["chats"][0]["visual_blocks"] == [block]
+    assert post(dict(follow, section_id=current)) == answer
+    post(dict(follow, section_id=old, request_id="again"))
+    assert "为什么交换" in messages[-1] and "增长率" not in messages[-1]
+    ambiguous = revise(sort + "\n" + cost + "\n" + sort)
+    assert not ambiguous["chats"][0]["visual_blocks"]
+    for section in [None, *[s["id"] for s in ambiguous["sections"]]]:
+        post(dict(follow, section_id=section, request_id="ambiguous"), 409)
+    assert post(question) == first and post(dict(follow, section_id=current)) == answer
+    restored = revise(sort + "\n" + cost)
+    assert not restored["chats"][0]["visual_blocks"]
+    post(dict(follow, section_id=old, request_id="unconfirmed"), 409)
+    assert len(messages) == 4
+    with sessions() as db:
+        rows = db.query(ChatHistory).filter_by(lecture_id=course).order_by(ChatHistory.id).all()
+        assert [(row.section_id, row.section) for row in rows] == [
+            (old, "冒泡排序"), (current, "冒泡排序"), (complexity, "复杂度"), (old, "冒泡排序")]
+        assert json.loads(rows[1].visual_context)["state"] == state
 
 
 def test_moved_history_filters_before_limit_and_stops_at_ambiguous_revision(system, monkeypatch):

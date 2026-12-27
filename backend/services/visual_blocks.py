@@ -1,7 +1,9 @@
 """Markdown source positions shared by storage, citation lookup and chat context."""
 from bisect import bisect_right
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import dataclass
+from datetime import datetime
+from functools import cached_property
 import hashlib
 import json
 import re
@@ -9,6 +11,7 @@ import re
 from markdown_it import MarkdownIt
 from mdit_py_plugins.dollarmath import dollarmath_plugin
 
+from backend.config import settings
 from backend.core.interactive_guide import INTERACTIVE_FENCES
 from backend.models.visual_context import ELLIPSE
 from backend.services.footnote_labels import gfm_footnote_labels
@@ -210,7 +213,19 @@ class TeachingMarkdown:
                 return "\n".join(self.lines[h.start-1:end]), h.title
         return None
 
-    def manifest(self, lecture_id, *, sections=(), section_ids=None, chat=None):
+    def manifest(self, lecture_id, *, sections=(), section_ids=None, chat=None, chat_sections=None):
+        if chat and self.fences:
+            # A replay retains its original manifest. A reopened lecture or new
+            # citation must instead bind the source to the current outline.
+            chat_section = chat.section_id
+            if chat_sections is not None:
+                if chat_section is None:
+                    if chat.section != "全课问答":
+                        return []
+                else:
+                    chat_section = chat_sections.resolve(chat)
+                    if chat_section is None:
+                        return []  # Unresolved scoped replies must not become whole-course citations.
         if section_ids is None:
             section_ids = self.section_ids(sections)
         blocks = []
@@ -224,7 +239,7 @@ class TeachingMarkdown:
             section_id = section_ids.get(self.starts[heading-1]) if heading else None
             if chat:
                 source["chat_id"] = chat.id
-                section_id = chat.section_id
+                section_id = chat_section
             blocks.append(dict(source=source, section_id=section_id, start_line=fence.start,
                                end_line=fence.end, kind=fence.kind, template=fence.template))
         return blocks
@@ -238,7 +253,59 @@ class TeachingMarkdown:
         return "\n".join(lines)
 
 
-def chat_detail(chat):
+class ChatSections:
+    """Current section identity for chat history and assistant figures, scoped to one read."""
+
+    def __init__(self, lecture, sections):
+        self.lecture = lecture
+        self.ids = defaultdict(list)
+        for section in sections:
+            self.ids[section.title].append(section.id)
+        self._counts = {}
+
+    @cached_property
+    def revisions(self):
+        if not self.lecture.lifecycle_revision:
+            return []
+        key = self.lecture.id
+        paths = (settings.MARKDOWN_DIR / "revisions").glob(f"{key}_*.md")
+        try:
+            return sorted(((datetime.strptime(p.stem, f"{key}_%Y%m%dT%H%M%S%fZ"), p)
+                           for p in paths), reverse=True)
+        except (OSError, ValueError):
+            return []
+
+    def cutoff(self, title, oldest):
+        # Each backup describes the outline immediately before its UTC timestamp.
+        # A missing or repeated title breaks continuity even if SQLite reused its ID.
+        for boundary, path in self.revisions:
+            if oldest >= boundary:
+                break
+            if len(self.ids[title]) != 1:
+                return boundary
+            if path not in self._counts:
+                try:
+                    old = TeachingMarkdown(path.read_text(encoding="utf-8"))
+                    self._counts[path] = Counter(h.title for h in old.headings)
+                except (OSError, ValueError):
+                    self._counts[path] = Counter()
+            if self._counts[path][title] != 1:
+                return boundary
+        return None
+
+    def resolve(self, chat):
+        ids = self.ids[chat.section]
+        if not ids or chat.lecture_id != self.lecture.id:
+            return None
+        if not self.revisions or (chat.created_at and chat.created_at >= self.revisions[0][0]):
+            return chat.section_id if chat.section_id in ids else None
+        if chat.created_at and self.cutoff(chat.section, chat.created_at) is None:
+            return ids[0]
+        return None
+
+
+def chat_detail(chat, chat_sections=None):
     return dict(chat_id=chat.id, question=chat.question, answer=chat.answer, section_id=chat.section_id,
                 visual_context=json.loads(chat.visual_context) if chat.visual_context else None,
-                visual_blocks=TeachingMarkdown(chat.answer or "").manifest(chat.lecture_id, chat=chat))
+                visual_blocks=TeachingMarkdown(chat.answer or "").manifest(
+                    chat.lecture_id, chat=chat, chat_sections=chat_sections))
